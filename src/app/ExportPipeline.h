@@ -1,0 +1,50 @@
+#pragma once
+
+#include "DocumentModel.h"
+
+#include <QObject>
+#include <QImage>
+#include <QString>
+
+class StudioSession;
+
+class ExportPipeline : public QObject
+{
+    Q_OBJECT
+public:
+    explicit ExportPipeline(StudioSession *session, QObject *parent = nullptr);
+    explicit ExportPipeline(const DocumentSnapshot &snapshot, QObject *parent = nullptr);
+    ~ExportPipeline();
+
+    ExportPreflightResult runPreflight() const;
+    bool exportPage(int pageIndex, const ExportProfile &profile, QString *errorMessage = nullptr);
+    bool exportAllPages(const ExportProfile &profile, QString *errorMessage = nullptr);
+    QImage renderPage(int pageIndex, int widthPx, int heightPx) const;
+
+    void setTextBurnEnabled(bool enabled) { m_textBurnEnabled = enabled; }
+    bool textBurnEnabled() const { return m_textBurnEnabled; }
+    bool canBurnText() const;
+
+    static constexpr int defaultDpi() { return 600; }
+    static constexpr int mangaWidthMm() { return 127; }
+    static constexpr int mangaHeightMm() { return 182; }
+
+    /* Color conversion helpers */
+    static QImage convertToCmyk(const QImage &rgbImage);
+    static QImage convertToGrayscale(const QImage &rgbImage);
+    static bool saveTiff(const QImage &image, const QString &filePath, ColorMode colorMode);
+
+Q_SIGNALS:
+    void exportProgress(int current, int total, const QString &pageName);
+    void exportFinished(bool success, const QString &outputPath);
+
+private:
+    QImage renderPageContent(int pageIndex, int widthPx, int heightPx) const;
+    void drawBleedSafeTrim(QImage &image, int pageIndex) const;
+    const ProjectDocument &document() const;
+
+    StudioSession *m_session = nullptr;
+    DocumentSnapshot m_snapshot;
+    bool m_hasSnapshot = false;
+    bool m_textBurnEnabled = true;
+};

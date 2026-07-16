@@ -1,0 +1,336 @@
+#pragma once
+
+#include "DocumentModel.h"
+#include "library/PanelTemplateLibrary.h"
+#include "library/BalloonStyleLibrary.h"
+#include "library/ScreentoneLibrary.h"
+#include "library/SfxLibrary.h"
+#include "library/TextStyleLibrary.h"
+#include "library/CastLibrary.h"
+
+#include <QObject>
+#include <QPointF>
+#include <QPointer>
+
+class AssistGatewayClient;
+
+class StudioSession : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit StudioSession(QObject *parent = nullptr);
+
+    const ProjectDocument &document() const;
+    ProjectDocument &mutableDocument();
+    const PageNode *activePage() const;
+    PageNode *mutableActivePage();
+    const PanelNode *activePanel() const;
+    PanelNode *mutableActivePanel();
+    const SpeechBalloonNode *activeBalloon() const;
+    const SceneObjectNode *activeObject() const;
+    SceneObjectNode *mutableActiveObject();
+    const MaterialCard *armedMaterial() const;
+    StudioTool activeTool() const;
+
+    int activePageIndex() const;
+    int activePanelIndex() const;
+    int activeBalloonIndex() const;
+    int activeObjectIndex() const;
+    int armedMaterialIndex() const;
+    int panelIndexAt(const QPointF &normalizedPoint) const;
+    int balloonIndexAt(int panelIndex, const QPointF &normalizedPoint) const;
+    int objectIndexAt(int panelIndex, const QPointF &normalizedPoint) const;
+
+    bool canUndo() const;
+    bool canRedo() const;
+    void captureUndoPoint();
+    void undo();
+    void redo();
+    void resetToDefaultStory();
+    void replaceDocument(const ProjectDocument &document, int activePageIndex = 0, int activePanelIndex = 0);
+    void addPage();
+    void addPanelToActivePage(const QRectF &normalizedRect);
+    void duplicateActivePage();
+    void splitActivePanel();
+    void addBalloonToActivePanel(const QPointF &normalizedPoint);
+    void cycleToneOnPanel(int panelIndex);
+    void setActiveTool(StudioTool tool);
+    void setArmedMaterialIndex(int index);
+    void clearArmedMaterial();
+    void setLayerVisibility(int layerIndex, bool visible);
+    void setLayerOpacity(int layerIndex, qreal opacity);
+    void setLayerBlendMode(int layerIndex, LayerBlendMode mode);
+    void setLayerLocked(int layerIndex, bool locked);
+    void moveLayer(int fromIndex, int toIndex);
+    void addLayer(const QString &name);
+    void removeLayer(int layerIndex);
+    void renameLayer(int layerIndex, const QString &newName);
+    void insertArmedMaterialAt(const QPointF &normalizedPoint);
+    void insertObjectAtPanel(int panelIndex, const SceneObjectNode &object);
+    void deleteSelection();
+    void applyPanelTemplate(const QString &templateName);
+    void applyPanelTemplateFromLibrary(const QString &templateId);
+    bool applyPanelTemplateByNameFallback(const QString &templateName);
+    void resizeSelectedPanelTo(const QRectF &normalizedRect);
+    void resizeSelectedBalloonTo(const QRectF &normalizedRect);
+    void resizeSelectedObjectTo(const QRectF &normalizedRect);
+    void nudgeSelection(const QPointF &delta);
+    void moveSelectedBalloonTailTo(const QPointF &normalizedPoint);
+    void bringSelectedObjectForward();
+    void sendSelectedObjectBackward();
+    void moveSelectedObjectBy(const QPointF &delta);
+    void moveSelectedBalloonBy(const QPointF &delta);
+    void updateSelectedText(const QString &text);
+    void pinSnapshot(const QString &snapshotId);
+    void removeSnapshotCard(const QString &snapshotId);
+    void selectPage(int index);
+    void selectPanel(int index);
+    void selectBalloon(int panelIndex, int balloonIndex);
+    void selectObject(int panelIndex, int objectIndex);
+    void selectPanelAt(const QPointF &normalizedPoint);
+    void beginStroke(const QString &tool, const QColor &color, qreal baseWidth, const QString &layerName, qreal pressureCurve = 1.0);
+    void appendStrokePoint(const QPointF &normalizedPoint, qreal pressure);
+    StrokeNode endStroke();
+    void cancelStroke();
+    const StrokeNode &inProgressStroke() const;
+    void setStrokeTool(StudioTool tool);
+    void setStrokeColor(const QColor &color);
+    void setStrokeWidth(qreal width);
+    void setStrokeLayerName(const QString &layerName);
+    bool deleteStrokeAt(int pageIndex, int panelIndex, int strokeIndex);
+
+    // Stroke simplification (Ramer-Douglas-Peucker). Mutates the active
+    // panel's strokes when inside a single panel, or all panels on the active
+    // page when `panelIndex < 0`. `tolerance` is in normalised page units;
+    // values <= 0 are no-ops. Returns the number of points removed (so the
+    // caller can decide to keep undo history quiet when nothing changed).
+    int simplifyActivePanelStrokes(qreal tolerance);
+    int simplifyStroke(int pageIndex, int panelIndex, int strokeIndex, qreal tolerance);
+    void setViewShowBleed(bool visible);
+    void setViewShowSafe(bool visible);
+    void setViewShowHeading(bool visible);
+    void setViewShowRulers(bool visible);
+    void setViewShowGuides(bool visible);
+    void setViewShowPanelFrames(bool visible);
+    void setViewShowDialogue(bool visible);
+    void setViewShowTone(bool visible);
+    void setViewShowCastLabels(bool visible);
+    void setViewShowGrid(bool visible);
+    void setGridSpacing(qreal spacing);
+    void setSnapToGrid(bool enabled);
+    void setSnapToPanels(bool enabled);
+    void setSnapToGuides(bool enabled);
+    void setCanvasRotation(qreal degrees);
+    void setCanvasFlippedH(bool flipped);
+    void setCanvasFlippedV(bool flipped);
+    void resetViewState();
+
+    // Document stats
+    DocumentStats documentStats() const;
+
+    // Brush presets
+    QList<BrushPreset> brushPresets() const;
+    int activeBrushPresetIndex() const;
+    void setActiveBrushPresetIndex(int index);
+    void addBrushPreset(const BrushPreset &preset);
+    void removeBrushPreset(int index);
+    void updateBrushPreset(int index, const BrushPreset &preset);
+    BrushPreset activeBrushPreset() const;
+
+    // Recent colors
+    QList<QColor> recentColors() const;
+    void addRecentColor(const QColor &color);
+
+    // Selection
+    void beginSelection(SelectionMode mode, const QPointF &normalizedPoint);
+    void updateSelection(const QPointF &normalizedPoint);
+    void endSelection();
+    void clearSelection();
+    bool hasSelection() const;
+    SelectionState selectionState() const;
+    void moveSelection(const QPointF &normalizedOffset);
+    void deleteSelectedRegion();
+
+    // Fill
+    void setFillColor(const QColor &color);
+    void setFillTolerance(qreal tolerance);
+    FillConfig fillConfig() const;
+    void fillActivePanel(const QColor &color);
+    void fillSelection(const QColor &color);
+
+    PanelTemplateLibrary *panelTemplateLibrary() { return m_panelTemplateLibrary.data(); }
+    void attachPanelTemplateLibrary(PanelTemplateLibrary *library);
+
+    void enterTemplateEditMode();
+    void exitTemplateEditMode();
+    bool isTemplateEditMode() const;
+    void markTemplateCustomized();
+    void setTemplateGutter(qreal gutter);
+    void addTemplatePanel(const QRectF &normalizedRect);
+    void deleteActiveTemplatePanel();
+    PanelTemplate saveCurrentAsCustom(const QString &name, const QStringList &tags);
+
+    BalloonStyleLibrary *balloonStyleLibrary() { return m_balloonStyleLibrary.data(); }
+    void attachBalloonStyleLibrary(BalloonStyleLibrary *library);
+
+    bool applyBalloonStyleFromLibrary(const QString &id);
+    bool applyBalloonStyleToAllOnPage(const QString &id);
+    void resetActiveBalloonStyleOverrides();
+    void setActiveBalloonBorderWidth(qreal width);
+    void setActiveBalloonCornerRadius(qreal radius);
+    void setActiveBalloonShape(BalloonShape shape);
+    void setActiveBalloonTailPosition(BalloonTailPosition pos);
+    void setActiveBalloonDashed(bool dashed);
+    void setActiveBalloonFillColor(const QString &color);
+    void setActiveBalloonBorderColor(const QString &color);
+    BalloonStyle saveCurrentBalloonStyleAsCustom(const QString &name, const QStringList &tags);
+
+    ScreentoneLibrary *screentoneLibrary() { return m_screentoneLibrary.data(); }
+    void attachScreentoneLibrary(ScreentoneLibrary *library);
+
+    bool applyScreentoneFromLibrary(const QString &id);
+    bool applyScreentoneToAllOnPage(const QString &id);
+    void resetActiveToneOverrides();
+    void setActiveToneDensity(qreal density);
+    void setActiveToneAngle(qreal angle);
+    void setActiveToneScale(qreal scale);
+    void setActiveToneColor(const QString &color);
+    ScreentoneStyle saveCurrentToneAsCustom(const QString &name, const QStringList &tags);
+
+    SfxLibrary *sfxLibrary() { return m_sfxLibrary.data(); }
+    void attachSfxLibrary(SfxLibrary *library);
+
+    int armedSfxShape() const;
+    int activeSfxIndex() const;
+    MaterialCard *activeSfx();
+    const MaterialCard *activeSfx() const;
+    void selectSfx(int index);
+    void addSfxMaterialFromLibrary(const QString &id);
+    bool removeSfxMaterial(int index);
+    bool applySfxFromLibraryToArmed(const QString &id);
+    void setActiveSfxShape(SfxShape shape);
+    void setActiveSfxPrimaryColor(const QString &color);
+    void setActiveSfxAccentColor(const QString &color);
+    void setActiveSfxScale(qreal scale);
+    void setActiveSfxRotation(qreal rotation);
+    void resetActiveSfxOverrides();
+    SfxStyle saveCurrentSfxAsCustom(const QString &name, const QStringList &tags);
+
+    TextStyleLibrary *textStyleLibrary() { return m_textStyleLibrary.data(); }
+    void attachTextStyleLibrary(TextStyleLibrary *library);
+
+    bool applyTextStyleFromLibrary(const QString &id);
+    void resetActiveBalloonTextOverrides();
+    void setActiveBalloonTextFamily(const QString &family);
+    void setActiveBalloonTextSize(int size);
+    void setActiveBalloonTextBold(bool bold);
+    void setActiveBalloonTextItalic(bool italic);
+    void setActiveBalloonTextColor(const QString &color);
+    void setActiveBalloonTextLetterSpacing(qreal spacing);
+    void setActiveBalloonRubyText(const QString &text);
+    void setActiveBalloonRubyEnabled(bool enabled);
+    void setActiveBalloonTextOutline(qreal width, const QString &color);
+    void setActiveBalloonAutoFit(bool enabled);
+    TextStyle saveCurrentTextStyleAsCustom(const QString &name, const QStringList &tags);
+
+    CastLibrary *castLibrary() { return m_castLibrary.data(); }
+    void attachCastLibrary(CastLibrary *library);
+
+    int activeCharacterIndex() const;
+    const CharacterCard *activeCharacter() const;
+    CharacterCard *activeCharacter();
+    void selectCharacter(int index);
+    int addBlankCharacter(const QString &name, const QString &role);
+    int addCharacterFromLibrary(const QString &libraryId);
+    bool removeCharacter(int index);
+    void setActiveCharacterName(const QString &name);
+    void setActiveCharacterRole(const QString &role);
+    void setActiveCharacterConceptText(const QString &text);
+    void setActiveCharacterStructuredPrompt(const QString &text);
+    void setActiveCharacterNegativePrompt(const QString &text);
+    void setActiveCharacterReferenceImageRefs(const QStringList &refs);
+    void setActiveCharacterStyleAnchors(const QStringList &anchors);
+    void addActiveCharacterReferenceImageRef(const QString &ref);
+    void removeActiveCharacterReferenceImageRef(const QString &ref);
+    void addActiveCharacterStyleAnchor(const QString &anchor);
+    void removeActiveCharacterStyleAnchor(const QString &anchor);
+    bool transitionActiveCharacterTo(CharacterApprovalState target, const QString &lockNotes = QString(), const QString &approvedBy = QString());
+    bool generatePoseBank();
+    bool naturalizePoseForActive();
+    bool revertActiveCharacterToVersion(int version);
+    CastLibraryEntry saveCurrentCharacterAsCustom(const QString &name, const QStringList &tags);
+
+    void addAssistJob(const AssistJob &job);
+    void removeAssistJob(const QString &jobId);
+    AssistJob *assistJobById(const QString &jobId);
+    QList<AssistJob> assistJobs() const;
+    void transitionAssistJobTo(const QString &jobId, AssistJobState newState);
+    void requestCreditsForJob(const QString &jobId);
+    void dispatchAssistJob(const QString &jobId);
+    void reconcileAssistJob(const QString &jobId);
+    void cancelAssistJob(const QString &jobId);
+    void refundAssistJob(const QString &jobId);
+    void acceptAssistRevision(const QString &jobId);
+    void rejectAssistRevision(const QString &jobId);
+    void revertAssistJob(const QString &jobId);
+    void retryAssistJob(const QString &jobId);
+    void cleanupTerminalJobs();
+    int totalCreditsSpent() const;
+    void setGatewayClient(AssistGatewayClient *client);
+
+Q_SIGNALS:
+    void documentChanged();
+    void selectionChanged();
+    void toolChanged();
+    void characterApprovalRejected(CharacterApprovalState attempted, const QString &reason);
+    void assistJobAdded(const QString &jobId);
+    void assistJobRemoved(const QString &jobId);
+    void assistJobStateChanged(const QString &jobId, AssistJobState oldState, AssistJobState newState);
+    void assistJobCreditsReserved(const QString &jobId, bool success, const QString &error = QString());
+    void assistJobDispatched(const QString &jobId, bool success, const QString &error = QString());
+    void assistJobReconciled(const QString &jobId, const QString &state);
+    void assistJobCancelled(const QString &jobId, bool success);
+    void assistJobRefunded(const QString &jobId, bool success);
+    void assistJobRevisionOffered(const QString &jobId);
+    void assistJobTransitionRejected(const QString &jobId, const QString &reason);
+
+private:
+    struct SessionSnapshot
+    {
+        ProjectDocument document;
+        int activePageIndex = 0;
+        int activePanelIndex = 0;
+        int activeBalloonIndex = -1;
+        int activeObjectIndex = -1;
+    };
+
+    SessionSnapshot currentSnapshot() const;
+    void restoreSnapshot(const SessionSnapshot &snapshot);
+    void pushUndoSnapshot();
+    void refillPanelsFromTemplate(const PanelTemplate &templateEntry, bool customized);
+    void moveSelectedPanelContentToLoose(int panelIndex);
+
+    ProjectDocument m_document;
+    QList<SessionSnapshot> m_undoStack;
+    QList<SessionSnapshot> m_redoStack;
+    int m_activePageIndex = 0;
+    int m_activePanelIndex = 0;
+    int m_activeBalloonIndex = -1;
+    int m_activeObjectIndex = -1;
+    int m_armedMaterialIndex = -1;
+    StudioTool m_activeTool = StudioTool::Select;
+    StrokeNode m_inProgressStroke;
+    QColor m_strokeColor = QColor("#1a1410");
+    qreal m_strokeWidth = 2.0;
+    QString m_strokeLayerName = QStringLiteral("Drawing");
+    QPointer<PanelTemplateLibrary> m_panelTemplateLibrary;
+    QPointer<BalloonStyleLibrary> m_balloonStyleLibrary;
+    QPointer<ScreentoneLibrary> m_screentoneLibrary;
+    QPointer<SfxLibrary> m_sfxLibrary;
+    QPointer<TextStyleLibrary> m_textStyleLibrary;
+    QPointer<CastLibrary> m_castLibrary;
+    int m_activeCharacterIndex = -1;
+    bool m_templateEditMode = false;
+    QPointer<AssistGatewayClient> m_gatewayClient;
+};

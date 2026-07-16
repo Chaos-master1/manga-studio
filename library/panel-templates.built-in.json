@@ -1,0 +1,649 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "splash-v1",
+      "name": "Splash",
+      "category": "Splash",
+      "source": "BuiltIn",
+      "tags": ["hero", "establish", "full-bleed"],
+      "gutter": 0.0,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Splash",
+          "x": 0.06, "y": 0.05, "width": 0.88, "height": 0.90,
+          "beat": "Open the page with one cinematic moment.",
+          "camera": "Full-page establishing shot",
+          "dialogue": "No dialogue. Let the artwork breathe.",
+          "finishHint": "Hold detail in the foreground and let the background fall off into tone."
+        }
+      ]
+    },
+    {
+      "id": "splash-plus-two-v1",
+      "name": "Splash + 2",
+      "category": "Splash",
+      "source": "BuiltIn",
+      "tags": ["hero", "establish", "with-reaction"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Splash",
+          "x": 0.06, "y": 0.05, "width": 0.88, "height": 0.58,
+          "beat": "Hero shot sets the scene.",
+          "camera": "Wide establishing shot",
+          "dialogue": "No dialogue.",
+          "finishHint": "Anchor the page read with a clear silhouette."
+        },
+        {
+          "id": "p2",
+          "label": "Response",
+          "x": 0.06, "y": 0.65, "width": 0.42, "height": 0.30,
+          "beat": "Show the response beat.",
+          "camera": "Medium reaction crop",
+          "dialogue": "Short reaction line.",
+          "finishHint": "Keep the balloon tail pointing back at the splash."
+        },
+        {
+          "id": "p3",
+          "label": "Detail",
+          "x": 0.52, "y": 0.65, "width": 0.42, "height": 0.30,
+          "beat": "Detail inserts the prop or face.",
+          "camera": "Insert close-up",
+          "dialogue": "SFX or caption pending.",
+          "finishHint": "Reserve this slot for polish inserts."
+        }
+      ]
+    },
+    {
+      "id": "splash-plus-three-v1",
+      "name": "Splash + 3",
+      "category": "Splash",
+      "source": "BuiltIn",
+      "tags": ["hero", "establish", "with-reaction", "stack"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Splash",
+          "x": 0.06, "y": 0.05, "width": 0.88, "height": 0.50,
+          "beat": "Hero shot leads the page.",
+          "camera": "Wide establishing shot",
+          "dialogue": "No dialogue.",
+          "finishHint": "Let the splash dominate the first read."
+        },
+        {
+          "id": "p2",
+          "label": "Reaction",
+          "x": 0.06, "y": 0.57, "width": 0.42, "height": 0.20,
+          "beat": "First reaction to the hero moment.",
+          "camera": "Reaction crop",
+          "dialogue": "First response line.",
+          "finishHint": "Keep the face readable at thumbnail size."
+        },
+        {
+          "id": "p3",
+          "label": "Follow-up",
+          "x": 0.52, "y": 0.57, "width": 0.42, "height": 0.20,
+          "beat": "Follow-up reaction.",
+          "camera": "Reaction crop",
+          "dialogue": "Second response line.",
+          "finishHint": "Use the right tail to break the symmetry with p2."
+        },
+        {
+          "id": "p4",
+          "label": "Exit",
+          "x": 0.06, "y": 0.79, "width": 0.88, "height": 0.16,
+          "beat": "Land the exit beat.",
+          "camera": "Wide or insert",
+          "dialogue": "Final caption.",
+          "finishHint": "Hold the page rhythm before turning the page."
+        }
+      ]
+    },
+    {
+      "id": "two-up-v1",
+      "name": "Two-up",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["simple", "stacked", "vertical"],
+      "gutter": 0.03,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Top",
+          "x": 0.10, "y": 0.05, "width": 0.80, "height": 0.42,
+          "beat": "Open on the first beat.",
+          "camera": "Wide shot",
+          "dialogue": "Opening line or narration.",
+          "finishHint": "Let the first panel read big before breaking detail."
+        },
+        {
+          "id": "p2",
+          "label": "Bottom",
+          "x": 0.10, "y": 0.53, "width": 0.80, "height": 0.42,
+          "beat": "Deliver the answer beat.",
+          "camera": "Wide reaction or cut",
+          "dialogue": "Answer line.",
+          "finishHint": "Match the top panel's weight for visual balance."
+        }
+      ]
+    },
+    {
+      "id": "cinematic-focus-v1",
+      "name": "Cinematic focus",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["cinematic", "establish", "with-closeup"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Establish",
+          "x": 0.07, "y": 0.05, "width": 0.33, "height": 0.27,
+          "beat": "Establish the scene.",
+          "camera": "Wide establishing shot",
+          "dialogue": "No dialogue.",
+          "finishHint": "Keep the first read clear."
+        },
+        {
+          "id": "p2",
+          "label": "Reveal",
+          "x": 0.46, "y": 0.05, "width": 0.40, "height": 0.27,
+          "beat": "Reveal the response.",
+          "camera": "Medium silhouette",
+          "dialogue": "SFX or short line.",
+          "finishHint": "Protect the face read."
+        },
+        {
+          "id": "p3",
+          "label": "Anchor",
+          "x": 0.07, "y": 0.39, "width": 0.74, "height": 0.27,
+          "beat": "Anchor the page with depth.",
+          "camera": "Wide anchor panel",
+          "dialogue": "Caption pending.",
+          "finishHint": "Use tone falloff for depth."
+        },
+        {
+          "id": "p4",
+          "label": "Insert",
+          "x": 0.07, "y": 0.73, "width": 0.29, "height": 0.16,
+          "beat": "Insert detail.",
+          "camera": "Insert close-up",
+          "dialogue": "SFX pending.",
+          "finishHint": "Keep the detail simple."
+        },
+        {
+          "id": "p5",
+          "label": "Land",
+          "x": 0.48, "y": 0.73, "width": 0.36, "height": 0.16,
+          "beat": "Land the line.",
+          "camera": "Tight crop",
+          "dialogue": "Final line pending.",
+          "finishHint": "Maintain a clean silhouette."
+        }
+      ]
+    },
+    {
+      "id": "action-stack-v1",
+      "name": "Action stack",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["action", "stacked", "wide-hits"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Open",
+          "x": 0.08, "y": 0.05, "width": 0.76, "height": 0.16,
+          "beat": "Set the action lane.",
+          "camera": "Wide opener",
+          "dialogue": "No dialogue.",
+          "finishHint": "Keep motion readable."
+        },
+        {
+          "id": "p2",
+          "label": "Reaction",
+          "x": 0.08, "y": 0.27, "width": 0.34, "height": 0.18,
+          "beat": "Reaction beat.",
+          "camera": "Close reaction",
+          "dialogue": "Short line.",
+          "finishHint": "Leave room for tail."
+        },
+        {
+          "id": "p3",
+          "label": "Action",
+          "x": 0.49, "y": 0.27, "width": 0.35, "height": 0.18,
+          "beat": "Action beat.",
+          "camera": "Medium action",
+          "dialogue": "SFX pending.",
+          "finishHint": "Use effect lines sparingly."
+        },
+        {
+          "id": "p4",
+          "label": "Impact",
+          "x": 0.08, "y": 0.51, "width": 0.76, "height": 0.17,
+          "beat": "Impact hold.",
+          "camera": "Wide impact",
+          "dialogue": "SFX pending.",
+          "finishHint": "Balance blacks and speed lines."
+        },
+        {
+          "id": "p5",
+          "label": "Aftershock",
+          "x": 0.08, "y": 0.74, "width": 0.36, "height": 0.15,
+          "beat": "Aftershock.",
+          "camera": "Insert or close-up",
+          "dialogue": "Breath line.",
+          "finishHint": "Keep the page from feeling crowded."
+        },
+        {
+          "id": "p6",
+          "label": "Exit",
+          "x": 0.51, "y": 0.74, "width": 0.33, "height": 0.15,
+          "beat": "Exit beat.",
+          "camera": "Tight crop",
+          "dialogue": "Final beat.",
+          "finishHint": "Hold the rhythm."
+        }
+      ]
+    },
+    {
+      "id": "conversation-v1",
+      "name": "Conversation",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["dialogue", "two-shot", "over-shoulder"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Speaker A",
+          "x": 0.08, "y": 0.06, "width": 0.40, "height": 0.24,
+          "beat": "Speaker A delivers the line.",
+          "camera": "Over-shoulder",
+          "dialogue": "First line.",
+          "finishHint": "Anchor the line with a clear mouth."
+        },
+        {
+          "id": "p2",
+          "label": "Speaker B",
+          "x": 0.52, "y": 0.06, "width": 0.40, "height": 0.24,
+          "beat": "Speaker B answers.",
+          "camera": "Reverse over-shoulder",
+          "dialogue": "Answer line.",
+          "finishHint": "Mirror the panel height for the read."
+        },
+        {
+          "id": "p3",
+          "label": "Reaction",
+          "x": 0.08, "y": 0.36, "width": 0.84, "height": 0.28,
+          "beat": "Reaction to the exchange.",
+          "camera": "Wide two-shot",
+          "dialogue": "Reaction line.",
+          "finishHint": "Use body language to carry the weight."
+        },
+        {
+          "id": "p4",
+          "label": "Cut",
+          "x": 0.08, "y": 0.70, "width": 0.40, "height": 0.24,
+          "beat": "Cutaway detail.",
+          "camera": "Insert",
+          "dialogue": "SFX or whisper.",
+          "finishHint": "Reserve this for an object or prop detail."
+        },
+        {
+          "id": "p5",
+          "label": "Resolve",
+          "x": 0.52, "y": 0.70, "width": 0.40, "height": 0.24,
+          "beat": "Resolve the exchange.",
+          "camera": "Tight face",
+          "dialogue": "Final line.",
+          "finishHint": "Close on the speaker's eyes."
+        }
+      ]
+    },
+    {
+      "id": "two-by-two-v1",
+      "name": "2x2 grid",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["grid", "four-panel", "equal"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Top-left",
+          "x": 0.08, "y": 0.06, "width": 0.40, "height": 0.42,
+          "beat": "Open the page with the first beat.",
+          "camera": "Wide shot",
+          "dialogue": "Opening line.",
+          "finishHint": "Set the read order with the eye line."
+        },
+        {
+          "id": "p2",
+          "label": "Top-right",
+          "x": 0.52, "y": 0.06, "width": 0.40, "height": 0.42,
+          "beat": "Answer the opening beat.",
+          "camera": "Reaction crop",
+          "dialogue": "Answer line.",
+          "finishHint": "Match the panel weight to p1."
+        },
+        {
+          "id": "p3",
+          "label": "Bottom-left",
+          "x": 0.08, "y": 0.52, "width": 0.40, "height": 0.42,
+          "beat": "Advance the scene.",
+          "camera": "Medium action",
+          "dialogue": "Action line.",
+          "finishHint": "Push the perspective for motion."
+        },
+        {
+          "id": "p4",
+          "label": "Bottom-right",
+          "x": 0.52, "y": 0.52, "width": 0.40, "height": 0.42,
+          "beat": "Land the page beat.",
+          "camera": "Tight crop",
+          "dialogue": "Final line.",
+          "finishHint": "Close on the strongest silhouette."
+        }
+      ]
+    },
+    {
+      "id": "two-by-three-v1",
+      "name": "2x3 grid",
+      "category": "2-row",
+      "source": "BuiltIn",
+      "tags": ["grid", "six-panel", "rhythmic"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "T-L",
+          "x": 0.07, "y": 0.05, "width": 0.28, "height": 0.43,
+          "beat": "First beat.",
+          "camera": "Wide establishing",
+          "dialogue": "Opening line.",
+          "finishHint": "Keep the panel weight light."
+        },
+        {
+          "id": "p2",
+          "label": "T-C",
+          "x": 0.36, "y": 0.05, "width": 0.28, "height": 0.43,
+          "beat": "Second beat.",
+          "camera": "Medium",
+          "dialogue": "Action line.",
+          "finishHint": "Carry the eye line from p1."
+        },
+        {
+          "id": "p3",
+          "label": "T-R",
+          "x": 0.65, "y": 0.05, "width": 0.28, "height": 0.43,
+          "beat": "Third beat.",
+          "camera": "Reaction",
+          "dialogue": "Reaction line.",
+          "finishHint": "Close on the face."
+        },
+        {
+          "id": "p4",
+          "label": "B-L",
+          "x": 0.07, "y": 0.52, "width": 0.28, "height": 0.43,
+          "beat": "Fourth beat.",
+          "camera": "Insert",
+          "dialogue": "SFX.",
+          "finishHint": "Use this slot for prop detail."
+        },
+        {
+          "id": "p5",
+          "label": "B-C",
+          "x": 0.36, "y": 0.52, "width": 0.28, "height": 0.43,
+          "beat": "Fifth beat.",
+          "camera": "Wide",
+          "dialogue": "Narration.",
+          "finishHint": "Use tone for depth."
+        },
+        {
+          "id": "p6",
+          "label": "B-R",
+          "x": 0.65, "y": 0.52, "width": 0.28, "height": 0.43,
+          "beat": "Sixth beat.",
+          "camera": "Tight face",
+          "dialogue": "Final line.",
+          "finishHint": "Land the page on the eyes."
+        }
+      ]
+    },
+    {
+      "id": "manga-standard-four-v1",
+      "name": "Manga standard 4",
+      "category": "3-row",
+      "source": "BuiltIn",
+      "tags": ["manga", "standard", "right-leaning"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Wide",
+          "x": 0.06, "y": 0.05, "width": 0.88, "height": 0.22,
+          "beat": "Establish the scene.",
+          "camera": "Wide opener",
+          "dialogue": "No dialogue.",
+          "finishHint": "Let the wide panel set the page weight."
+        },
+        {
+          "id": "p2",
+          "label": "Left",
+          "x": 0.06, "y": 0.29, "width": 0.42, "height": 0.35,
+          "beat": "First response beat.",
+          "camera": "Medium shot",
+          "dialogue": "First line.",
+          "finishHint": "Anchor the eye line from the wide opener."
+        },
+        {
+          "id": "p3",
+          "label": "Right top",
+          "x": 0.50, "y": 0.29, "width": 0.44, "height": 0.18,
+          "beat": "Quick reaction.",
+          "camera": "Close reaction",
+          "dialogue": "Short line.",
+          "finishHint": "Stack a quick reaction on the right."
+        },
+        {
+          "id": "p4",
+          "label": "Right bottom",
+          "x": 0.50, "y": 0.49, "width": 0.44, "height": 0.15,
+          "beat": "Beat two.",
+          "camera": "Insert",
+          "dialogue": "SFX.",
+          "finishHint": "Stack the second right-panel beat."
+        },
+        {
+          "id": "p5",
+          "label": "Close",
+          "x": 0.06, "y": 0.66, "width": 0.88, "height": 0.30,
+          "beat": "Land the page beat.",
+          "camera": "Wide anchor",
+          "dialogue": "Final line.",
+          "finishHint": "Use the bottom panel for a strong anchor."
+        }
+      ]
+    },
+    {
+      "id": "tiered-closeups-v1",
+      "name": "Tiered close-ups",
+      "category": "3-row",
+      "source": "BuiltIn",
+      "tags": ["dialogue", "close-up", "rhythmic"],
+      "gutter": 0.018,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Tight",
+          "x": 0.08, "y": 0.05, "width": 0.84, "height": 0.20,
+          "beat": "Open on a tight face.",
+          "camera": "Extreme close-up",
+          "dialogue": "First line.",
+          "finishHint": "Crop tight on the eyes."
+        },
+        {
+          "id": "p2",
+          "label": "Mid",
+          "x": 0.08, "y": 0.27, "width": 0.40, "height": 0.30,
+          "beat": "Pull back to medium.",
+          "camera": "Medium close-up",
+          "dialogue": "Second line.",
+          "finishHint": "Reveal the shoulders."
+        },
+        {
+          "id": "p3",
+          "label": "Answer",
+          "x": 0.50, "y": 0.27, "width": 0.42, "height": 0.30,
+          "beat": "Answer the line.",
+          "camera": "Over-shoulder",
+          "dialogue": "Reply line.",
+          "finishHint": "Stack at the same height as p2."
+        },
+        {
+          "id": "p4",
+          "label": "Wide",
+          "x": 0.08, "y": 0.59, "width": 0.84, "height": 0.36,
+          "beat": "Land on a wide anchor.",
+          "camera": "Wide two-shot",
+          "dialogue": "Final line.",
+          "finishHint": "Use the wide panel to resolve the scene."
+        }
+      ]
+    },
+    {
+      "id": "speed-stack-v1",
+      "name": "Speed stack",
+      "category": "3-row",
+      "source": "BuiltIn",
+      "tags": ["action", "speed", "stacked"],
+      "gutter": 0.015,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Open",
+          "x": 0.08, "y": 0.05, "width": 0.84, "height": 0.16,
+          "beat": "Open the speed beat.",
+          "camera": "Wide action",
+          "dialogue": "No dialogue.",
+          "finishHint": "Set the motion vector."
+        },
+        {
+          "id": "p2",
+          "label": "Strike 1",
+          "x": 0.08, "y": 0.23, "width": 0.84, "height": 0.13,
+          "beat": "First strike.",
+          "camera": "Motion insert",
+          "dialogue": "SFX!",
+          "finishHint": "Use a thin panel for speed read."
+        },
+        {
+          "id": "p3",
+          "label": "Strike 2",
+          "x": 0.08, "y": 0.38, "width": 0.84, "height": 0.13,
+          "beat": "Second strike.",
+          "camera": "Motion insert",
+          "dialogue": "SFX!",
+          "finishHint": "Stagger the SFX positions."
+        },
+        {
+          "id": "p4",
+          "label": "Strike 3",
+          "x": 0.08, "y": 0.53, "width": 0.84, "height": 0.13,
+          "beat": "Third strike.",
+          "camera": "Motion insert",
+          "dialogue": "SFX!",
+          "finishHint": "Hold the speed line."
+        },
+        {
+          "id": "p5",
+          "label": "Impact",
+          "x": 0.08, "y": 0.68, "width": 0.84, "height": 0.27,
+          "beat": "Land the impact.",
+          "camera": "Wide impact",
+          "dialogue": "Final SFX.",
+          "finishHint": "Use the wide panel for the big hit."
+        }
+      ]
+    },
+    {
+      "id": "hero-left-v1",
+      "name": "Hero left",
+      "category": "Asymmetric",
+      "source": "BuiltIn",
+      "tags": ["asymmetric", "hero", "stacked-right"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Hero",
+          "x": 0.06, "y": 0.05, "width": 0.55, "height": 0.90,
+          "beat": "Hero shot leads the page.",
+          "camera": "Tall vertical",
+          "dialogue": "No dialogue.",
+          "finishHint": "Use a vertical hero shot."
+        },
+        {
+          "id": "p2",
+          "label": "Reaction",
+          "x": 0.63, "y": 0.05, "width": 0.32, "height": 0.42,
+          "beat": "Reaction beat.",
+          "camera": "Medium reaction",
+          "dialogue": "Short line.",
+          "finishHint": "Stack on the right."
+        },
+        {
+          "id": "p3",
+          "label": "Detail",
+          "x": 0.63, "y": 0.49, "width": 0.32, "height": 0.46,
+          "beat": "Detail insert.",
+          "camera": "Insert close-up",
+          "dialogue": "SFX or whisper.",
+          "finishHint": "Stack the detail under the reaction."
+        }
+      ]
+    },
+    {
+      "id": "big-middle-v1",
+      "name": "Big middle",
+      "category": "Asymmetric",
+      "source": "BuiltIn",
+      "tags": ["asymmetric", "anchor", "sandwich"],
+      "gutter": 0.02,
+      "panels": [
+        {
+          "id": "p1",
+          "label": "Top",
+          "x": 0.08, "y": 0.05, "width": 0.84, "height": 0.20,
+          "beat": "Open the page beat.",
+          "camera": "Wide opener",
+          "dialogue": "Opening line.",
+          "finishHint": "Keep the top panel light."
+        },
+        {
+          "id": "p2",
+          "label": "Big middle",
+          "x": 0.08, "y": 0.27, "width": 0.84, "height": 0.46,
+          "beat": "The anchor beat.",
+          "camera": "Wide anchor",
+          "dialogue": "Anchor line.",
+          "finishHint": "Use the big middle for the page's main moment."
+        },
+        {
+          "id": "p3",
+          "label": "Bottom",
+          "x": 0.08, "y": 0.75, "width": 0.84, "height": 0.20,
+          "beat": "Land the exit beat.",
+          "camera": "Wide closer",
+          "dialogue": "Final line.",
+          "finishHint": "Mirror the top panel's weight."
+        }
+      ]
+    }
+  ]
+}

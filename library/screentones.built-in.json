@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "styles": [
+    {
+      "id": "light-dots-v1",
+      "name": "Light dots",
+      "category": "Dots",
+      "source": "BuiltIn",
+      "tags": ["classic", "shonen", "screentone"],
+      "pattern": "dots",
+      "density": 0.35,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "medium-dots-v1",
+      "name": "Medium dots",
+      "category": "Dots",
+      "source": "BuiltIn",
+      "tags": ["classic", "mid-tone"],
+      "pattern": "dots",
+      "density": 0.55,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "dense-dots-v1",
+      "name": "Dense dots",
+      "category": "Dots",
+      "source": "BuiltIn",
+      "tags": ["shadow", "deep-tone"],
+      "pattern": "dots",
+      "density": 0.80,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "shadow-hatch-v1",
+      "name": "Shadow hatch",
+      "category": "Hatch",
+      "source": "BuiltIn",
+      "tags": ["shadow", "action"],
+      "pattern": "hatch",
+      "density": 0.60,
+      "angle": 45.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "cross-hatch-v1",
+      "name": "Cross hatch",
+      "category": "Hatch",
+      "source": "BuiltIn",
+      "tags": ["deep-shadow", "noir"],
+      "pattern": "cross-hatch",
+      "density": 0.65,
+      "angle": 45.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "speed-lines-v1",
+      "name": "Speed lines",
+      "category": "Lines",
+      "source": "BuiltIn",
+      "tags": ["action", "warp", "kinetic"],
+      "pattern": "lines",
+      "density": 0.50,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "diagonal-lines-v1",
+      "name": "Diagonal lines",
+      "category": "Lines",
+      "source": "BuiltIn",
+      "tags": ["classic", "panel-divider"],
+      "pattern": "lines",
+      "density": 0.40,
+      "angle": 45.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "bricks-v1",
+      "name": "Bricks",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["wall", "stone", "urban"],
+      "pattern": "bricks",
+      "density": 0.60,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "noise-grain-v1",
+      "name": "Noise grain",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["atmosphere", "dust", "subtle"],
+      "pattern": "noise",
+      "density": 0.40,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "mesh-grid-v1",
+      "name": "Mesh grid",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["ui", "mech", "tech"],
+      "pattern": "mesh",
+      "density": 0.50,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "starry-sky-v1",
+      "name": "Starry sky",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["stars", "dream", "magic"],
+      "pattern": "stars",
+      "density": 0.30,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "gradient-fade-v1",
+      "name": "Gradient fade",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["vignette", "soft-shadow"],
+      "pattern": "gradient",
+      "density": 0.50,
+      "angle": 90.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    }
+  ]
+}

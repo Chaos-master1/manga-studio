@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "cast-lib-hero-001",
+      "name": "Hero (Swordsman)",
+      "role": "Lead",
+      "category": "Lead",
+      "conceptText": "A suspended swordsman returning to settle an unfinished vow.",
+      "structuredPromptText": "manga lead, male, late teens, school uniform, long coat, wet hair, katana at hip, neutral expression, full body",
+      "negativePromptText": "low quality, deformed hands, extra fingers, blurry face, distorted eyes",
+      "defaultReferenceImageHints": ["front view", "side view", "face detail"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink", "wet-rainy-school"],
+      "tags": ["lead", "swordsman", "school", "seinen"]
+    },
+    {
+      "id": "cast-lib-rival-001",
+      "name": "Rival (Returning Champion)",
+      "role": "Rival",
+      "category": "Rival",
+      "conceptText": "The class champion returning to settle an old score.",
+      "structuredPromptText": "manga rival, male, late teens, athletic build, sharp eyes, confident smirk, school uniform, school crest",
+      "negativePromptText": "low quality, extra limbs, blurry, deformed",
+      "defaultReferenceImageHints": ["front view", "hands detail", "scar detail"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink"],
+      "tags": ["rival", "champion", "school"]
+    },
+    {
+      "id": "cast-lib-mentor-001",
+      "name": "Mentor (Former Instructor)",
+      "role": "Mentor",
+      "category": "Mentor",
+      "conceptText": "A former instructor who watches the lead return in silence.",
+      "structuredPromptText": "manga mentor, male, mid 40s, greying hair, calm face, wireframe glasses, formal coat",
+      "negativePromptText": "low quality, distorted, extra fingers",
+      "defaultReferenceImageHints": ["front view", "side view", "hands detail"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink", "noir-school"],
+      "tags": ["mentor", "instructor", "older"]
+    },
+    {
+      "id": "cast-lib-comic-001",
+      "name": "Comic Relief (Classmate)",
+      "role": "Comic relief",
+      "category": "Comic relief",
+      "conceptText": "Loud classmate who always blurts the wrong line at the wrong time.",
+      "structuredPromptText": "manga side, male, mid teens, messy hair, school uniform, exaggerated expression, dynamic pose",
+      "negativePromptText": "low quality, blurry, deformed",
+      "defaultReferenceImageHints": ["front view", "expressions set"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink", "comedy-ink"],
+      "tags": ["comic", "side", "student"]
+    },
+    {
+      "id": "cast-lib-villain-001",
+      "name": "Villain (Oathbreaker)",
+      "role": "Villain",
+      "category": "Villain",
+      "conceptText": "The oathbreaker who broke the original vow.",
+      "structuredPromptText": "manga villain, male, late 20s, scarred face, dark coat, cold expression, long shadow",
+      "negativePromptText": "low quality, extra limbs, distorted",
+      "defaultReferenceImageHints": ["front view", "scar close-up", "silhouette"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink", "noir-rain"],
+      "tags": ["villain", "antagonist", "scarred"]
+    },
+    {
+      "id": "cast-lib-narrator-001",
+      "name": "Narrator (Caption Box Voice)",
+      "role": "Narrator",
+      "category": "Narrator",
+      "conceptText": "An off-stage voice that grounds the story in time and place.",
+      "structuredPromptText": "manga narrator, gender-neutral, mid-twenties, calm expression, soft features, neutral clothing",
+      "negativePromptText": "low quality, blurry, extra fingers",
+      "defaultReferenceImageHints": ["front view"],
+      "defaultStyleAnchors": ["cinematic-seinen-ink"],
+      "tags": ["narrator", "voice", "caption"]
+    }
+  ]
+}

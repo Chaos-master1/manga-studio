@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "styles": [
+    {
+      "id": "impact-burst-v1",
+      "name": "Impact burst",
+      "category": "Impact",
+      "tags": ["boom", "punch", "shock"],
+      "shape": "ImpactBurst",
+      "primaryColor": "#ffe066",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "slash-burst-v1",
+      "name": "Slash burst",
+      "category": "Action",
+      "tags": ["sword", "slice", "speed"],
+      "shape": "Slash",
+      "primaryColor": "#ff6b6b",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "boom-burst-v1",
+      "name": "Boom burst",
+      "category": "Impact",
+      "tags": ["explosion", "blast", "thunder"],
+      "shape": "Boom",
+      "primaryColor": "#ff9f43",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "sparkle-burst-v1",
+      "name": "Sparkle burst",
+      "category": "Magic",
+      "tags": ["twinkle", "shimmer", "magic"],
+      "shape": "Sparkle",
+      "primaryColor": "#a29bfe",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "freeze-burst-v1",
+      "name": "Freeze burst",
+      "category": "Elemental",
+      "tags": ["cold", "ice", "frost"],
+      "shape": "Freeze",
+      "primaryColor": "#74b9ff",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "electric-burst-v1",
+      "name": "Electric burst",
+      "category": "Elemental",
+      "tags": ["lightning", "shock", "static"],
+      "shape": "Electric",
+      "primaryColor": "#55efc4",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "star-burst-v1",
+      "name": "Star burst",
+      "category": "Emphasis",
+      "tags": ["flash", "highlight", "star"],
+      "shape": "Star",
+      "primaryColor": "#ffe066",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    },
+    {
+      "id": "shockwave-burst-v1",
+      "name": "Shockwave burst",
+      "category": "Impact",
+      "tags": ["wave", "rumble", "quake"],
+      "shape": "Shockwave",
+      "primaryColor": "#dfe6e9",
+      "accentColor": "#1a1410",
+      "scale": 1.0,
+      "rotation": 0.0
+    }
+  ]
+}

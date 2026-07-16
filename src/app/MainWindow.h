@@ -1,0 +1,297 @@
+#pragma once
+
+#include "ProjectStore.h"
+#include "library/PanelTemplateDialog.h"
+#include "library/PanelTemplateLibrary.h"
+#include "library/BalloonStyleLibrary.h"
+#include "library/ScreentoneLibrary.h"
+#include "library/SfxLibrary.h"
+#include "library/TextStyleLibrary.h"
+#include "library/CastLibrary.h"
+
+#include <QMainWindow>
+
+class QAction;
+class QCheckBox;
+class QCloseEvent;
+class QComboBox;
+class QDockWidget;
+class QFontComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QListWidget;
+class QLineEdit;
+class QPushButton;
+class QTextEdit;
+class QTimer;
+
+class PageCanvas;
+class StudioSession;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+
+    StudioSession *session() const { return m_session; }
+    ProjectStore *projectStore() { return &m_projectStore; }
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    void buildMenus();
+    void buildStatusBar();
+    void buildCanvas();
+    void buildDockPanels();
+    void loadStudioProject();
+    void persistStudioProject();
+    void scheduleAutosave();
+    void flushAutosave();
+    void pinSnapshot();
+    void restoreSnapshot(const QString &snapshotId);
+    void deleteSnapshotEntry(const QString &snapshotId);
+    void handleSnapshotContextMenu(const QPoint &position);
+    void openProjectFolder();
+    void openSnapshotsFolder();
+    void openCrashDumpsFolder();
+    void openExternalPath(const QString &path);
+    void bindSession();
+    void refreshUi();
+    void refreshPagesDock();
+    void refreshCastDock();
+    void refreshMaterialsDock();
+    void refreshProjectDock();
+    void refreshStoryDock();
+    void refreshInspectorDock();
+    void refreshLayersDock();
+    void refreshTextDock();
+    void refreshPolishDock();
+    void refreshHistoryDock();
+    void refreshSnapshotsDock();
+    void refreshQueueDock();
+    void refreshTemplateEditorControls();
+    void refreshBalloonEditorControls();
+    void handleTextDockEdited();
+    void handleZoomChanged(qreal zoom);
+    void showPanelTemplateDialog();
+    void customizeCurrentLayout();
+    void enterTemplateEditMode();
+    void exitTemplateEditMode();
+    void promptSaveAsCustom();
+    void handleGutterChanged(qreal gutter);
+    void handleTemplateApply(const QString &templateId);
+    void handleTemplateCustomize(const QString &templateId);
+    void showBalloonStyleDialog();
+    void applyBalloonStyleToAllOnPage();
+    void resetActiveBalloonStyle();
+    void saveActiveBalloonAsCustom();
+    void handleBalloonBorderWidthChanged(qreal width);
+    void handleBalloonCornerRadiusChanged(qreal radius);
+    void showScreentoneDialog();
+    void applyScreentoneToAllOnPage();
+    void resetActiveTone();
+    void saveActiveToneAsCustom();
+    void refreshScreentoneEditorControls();
+    void showAddSfxDialog();
+    void showApplySfxDialog();
+    void resetActiveSfx();
+    void saveActiveSfxAsCustom();
+    void refreshSfxEditorControls();
+    void showTextStyleDialog();
+    void resetActiveBalloonText();
+    void saveActiveTextStyleAsCustom();
+    void refreshTextStyleEditorControls();
+    void refreshObjectEditorControls();
+    void newCharacterFromDialog();
+    void showCastLibraryDialog();
+    void generatePoseBankForActive();
+    void naturalizePoseForActive();
+    void openCharacterLockInspector();
+    void removeActiveCharacter();
+    void refreshCharacterEditorControls();
+    void handleCharacterNameEdited(const QString &name);
+    void handleCharacterRoleEdited(const QString &role);
+    void handleCharacterConceptEdited();
+    void handleCharacterStructuredPromptEdited();
+    void handleCharacterNegativePromptEdited();
+    void handleAddCharacterRefClicked();
+    void handleAddCharacterAnchorClicked();
+    void handleRemoveCharacterRefClicked();
+    void handleRemoveCharacterAnchorClicked();
+    void handleCharacterMoveToDraftClicked();
+    void handleCharacterApproveClicked();
+    void handleCharacterLockClicked();
+    void handleCharacterReopenClicked();
+    void handleCharacterReapproveClicked();
+    void handleSaveActiveCharacterAsCustomClicked();
+    void handleRevertCharacterToVersionClicked(int version);
+    QDockWidget *createListDock(const QString &title, QListWidget **listWidget);
+    QDockWidget *createTextDock(const QString &title, QTextEdit **textWidget);
+
+    ProjectStore m_projectStore;
+    QString m_projectRootPath;
+    bool m_refreshingTextDock = false;
+    StudioSession *m_session = nullptr;
+    PageCanvas *m_canvas = nullptr;
+    PanelTemplateLibrary *m_panelTemplateLibrary = nullptr;
+    BalloonStyleLibrary *m_balloonStyleLibrary = nullptr;
+    QLabel *m_statusSummary = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QDoubleSpinBox *m_brushSizeSpin = nullptr;
+    QListWidget *m_pagesList = nullptr;
+    QListWidget *m_castList = nullptr;
+    QListWidget *m_materialsList = nullptr;
+    QListWidget *m_layersList = nullptr;
+    QListWidget *m_historyList = nullptr;
+    QListWidget *m_snapshotsList = nullptr;
+    QListWidget *m_queueList = nullptr;
+    QTextEdit *m_projectText = nullptr;
+    QTextEdit *m_storyText = nullptr;
+    QTextEdit *m_inspectorText = nullptr;
+    QTextEdit *m_textText = nullptr;
+    QTextEdit *m_polishText = nullptr;
+    QWidget *m_templateEditorWidget = nullptr;
+    QDoubleSpinBox *m_gutterSpinBox = nullptr;
+    QPushButton *m_saveAsCustomButton = nullptr;
+    QPushButton *m_exitTemplateEditButton = nullptr;
+    QAction *m_saveAction = nullptr;
+    QAction *m_pinSnapshotAction = nullptr;
+    QAction *m_undoAction = nullptr;
+    QAction *m_redoAction = nullptr;
+    QAction *m_resetWorkspaceAction = nullptr;
+    QAction *m_viewShowBleed = nullptr;
+    QAction *m_viewShowSafe = nullptr;
+    QAction *m_viewShowHeading = nullptr;
+    QAction *m_viewShowRulers = nullptr;
+    QAction *m_viewShowGuides = nullptr;
+    QAction *m_viewShowPanelFrames = nullptr;
+    QAction *m_viewShowDialogue = nullptr;
+    QAction *m_viewShowTone = nullptr;
+    QAction *m_viewShowCastLabels = nullptr;
+    QAction *m_applyTemplateAction = nullptr;
+    QAction *m_customizeLayoutAction = nullptr;
+    QAction *m_enterTemplateEditAction = nullptr;
+    QAction *m_exitTemplateEditAction = nullptr;
+    QAction *m_saveAsCustomAction = nullptr;
+    QAction *m_applyBalloonStyleAction = nullptr;
+    QAction *m_applyBalloonStyleToAllAction = nullptr;
+    QAction *m_resetBalloonStyleAction = nullptr;
+    QAction *m_saveBalloonAsCustomAction = nullptr;
+    QWidget *m_balloonEditorWidget = nullptr;
+    QLabel *m_balloonStyleHeaderLabel = nullptr;
+    QComboBox *m_balloonShapeCombo = nullptr;
+    QComboBox *m_balloonTailCombo = nullptr;
+    QDoubleSpinBox *m_balloonBorderWidthSpin = nullptr;
+    QDoubleSpinBox *m_balloonCornerRadiusSpin = nullptr;
+    QCheckBox *m_balloonDashedCheck = nullptr;
+    QPushButton *m_balloonFillColorButton = nullptr;
+    QPushButton *m_balloonBorderColorButton = nullptr;
+    QPushButton *m_balloonResetButton = nullptr;
+    QPushButton *m_balloonSaveAsCustomButton = nullptr;
+    QAction *m_applyScreentoneAction = nullptr;
+    QAction *m_applyScreentoneToAllAction = nullptr;
+    QAction *m_resetScreentoneAction = nullptr;
+    QAction *m_saveScreentoneAsCustomAction = nullptr;
+    QWidget *m_screentoneEditorWidget = nullptr;
+    QLabel *m_screentoneHeaderLabel = nullptr;
+    QDoubleSpinBox *m_screentoneDensitySpin = nullptr;
+    QDoubleSpinBox *m_screentoneAngleSpin = nullptr;
+    QDoubleSpinBox *m_screentoneScaleSpin = nullptr;
+    QPushButton *m_screentoneColorButton = nullptr;
+    QPushButton *m_screentoneResetButton = nullptr;
+    QPushButton *m_screentoneSaveAsCustomButton = nullptr;
+    ScreentoneLibrary *m_screentoneLibrary = nullptr;
+    QAction *m_addSfxMaterialAction = nullptr;
+    QAction *m_applySfxMaterialAction = nullptr;
+    QAction *m_resetSfxAction = nullptr;
+    QAction *m_saveSfxAsCustomAction = nullptr;
+    QWidget *m_sfxEditorWidget = nullptr;
+    QLabel *m_sfxHeaderLabel = nullptr;
+    QComboBox *m_sfxShapeCombo = nullptr;
+    QDoubleSpinBox *m_sfxScaleSpin = nullptr;
+    QDoubleSpinBox *m_sfxRotationSpin = nullptr;
+    QPushButton *m_sfxPrimaryButton = nullptr;
+    QPushButton *m_sfxAccentButton = nullptr;
+    QPushButton *m_sfxResetButton = nullptr;
+    QPushButton *m_sfxSaveAsCustomButton = nullptr;
+    SfxLibrary *m_sfxLibrary = nullptr;
+    QAction *m_applyTextStyleAction = nullptr;
+    QAction *m_resetTextStyleAction = nullptr;
+    QAction *m_saveTextStyleAsCustomAction = nullptr;
+    QWidget *m_textStyleEditorWidget = nullptr;
+    QLabel *m_textStyleHeaderLabel = nullptr;
+    QFontComboBox *m_textFontFamilyCombo = nullptr;
+    QDoubleSpinBox *m_textFontSizeSpin = nullptr;
+    QCheckBox *m_textBoldCheck = nullptr;
+    QCheckBox *m_textItalicCheck = nullptr;
+    QPushButton *m_textColorButton = nullptr;
+    QDoubleSpinBox *m_textLetterSpacingSpin = nullptr;
+    QPushButton *m_textResetButton = nullptr;
+    QPushButton *m_textSaveAsCustomButton = nullptr;
+    TextStyleLibrary *m_textStyleLibrary = nullptr;
+    QAction *m_newCharacterAction = nullptr;
+    QAction *m_newCharacterFromLibraryAction = nullptr;
+    QAction *m_generatePoseBankAction = nullptr;
+    QAction *m_openCharacterInspectorAction = nullptr;
+    QAction *m_removeCharacterAction = nullptr;
+    CastLibrary *m_castLibrary = nullptr;
+    QWidget *m_characterEditorWidget = nullptr;
+    QLabel *m_characterHeaderLabel = nullptr;
+    QLabel *m_characterStateBadge = nullptr;
+    QLabel *m_characterVersionLabel = nullptr;
+    QLineEdit *m_characterNameEdit = nullptr;
+    QLineEdit *m_characterRoleEdit = nullptr;
+    QTextEdit *m_characterConceptEdit = nullptr;
+    QTextEdit *m_characterStructuredPromptEdit = nullptr;
+    QTextEdit *m_characterNegativePromptEdit = nullptr;
+    QListWidget *m_characterRefList = nullptr;
+    QListWidget *m_characterAnchorList = nullptr;
+    QPushButton *m_characterAddRefButton = nullptr;
+    QPushButton *m_characterRemoveRefButton = nullptr;
+    QPushButton *m_characterAddAnchorButton = nullptr;
+    QPushButton *m_characterRemoveAnchorButton = nullptr;
+    QPushButton *m_characterMoveToDraftButton = nullptr;
+    QPushButton *m_characterApproveButton = nullptr;
+    QPushButton *m_characterLockButton = nullptr;
+    QPushButton *m_characterReopenButton = nullptr;
+    QPushButton *m_characterReapproveButton = nullptr;
+    QPushButton *m_characterGeneratePoseBankButton = nullptr;
+    QPushButton *m_characterSaveAsCustomButton = nullptr;
+    QComboBox *m_characterRevertCombo = nullptr;
+    QPushButton *m_characterRevertButton = nullptr;
+    QLabel *m_characterHintLabel = nullptr;
+    QWidget *m_objectEditorWidget = nullptr;
+    QLabel *m_objectHeaderLabel = nullptr;
+    QLabel *m_objectSourceLabel = nullptr;
+    QDoubleSpinBox *m_objectDepthSpin = nullptr;
+    QDoubleSpinBox *m_objectRotationSpin = nullptr;
+    QDoubleSpinBox *m_objectScaleSpin = nullptr;
+    QDoubleSpinBox *m_objectOpacitySpin = nullptr;
+    QPushButton *m_objectDeleteButton = nullptr;
+    QTimer *m_autosaveTimer = nullptr;
+    QListWidget *m_assistQueueList = nullptr;
+    QPushButton *m_assistNewJobButton = nullptr;
+    QPushButton *m_assistDispatchButton = nullptr;
+    QPushButton *m_assistCancelButton = nullptr;
+    QPushButton *m_assistRetryButton = nullptr;
+    QPushButton *m_assistAcceptButton = nullptr;
+    QPushButton *m_assistRejectButton = nullptr;
+    QPushButton *m_assistRevertButton = nullptr;
+    QLabel *m_assistInspectorHeader = nullptr;
+    QLabel *m_assistStateBadge = nullptr;
+    QLabel *m_assistJobNameLabel = nullptr;
+    QLabel *m_assistJobSummaryLabel = nullptr;
+    QLabel *m_assistJobTypeLabel = nullptr;
+    QLabel *m_assistCreditsLabel = nullptr;
+    QLabel *m_assistStatusCreditsLabel = nullptr;
+    QString m_selectedAssistJobId;
+    QTextEdit *m_storyLoglineEdit = nullptr;
+    QTextEdit *m_storyPageNotesEdit = nullptr;
+    QListWidget *m_storyBeatList = nullptr;
+    QTextEdit *m_storyCompositionHintEdit = nullptr;
+    QPushButton *m_storyApplyHintButton = nullptr;
+    QLabel *m_storyBeatHeaderLabel = nullptr;
+};

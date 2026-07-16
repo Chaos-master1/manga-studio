@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "styles": [
+    {
+      "id": "manga-title-v1",
+      "name": "Manga title",
+      "category": "Title",
+      "tags": ["cover", "headline", "big"],
+      "fontFamily": "Impact",
+      "fontSize": 36,
+      "bold": true,
+      "italic": false,
+      "color": "#1a1410",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "chapter-heading-v1",
+      "name": "Chapter heading",
+      "category": "Title",
+      "tags": ["chapter", "section"],
+      "fontFamily": "Georgia",
+      "fontSize": 24,
+      "bold": true,
+      "italic": false,
+      "color": "#1a1410",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "standard-speech-v1",
+      "name": "Standard speech",
+      "category": "Speech",
+      "tags": ["default", "balloon"],
+      "fontFamily": "Comic Sans MS",
+      "fontSize": 12,
+      "bold": false,
+      "italic": false,
+      "color": "#1a1410",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "whisper-v1",
+      "name": "Whisper",
+      "category": "Speech",
+      "tags": ["soft", "quiet"],
+      "fontFamily": "Comic Sans MS",
+      "fontSize": 11,
+      "bold": false,
+      "italic": true,
+      "color": "#7a6a4a",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "shout-v1",
+      "name": "Shout",
+      "category": "Speech",
+      "tags": ["loud", "angry"],
+      "fontFamily": "Impact",
+      "fontSize": 14,
+      "bold": true,
+      "italic": false,
+      "color": "#c41e3a",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "caption-v1",
+      "name": "Caption",
+      "category": "Narration",
+      "tags": ["box", "narration"],
+      "fontFamily": "Georgia",
+      "fontSize": 10,
+      "bold": false,
+      "italic": true,
+      "color": "#5a4a2a",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "sfx-small-v1",
+      "name": "SFX small",
+      "category": "SFX",
+      "tags": ["sfx", "small"],
+      "fontFamily": "Impact",
+      "fontSize": 12,
+      "bold": true,
+      "italic": false,
+      "color": "#1a1410",
+      "letterSpacing": 0.0
+    },
+    {
+      "id": "sfx-large-v1",
+      "name": "SFX large",
+      "category": "SFX",
+      "tags": ["sfx", "huge"],
+      "fontFamily": "Impact",
+      "fontSize": 24,
+      "bold": true,
+      "italic": false,
+      "color": "#1a1410",
+      "letterSpacing": 1.5
+    }
+  ]
+}
