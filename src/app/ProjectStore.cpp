@@ -1,6 +1,7 @@
 #include "ProjectStore.h"
 
 #include "core/log/StudioLog.h"
+#include "provider/ProviderTypes.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -335,7 +336,7 @@ PageNode deserializePage(const QJsonObject &json)
     return page;
 }
 
-QJsonObject serializeProviderArtifactRef(const ProviderArtifactRef &ref)
+QJsonObject serializeProviderArtifactRef(const provider::ProviderArtifactRef &ref)
 {
     QJsonObject o;
     o["id"] = ref.id;
@@ -348,9 +349,9 @@ QJsonObject serializeProviderArtifactRef(const ProviderArtifactRef &ref)
     return o;
 }
 
-ProviderArtifactRef deserializeProviderArtifactRef(const QJsonObject &json)
+provider::ProviderArtifactRef deserializeProviderArtifactRef(const QJsonObject &json)
 {
-    ProviderArtifactRef ref;
+    provider::ProviderArtifactRef ref;
     ref.id = json["id"].toString();
     ref.providerFamily = json["providerFamily"].toString();
     ref.artifactKind = json["artifactKind"].toString();
@@ -403,7 +404,9 @@ QJsonObject serializeCharacterVersion(const CharacterVersion &version)
     o["structuredPromptText"] = version.structuredPromptText;
     o["negativePromptText"] = version.negativePromptText;
     o["approvalState"] = characterApprovalStateName(version.approvalState);
-    o["providerArtifactRef"] = serializeProviderArtifactRef(version.providerArtifactRef);
+    /* Document model stores only the opaque id; the full ProviderArtifactRef
+     * lives in the provider layer. See ProviderTypes.h / MASTER_PLAN.md. */
+    o["providerArtifactId"] = version.providerArtifactId;
     o["createdAt"] = version.createdAt.isValid() ? version.createdAt.toString(Qt::ISODate) : QString();
     o["notes"] = version.notes;
     return o;
@@ -418,7 +421,15 @@ CharacterVersion deserializeCharacterVersion(const QJsonObject &json)
     version.structuredPromptText = json["structuredPromptText"].toString();
     version.negativePromptText = json["negativePromptText"].toString();
     version.approvalState = characterApprovalStateFromName(json["approvalState"].toString(), CharacterApprovalState::Concept);
-    version.providerArtifactRef = deserializeProviderArtifactRef(json["providerArtifactRef"].toObject());
+    /* New format: opaque id string. Backward compat: older sessions stored a
+     * nested providerArtifactRef object — fall back to its id if present so
+     * legacy project files keep loading. */
+    if (json.contains("providerArtifactId") && json["providerArtifactId"].isString()) {
+        version.providerArtifactId = json["providerArtifactId"].toString();
+    } else if (json.contains("providerArtifactRef") && json["providerArtifactRef"].isObject()) {
+        const provider::ProviderArtifactRef legacy = deserializeProviderArtifactRef(json["providerArtifactRef"].toObject());
+        version.providerArtifactId = legacy.id;
+    }
     const QString createdAtStr = json["createdAt"].toString();
     if (!createdAtStr.isEmpty())
         version.createdAt = QDateTime::fromString(createdAtStr, Qt::ISODate);
@@ -575,7 +586,7 @@ AssistJobCard deserializeAssistJob(const QJsonObject &json)
     return job;
 }
 
-QJsonObject serializeAssistRevision(const AssistRevision &rev)
+QJsonObject serializeAssistRevision(const provider::AssistRevision &rev)
 {
     QJsonObject o;
     o["id"] = rev.id;
@@ -589,9 +600,9 @@ QJsonObject serializeAssistRevision(const AssistRevision &rev)
     return o;
 }
 
-AssistRevision deserializeAssistRevision(const QJsonObject &json)
+provider::AssistRevision deserializeAssistRevision(const QJsonObject &json)
 {
-    AssistRevision rev;
+    provider::AssistRevision rev;
     rev.id = json["id"].toString();
     rev.jobId = json["jobId"].toString();
     rev.providerFamily = json["providerFamily"].toString();
@@ -673,7 +684,7 @@ QJsonObject serializeAssistJobFull(const AssistJob &job)
     o["idempotencyKey"] = job.idempotencyKey;
     o["offeredRevision"] = serializeAssistRevision(job.offeredRevision);
     QJsonArray revs;
-    for (const AssistRevision &r : job.revisionHistory) revs.append(serializeAssistRevision(r));
+    for (const provider::AssistRevision &r : job.revisionHistory) revs.append(serializeAssistRevision(r));
     o["revisionHistory"] = revs;
     o["reservation"] = serializeCreditReservation(job.reservation);
     QJsonArray txs;

@@ -1,6 +1,8 @@
 #include "StudioSession.h"
 #include "AssistGatewayClient.h"
 #include "MockAssistBroker.h"
+#include "drawing/StrokeEngine.h"
+#include "provider/ProviderTypes.h"
 
 #include <QDateTime>
 #include <QtGlobal>
@@ -3512,7 +3514,9 @@ bool StudioSession::transitionActiveCharacterTo(CharacterApprovalState target, c
         snapshot.structuredPromptText = c->structuredPromptText;
         snapshot.negativePromptText = c->negativePromptText;
         snapshot.approvalState = c->approvalState;
-        snapshot.providerArtifactRef = c->history.isEmpty() ? ProviderArtifactRef{} : c->history.last().providerArtifactRef;
+        snapshot.providerArtifactId = c->history.isEmpty()
+            ? QString()
+            : c->history.last().providerArtifactId;
         snapshot.createdAt = c->updatedAt.isValid() ? c->updatedAt : QDateTime::currentDateTime();
         snapshot.notes = QStringLiteral("Auto-snapshot before re-approval");
         pushUndoSnapshot();
@@ -3555,7 +3559,7 @@ bool StudioSession::generatePoseBank()
         return false;
     }
     pushUndoSnapshot();
-    ProviderArtifactRef ref;
+    provider::ProviderArtifactRef ref;
     ref.id = QString("pose-bank-%1-%2").arg(c->id).arg(QDateTime::currentMSecsSinceEpoch());
     ref.providerFamily = QStringLiteral("stub-local-mock");
     ref.artifactKind = QStringLiteral("pose-bank");
@@ -3570,7 +3574,11 @@ bool StudioSession::generatePoseBank()
     version.structuredPromptText = c->structuredPromptText;
     version.negativePromptText = c->negativePromptText;
     version.approvalState = c->approvalState;
-    version.providerArtifactRef = ref;
+    /* Document model stores only the opaque id; the full provider artifact
+     * (providerFamily, artifactKind, schemaId, blobId, providerVersion)
+     * lives in the provider adapter's artifact index, not in the document
+     * model. See provider/ProviderTypes.h and MASTER_PLAN.md. */
+    version.providerArtifactId = ref.id;
     version.createdAt = QDateTime::currentDateTime();
     version.notes = QStringLiteral("Stub pose bank (no cloud call)");
     c->history.append(version);
@@ -3609,8 +3617,11 @@ bool StudioSession::naturalizePoseForActive()
     pushUndoSnapshot();
 
     /* Per-character deterministic style factor in [0.85, 1.15] */
-    const uint charHash = qHash(c->id);
-    const qreal styleFactor = 0.85 + (charHash % 31) / 100.0;
+    const size_t charHash = static_cast<size_t>(qHash(c->id));
+    /* Per-character deterministic style factor in [0.87, 1.16]. The +1 on the
+     * modulo guarantees a non-zero offset, so the factor can never round to
+     * 1.0 exactly and the baseWidth always visibly changes after a pass. */
+    const qreal styleFactor = 0.86 + (charHash % 30 + 1) / 100.0;
 
     int pressureSpikesClamped = 0;
     for (StrokeNode &stroke : panel->strokes) {

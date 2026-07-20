@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "provider/ProviderTypes.h"
+
 enum class StudioTool
 {
     Select,
@@ -402,17 +404,6 @@ enum class CharacterApprovalState
 QString characterApprovalStateName(CharacterApprovalState state);
 CharacterApprovalState characterApprovalStateFromName(const QString &name, CharacterApprovalState fallback = CharacterApprovalState::Concept);
 
-struct ProviderArtifactRef
-{
-    QString id;
-    QString providerFamily;
-    QString artifactKind;
-    QString schemaId;
-    QString blobId;
-    QString providerVersion;
-    QDateTime createdAt;
-};
-
 struct CharacterLockRecord
 {
     QString id;
@@ -431,7 +422,12 @@ struct CharacterVersion
     QString structuredPromptText;
     QString negativePromptText;
     CharacterApprovalState approvalState = CharacterApprovalState::Concept;
-    ProviderArtifactRef providerArtifactRef;
+    /* Opaque id into the provider's artifact store. The full ProviderArtifactRef
+     * lives in the provider adapter layer, not in the document model. Adding
+     * a new provider (or a new field on ProviderArtifactRef) does not require
+     * a schema change to CharacterVersion — only the lookup-by-id path in
+     * the provider adapter needs to be updated. */
+    QString providerArtifactId;
     QDateTime createdAt;
     QString notes;
 };
@@ -542,18 +538,6 @@ enum class AssistJobState
 QString assistJobStateName(AssistJobState state);
 AssistJobState assistJobStateFromName(const QString &name, AssistJobState fallback = AssistJobState::Draft);
 
-struct AssistRevision
-{
-    QString id;
-    QString jobId;
-    QString providerFamily;
-    QString artifactKind;
-    QString blobId;
-    QString summary;
-    QDateTime createdAt;
-    bool accepted = false;
-};
-
 struct CreditReservation
 {
     QString id;
@@ -587,8 +571,8 @@ struct AssistJob
     int creditCostCents = 0;
     QString currency;
     QString idempotencyKey;
-    AssistRevision offeredRevision;
-    QList<AssistRevision> revisionHistory;
+    provider::AssistRevision offeredRevision;
+    QList<provider::AssistRevision> revisionHistory;
     CreditReservation reservation;
     QList<CreditTransaction> transactions;
     QDateTime createdAt;

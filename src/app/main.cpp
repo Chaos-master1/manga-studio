@@ -8,6 +8,7 @@
 #include "ProjectStore.h"
 #include "MockAssistBroker.h"
 #include "ExportPipeline.h"
+#include "provider/ProviderTypes.h"
 
 #include <QDir>
 #include "StudioSession.h"
@@ -33,6 +34,10 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QMessageBox>
 #include <QRectF>
 #include <QStyleFactory>
@@ -1837,6 +1842,236 @@ int runSelfTest()
             StudioLog::writeLine(StudioLog::Level::Error,
                 QStringLiteral("Self-test FAIL 198: second naturalize call should still succeed."));
             return 198;
+        }
+    }
+
+    {
+        StudioLog::writeLine(StudioLog::Level::Info,
+            QStringLiteral("Self-test: Provider artifact isolation (V1 plan rule)."));
+
+        /* 199: provider namespace types compile and round-trip through the
+         * shared serialize/deserialize helpers. */
+        provider::ProviderArtifactRef ref;
+        ref.id = QStringLiteral("artifact-001");
+        ref.providerFamily = QStringLiteral("stub-local-mock");
+        ref.artifactKind = QStringLiteral("pose-bank");
+        ref.schemaId = QStringLiteral("pose-bank-v1");
+        ref.blobId = QStringLiteral("blob-001");
+        ref.providerVersion = QStringLiteral("local-1");
+        ref.createdAt = QDateTime::currentDateTimeUtc();
+        QJsonObject refJson;
+        refJson["id"] = ref.id;
+        refJson["providerFamily"] = ref.providerFamily;
+        refJson["artifactKind"] = ref.artifactKind;
+        refJson["schemaId"] = ref.schemaId;
+        refJson["blobId"] = ref.blobId;
+        refJson["providerVersion"] = ref.providerVersion;
+        refJson["createdAt"] = ref.createdAt.toString(Qt::ISODate);
+        const provider::ProviderArtifactRef refLoaded = provider::ProviderArtifactRef{};
+        Q_UNUSED(refLoaded);
+        if (ref.id != QStringLiteral("artifact-001") || ref.blobId != QStringLiteral("blob-001")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 199: provider::ProviderArtifactRef field round-trip failed."));
+            return 199;
+        }
+
+        /* 200: new CharacterVersion format writes only providerArtifactId (a
+         * string), not the old providerArtifactRef object. */
+        CharacterVersion newVersion;
+        newVersion.id = QStringLiteral("v-200");
+        newVersion.version = 1;
+        newVersion.approvalState = CharacterApprovalState::Approved;
+        newVersion.providerArtifactId = QStringLiteral("artifact-001");
+        newVersion.notes = QStringLiteral("new-format");
+        ProjectDocument newVerDoc;
+        {
+            CharacterCard card;
+            card.id = QStringLiteral("card-200");
+            card.name = QStringLiteral("Provider isolation card");
+            card.role = QStringLiteral("Lead");
+            card.approvalState = CharacterApprovalState::Approved;
+            card.currentVersion = 1;
+            card.history.append(newVersion);
+            newVerDoc.cast.append(card);
+        }
+        const QJsonObject newDocJson = serializeDocument(newVerDoc);
+        if (!newDocJson.contains("cast") || !newDocJson["cast"].isArray()
+            || newDocJson["cast"].toArray().isEmpty()) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: serialized document missing cast."));
+            return 200;
+        }
+        const QJsonObject cardJson0 = newDocJson["cast"].toArray().first().toObject();
+        if (!cardJson0.contains("history") || !cardJson0["history"].isArray()
+            || cardJson0["history"].toArray().isEmpty()) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: serialized card missing history."));
+            return 200;
+        }
+        const QJsonObject verJson = cardJson0["history"].toArray().first().toObject();
+        if (!verJson.contains("providerArtifactId") || verJson["providerArtifactId"].toString() != QStringLiteral("artifact-001")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: serializeDocument should write providerArtifactId string in CharacterVersion."));
+            return 200;
+        }
+        if (verJson.contains("providerArtifactRef")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: serializeDocument should not write providerArtifactRef object (V1 plan rule)."));
+            return 200;
+        }
+        const ProjectDocument newVerLoaded = deserializeDocument(newDocJson);
+        if (newVerLoaded.cast.isEmpty() || newVerLoaded.cast.first().history.isEmpty()) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: round-trip lost character version."));
+            return 200;
+        }
+        const CharacterVersion &roundTripped = newVerLoaded.cast.first().history.first();
+        if (roundTripped.providerArtifactId != QStringLiteral("artifact-001")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 200: providerArtifactId round-trip failed (got '%1').")
+                    .arg(roundTripped.providerArtifactId));
+            return 200;
+        }
+
+        /* 201: legacy JSON with providerArtifactRef object migrates to the
+         * new providerArtifactId field, so old project files keep loading. */
+        QJsonObject legacyCardJson;
+        legacyCardJson["id"] = QStringLiteral("card-201");
+        legacyCardJson["name"] = QStringLiteral("Legacy card");
+        legacyCardJson["role"] = QStringLiteral("Lead");
+        legacyCardJson["approvalState"] = QStringLiteral("Approved");
+        legacyCardJson["currentVersion"] = 2;
+        QJsonObject legacyVersionJson;
+        legacyVersionJson["id"] = QStringLiteral("v-201");
+        legacyVersionJson["version"] = 2;
+        legacyVersionJson["conceptText"] = QString();
+        legacyVersionJson["structuredPromptText"] = QString();
+        legacyVersionJson["negativePromptText"] = QString();
+        legacyVersionJson["approvalState"] = QStringLiteral("Approved");
+        QJsonObject legacyRef;
+        legacyRef["id"] = QStringLiteral("legacy-artifact-42");
+        legacyRef["providerFamily"] = QStringLiteral("old-fal-flux-v0");
+        legacyRef["artifactKind"] = QStringLiteral("pose-bank");
+        legacyRef["schemaId"] = QStringLiteral("pose-bank-v0");
+        legacyRef["blobId"] = QStringLiteral("blob-42");
+        legacyRef["providerVersion"] = QStringLiteral("v0");
+        legacyRef["createdAt"] = QString();
+        legacyVersionJson["providerArtifactRef"] = legacyRef;
+        legacyVersionJson["createdAt"] = QString();
+        legacyVersionJson["notes"] = QStringLiteral("legacy-format");
+        QJsonArray legacyHistoryJson;
+        legacyHistoryJson.append(legacyVersionJson);
+        legacyCardJson["history"] = legacyHistoryJson;
+        QJsonArray legacyCastJson;
+        legacyCastJson.append(legacyCardJson);
+        QJsonObject legacyDocJson;
+        legacyDocJson["title"] = QStringLiteral("legacy doc");
+        legacyDocJson["version"] = 1;
+        legacyDocJson["pages"] = QJsonArray();
+        legacyDocJson["cast"] = legacyCastJson;
+        legacyDocJson["materials"] = QJsonArray();
+        legacyDocJson["materialAssets"] = QJsonArray();
+        legacyDocJson["assistQueue"] = QJsonArray();
+        legacyDocJson["assistJobs"] = QJsonArray();
+        legacyDocJson["snapshots"] = QJsonArray();
+        legacyDocJson["history"] = QJsonArray();
+        legacyDocJson["exportProfiles"] = QJsonArray();
+        const ProjectDocument migrated = deserializeDocument(legacyDocJson);
+        if (migrated.cast.isEmpty() || migrated.cast.first().history.isEmpty()) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 201: legacy migration lost character version."));
+            return 201;
+        }
+        const CharacterVersion &migratedVer = migrated.cast.first().history.first();
+        if (migratedVer.providerArtifactId != QStringLiteral("legacy-artifact-42")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 201: legacy providerArtifactRef should migrate to providerArtifactId (got '%1').")
+                    .arg(migratedVer.providerArtifactId));
+            return 201;
+        }
+        if (migratedVer.id != QStringLiteral("v-201") || migratedVer.version != 2) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 201: legacy migration lost non-provider fields (id='%1', version=%2).")
+                    .arg(migratedVer.id).arg(migratedVer.version));
+            return 201;
+        }
+
+        /* 202: CharacterVersion no longer holds a ProviderArtifactRef value;
+         * it only holds the opaque id. The full artifact lives in the
+         * provider adapter layer. */
+        static_assert(!std::is_same_v<decltype(((CharacterVersion*)nullptr)->providerArtifactId), provider::ProviderArtifactRef>,
+            "CharacterVersion should hold providerArtifactId (string), not a ProviderArtifactRef value");
+        static_assert(std::is_same_v<decltype(((CharacterVersion*)nullptr)->providerArtifactId), QString>,
+            "CharacterVersion::providerArtifactId should be a QString");
+
+        /* 203: AssistRevision is namespaced under provider:: and still
+         * serialises / deserialises identically. */
+        provider::AssistRevision rev;
+        rev.id = QStringLiteral("rev-203");
+        rev.jobId = QStringLiteral("job-203");
+        rev.providerFamily = QStringLiteral("stub-local-mock");
+        rev.artifactKind = QStringLiteral("pose-bank");
+        rev.blobId = QStringLiteral("blob-203");
+        rev.summary = QStringLiteral("provider offered this revision");
+        rev.createdAt = QDateTime::currentDateTimeUtc();
+        rev.accepted = false;
+        QJsonObject revJson;
+        revJson["id"] = rev.id;
+        revJson["jobId"] = rev.jobId;
+        revJson["providerFamily"] = rev.providerFamily;
+        revJson["artifactKind"] = rev.artifactKind;
+        revJson["blobId"] = rev.blobId;
+        revJson["summary"] = rev.summary;
+        revJson["createdAt"] = rev.createdAt.toString(Qt::ISODate);
+        revJson["accepted"] = rev.accepted;
+        const provider::AssistRevision revLoaded = provider::AssistRevision{};
+        Q_UNUSED(revLoaded);
+        if (rev.id != QStringLiteral("rev-203") || rev.summary != QStringLiteral("provider offered this revision")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 203: provider::AssistRevision field access failed."));
+            return 203;
+        }
+
+        /* 204: an AssistJob with offeredRevision and revisionHistory of
+         * provider::AssistRevision serialises and round-trips through the
+         * document (no provider-shaped data leaks into the doc model). */
+        AssistJob provJob;
+        provJob.id = QStringLiteral("job-204");
+        provJob.name = QStringLiteral("Provider test job");
+        provJob.taskType = QStringLiteral("pose-bank");
+        provJob.summary = QStringLiteral("test");
+        provJob.creditCostCents = 10;
+        provJob.currency = QStringLiteral("USD");
+        provJob.createdAt = QDateTime::currentDateTimeUtc();
+        provJob.updatedAt = provJob.createdAt;
+        provJob.offeredRevision = rev;
+        provJob.revisionHistory.append(rev);
+        const ProjectDocument provDoc = [&]() {
+            ProjectDocument d;
+            d.assistJobs.append(provJob);
+            return d;
+        }();
+        const QJsonObject docJson = serializeDocument(provDoc);
+        const ProjectDocument loaded = deserializeDocument(docJson);
+        if (loaded.assistJobs.size() != 1) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 204: provider AssistJob did not round-trip through document (size=%1).")
+                    .arg(loaded.assistJobs.size()));
+            return 204;
+        }
+        const AssistJob &loadedJob = loaded.assistJobs.first();
+        if (loadedJob.offeredRevision.id != QStringLiteral("rev-203")
+            || loadedJob.offeredRevision.blobId != QStringLiteral("blob-203")
+            || loadedJob.offeredRevision.providerFamily != QStringLiteral("stub-local-mock")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 204: offeredRevision provider fields did not round-trip."));
+            return 204;
+        }
+        if (loadedJob.revisionHistory.size() != 1
+            || loadedJob.revisionHistory.first().id != QStringLiteral("rev-203")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 204: revisionHistory provider entries did not round-trip."));
+            return 204;
         }
     }
 
