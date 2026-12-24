@@ -21,20 +21,21 @@ public:
     TextStyleCard(const TextStyle &style, QWidget *parent = nullptr) : QFrame(parent), m_style(style) {
         setFrameShape(QFrame::StyledPanel);
         setFixedSize(168, 130);
-        setStyleSheet("QFrame { background: #fbf6ec; border: 1px solid #d6c8a8; border-radius: 4px; } QFrame:hover { border: 2px solid #c89a3c; }");
+        setStyleSheet("QFrame { background: #1c202a; border: 1px solid #2b3242; border-radius: 6px; } QFrame:hover { border: 2px solid #dc3d34; }");
         m_preview = new TextStylePreview(this);
         m_preview->setStyle(style);
         m_preview->setGeometry(8, 8, 152, 80);
         m_label = new QLabel(style.name, this);
         m_label->setGeometry(8, 92, 152, 18);
         m_label->setAlignment(Qt::AlignCenter);
+        m_label->setStyleSheet("color: #eef1f6; background: transparent; border: none;");
         QFont f = m_label->font();
         f.setPointSize(9);
         m_label->setFont(f);
         m_category = new QLabel(style.category, this);
         m_category->setGeometry(8, 110, 152, 16);
         m_category->setAlignment(Qt::AlignCenter);
-        m_category->setStyleSheet("color: #7a6a4a;");
+        m_category->setStyleSheet("color: #9ca6b8; background: transparent; border: none;");
         QFont fc = m_category->font();
         fc.setPointSize(8);
         m_category->setFont(fc);
@@ -42,8 +43,8 @@ public:
     const TextStyle &style() const { return m_style; }
     void setSelected(bool sel) {
         setStyleSheet(sel
-            ? "QFrame { background: #fff8dc; border: 2px solid #c89a3c; border-radius: 4px; }"
-            : "QFrame { background: #fbf6ec; border: 1px solid #d6c8a8; border-radius: 4px; } QFrame:hover { border: 2px solid #c89a3c; }");
+            ? "QFrame { background: #361b1c; border: 2px solid #dc3d34; border-radius: 6px; }"
+            : "QFrame { background: #1c202a; border: 1px solid #2b3242; border-radius: 6px; } QFrame:hover { border: 2px solid #dc3d34; }");
     }
 private:
     TextStyle m_style;
@@ -75,7 +76,7 @@ TextStyleDialog::TextStyleDialog(TextStyleLibrary *library, QWidget *parent)
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(true);
     m_cardHost = new QWidget;
-    m_cardHost->setStyleSheet("background: #f4ecd8;");
+    m_cardHost->setStyleSheet("background: #14171e;");
     m_grid = new QGridLayout(m_cardHost);
     m_grid->setSpacing(10);
     m_grid->setContentsMargins(12, 12, 12, 12);

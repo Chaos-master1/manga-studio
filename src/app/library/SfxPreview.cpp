@@ -7,7 +7,7 @@
 #include <cmath>
 
 SfxPreview::SfxPreview(QWidget *parent) : QWidget(parent) {
-    setMinimumSize(140, 100);
+    setMinimumSize(120, 72);
     setAutoFillBackground(false);
 }
 
@@ -31,7 +31,10 @@ void SfxPreview::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::Antialiasing, true);
 
     const QRect r = rect();
-    p.fillRect(r, QColor(245, 240, 230));
+    p.fillRect(r, QColor(QStringLiteral("#fcfbf7")));
+    p.setPen(QPen(QColor(QStringLiteral("#c9d0dc")), 1.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(r.adjusted(0, 0, -1, -1));
 
     const QColor primary(m_style.primaryColor);
     const QColor accent(m_style.accentColor);

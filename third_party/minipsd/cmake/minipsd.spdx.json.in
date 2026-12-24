@@ -1,0 +1,50 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "@S_PACKAGE@-@S_VERSION@",
+  "documentNamespace": "@S_HOMEPAGE@/spdx/@S_PACKAGE@-@S_VERSION@-@MINIPSD_SBOM_VERIFICATION@",
+  "creationInfo": {
+    "created": "@MINIPSD_SBOM_CREATED@",
+    "creators": [
+      "Person: Bartlomiej Mucha (shadobadev@gmail.com)",
+      "Tool: minipsd-cmake"
+    ]
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-@S_PACKAGE@",
+      "name": "@S_PACKAGE@",
+      "versionInfo": "@S_VERSION@",
+      "supplier": "Person: Bartlomiej Mucha (shadobadev@gmail.com)",
+      "downloadLocation": "@S_DOWNLOAD@",
+      "homepage": "@S_HOMEPAGE@",
+      "filesAnalyzed": true,
+      "packageVerificationCode": {
+        "packageVerificationCodeValue": "@MINIPSD_SBOM_VERIFICATION@"
+      },
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "licenseInfoFromFiles": [ "MIT" ],
+      "copyrightText": "Copyright (c) 2026 Bartlomiej Mucha <shadobadev@gmail.com>",
+      "summary": "@S_SUMMARY@",
+      "comment": "@S_COMMENT@",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:github/ShadobaDev/minipsd@@S_VERSION@"
+        }
+      ]
+    }
+  ],
+  "files": [@MINIPSD_SBOM_FILES@
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-@S_PACKAGE@"
+    },@MINIPSD_SBOM_CONTAINS@
+  ]
+}

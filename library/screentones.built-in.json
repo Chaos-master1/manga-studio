@@ -144,6 +144,66 @@
       "angle": 90.0,
       "scale": 1.0,
       "color": "#1a1410"
+    },
+    {
+      "id": "focus-burst-v1",
+      "name": "Focus Burst (Shuchusen)",
+      "category": "Action",
+      "source": "BuiltIn",
+      "tags": ["shuchusen", "impact", "speedlines", "radial"],
+      "pattern": "sunburst",
+      "density": 0.65,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
+    },
+    {
+      "id": "shojo-sparkles-v1",
+      "name": "Shojo Sparkles",
+      "category": "Romance",
+      "source": "BuiltIn",
+      "tags": ["shojo", "sparkle", "dreamy", "flower"],
+      "pattern": "stars",
+      "density": 0.45,
+      "angle": 15.0,
+      "scale": 1.15,
+      "color": "#1a1410"
+    },
+    {
+      "id": "rain-streaks-v1",
+      "name": "Storm Rain Streaks",
+      "category": "Atmosphere",
+      "source": "BuiltIn",
+      "tags": ["rain", "melancholy", "weather"],
+      "pattern": "lines",
+      "density": 0.62,
+      "angle": 78.0,
+      "scale": 0.85,
+      "color": "#1a1410"
+    },
+    {
+      "id": "dramatic-gradient-v1",
+      "name": "Noir Sky Gradient",
+      "category": "Atmosphere",
+      "source": "BuiltIn",
+      "tags": ["noir", "sky", "drama"],
+      "pattern": "gradient",
+      "density": 0.85,
+      "angle": 90.0,
+      "scale": 1.2,
+      "color": "#141210"
+    },
+    {
+      "id": "stipple-grain-v1",
+      "name": "Film Stipple Grain",
+      "category": "Texture",
+      "source": "BuiltIn",
+      "tags": ["grain", "film", "grit"],
+      "pattern": "stipple",
+      "density": 0.48,
+      "angle": 0.0,
+      "scale": 1.0,
+      "color": "#1a1410"
     }
   ]
 }

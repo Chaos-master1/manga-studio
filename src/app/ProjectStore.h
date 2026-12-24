@@ -26,7 +26,8 @@ class ProjectStore
 public:
     ProjectStore();
 
-    StudioBootstrapState ensureStudioSession() const;
+    StudioBootstrapState ensureStudioSession(bool prefer3DStarter = false) const;
+    QString blobsRootPath() const;
     bool saveStudioSession(
         const ProjectDocument &document,
         int activePageIndex,

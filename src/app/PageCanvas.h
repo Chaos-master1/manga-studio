@@ -1,6 +1,10 @@
 #pragma once
 
 #include "DocumentModel.h"
+#include "drawing/StrokeEngine.h"
+
+#include <QElapsedTimer>
+class Panel3DManager;
 #include "core/cursor/CursorManager.h"
 
 #include <QHash>
@@ -33,17 +37,37 @@ public:
         Left
     };
 
+    enum class CanvasViewMode
+    {
+        SinglePage,
+        TwoPageSpread
+    };
+
     explicit PageCanvas(QWidget *parent = nullptr);
     void setSession(StudioSession *session);
+    void setPanel3DManager(Panel3DManager *manager);
+    void setViewMode(CanvasViewMode mode);
+    CanvasViewMode viewMode() const { return m_viewMode; }
     qreal zoom() const { return m_zoom; }
     void setZoom(qreal zoom, const QPointF &anchorCanvasPos);
     void resetView();
+    QPointF panOffset() const { return m_panOffset; }
+    void setPanOffset(const QPointF &offset);
+    QRectF visibleNormalizedPageRect() const;
     qreal brushSize() const { return m_brushSize; }
     void setBrushSize(qreal size) { m_brushSize = qBound(0.5, size, 50.0); }
     QColor sampledColor() const { return m_sampledColor; }
 
+    /* Magnetic 1/2/3-point perspective ray snap in normalized page coords (shared between live ink & tests). */
+    static QPointF snapPointToPerspectiveRay(
+        const QPointF &originNorm,
+        const QPointF &currentNorm,
+        const PerspectiveRulerConfig &cfg,
+        int *outAxisLocked = nullptr);
+
 Q_SIGNALS:
     void zoomChanged(qreal zoom);
+    void viewportChanged();
     void brushSizeChanged(qreal size);
     void requestApplyPanelTemplate();
     void requestCustomizeCurrentLayout();
@@ -53,6 +77,7 @@ Q_SIGNALS:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -75,10 +100,15 @@ private:
         ResizePanel,
         ResizeBalloon,
         ResizeObject,
-        Stroke
+        Stroke,
+        GradientDraft,
+        PerspectiveVp1,
+        PerspectiveVp2,
+        PerspectiveVp3
     };
 
     QRectF pageRect() const;
+    bool computeSpreadLayout(int &outLeftPageIdx, int &outRightPageIdx, QRectF &outLeftRect, QRectF &outRightRect) const;
     QPointF toLayoutCoords(const QPointF &canvasPoint) const;
     QPointF normalizedPagePoint(const QPointF &canvasPoint) const;
     QPointF snapNormalizedPoint(const QPointF &normalizedPoint) const;
@@ -101,6 +131,10 @@ private:
     QColor sampleColorAt(const QPointF &canvasPoint) const;
 
     StudioSession *m_session = nullptr;
+    Panel3DManager *m_panel3DManager = nullptr;
+    CanvasViewMode m_viewMode = CanvasViewMode::SinglePage;
+    StrokeEngine::StrokeStabilizer m_inkStabilizer;
+    QElapsedTimer m_strokeStepTimer;
     DragTarget m_dragTarget = DragTarget::None;
     ResizeHandle m_resizeHandle = ResizeHandle::None;
     QPointF m_lastDragPoint;
@@ -112,6 +146,10 @@ private:
     QImage m_eraserScratch;
     QPointF m_lastSmoothedPoint;
     bool m_hasSmoothedPoint = false;
+    QPointF m_perspStrokeOriginNorm;
+    int m_perspLockedAxis = -1;
+    QPointF m_gradStartNorm;
+    QPointF m_gradCurrentNorm;
     int m_selectedStrokePanel = -1;
     int m_selectedStrokeIndex = -1;
     int m_hoveredStrokePanel = -1;

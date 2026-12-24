@@ -180,6 +180,36 @@
       "dashed": false,
       "fillColor": "white",
       "borderColor": "black"
+    },
+    {
+      "id": "whisper-murmur-v1",
+      "name": "Whisper (Murmur)",
+      "category": "Speech",
+      "source": "BuiltIn",
+      "tags": ["quiet", "secret", "whisper"],
+      "shape": "whisper",
+      "borderWidth": 0.0028,
+      "cornerRadius": 0.06,
+      "tailPosition": "auto",
+      "tailSize": 0.08,
+      "dashed": true,
+      "fillColor": "white",
+      "borderColor": "#2d3436"
+    },
+    {
+      "id": "noir-caption-dark-v1",
+      "name": "Noir Box (Inverted)",
+      "category": "Caption",
+      "source": "BuiltIn",
+      "tags": ["noir", "monologue", "narration"],
+      "shape": "caption",
+      "borderWidth": 0.004,
+      "cornerRadius": 0.00,
+      "tailPosition": "none",
+      "tailSize": 0.00,
+      "dashed": false,
+      "fillColor": "#14171e",
+      "borderColor": "#14171e"
     }
   ]
 }

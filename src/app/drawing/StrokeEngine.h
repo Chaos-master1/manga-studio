@@ -2,6 +2,8 @@
 
 #include "../DocumentModel.h"
 
+#include <QPolygonF>
+
 class QImage;
 class QPainter;
 class QRectF;
@@ -9,7 +11,32 @@ class QRectF;
 namespace StrokeEngine
 {
 
+/* Lightweight zero-dependency C++20 One-Euro + Spring-Mass stroke stabilizer
+ * (implements the ink-stroke-modeler algorithm cleanly without pulling abseil-cpp). */
+class StrokeStabilizer
+{
+public:
+    void reset();
+    void configure(qreal minCutoffHz, qreal beta, qreal springStiffness = 0.55);
+    QPointF filter(const QPointF &rawPos, qreal dtSeconds = 1.0 / 120.0);
+
+private:
+    static qreal smoothingFactor(qreal dt, qreal cutoffHz);
+
+    bool m_initialized = false;
+    qreal m_minCutoffHz = 3.5;
+    qreal m_beta = 0.025;
+    qreal m_dCutoffHz = 1.5;
+    qreal m_springStiffness = 0.65;
+    QPointF m_prevFiltered;
+    QPointF m_prevDeriv;
+};
+
 QRectF boundingBox(const StrokeNode &stroke);
+
+/* Builds a variable-width Tapered Ribbon polygon for Ink G-pen strokes
+ * using interpolated per-point pressure + entry/exit nib taper. */
+QPolygonF buildRibbonPolygon(const StrokeNode &stroke, const QRectF &targetRectInPixels);
 
 void paintTo(QPainter &painter,
              const StrokeNode &stroke,
@@ -30,29 +57,8 @@ void paintToImage(QImage &image,
 
 qreal effectiveWidthFor(const StrokeNode &stroke, qreal pressure);
 
-/* Ramer-Douglas-Peucker stroke simplification.
- *
- * Returns a copy of `points` with collinear vertices whose perpendicular distance
- * to their neighbour segment is below `tolerance` removed. Endpoints are
- * always preserved. Pressure values for retained intermediate points are
- * preserved exactly; if no point on a segment survived, the segment's
- * retained point carries the average pressure of its two endpoints, which
- * keeps pen-width modulation close to the original.
- *
- * `tolerance` is interpreted in the same normalised 0..1 page-coordinate
- * space as `StrokePoint::position`. A tolerance of 0.0 returns the input
- * untouched; 0.001 is a reasonable starting point for inked line work.
- * The function never increases point count and always keeps the first
- * and last points. */
 QList<StrokePoint> simplify(const QList<StrokePoint> &points, qreal tolerance);
-
-/* Convenience wrapper that returns a stroke where `points` and the cached
- * `normalizedRect` have been replaced with the simplified path.
- * Strokes with fewer than 3 points are returned unchanged. */
 StrokeNode simplifyStroke(const StrokeNode &stroke, qreal tolerance);
-
-/* Square of the perpendicular distance from point `p` to the segment ab,
- * in the same coordinate space as the inputs. */
 qreal perpendicularDistanceSquared(const QPointF &p, const QPointF &a, const QPointF &b);
 
 }

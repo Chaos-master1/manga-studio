@@ -13,8 +13,7 @@
       "binaryDir": "${sourceDir}/out/build/default",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_MAKE_PROGRAM": "C:/Users/Expert Gaming/AppData/Local/Microsoft/WinGet/Links/ninja.exe"
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake"
       }
     },
     {
@@ -24,19 +23,17 @@
       "binaryDir": "${sourceDir}/out/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
-        "CMAKE_MAKE_PROGRAM": "C:/Users/Expert Gaming/AppData/Local/Microsoft/WinGet/Links/ninja.exe"
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake"
       }
     },
     {
       "name": "quick",
-      "displayName": "Quick (no vcpkg reinstall)",
+      "displayName": "Quick (Release, prebuilt vcpkg Qt6)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/out/build/quick",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_PREFIX_PATH": "${sourceDir}/out/build/default/vcpkg_installed/x64-windows",
-        "CMAKE_MAKE_PROGRAM": "C:/Users/Expert Gaming/AppData/Local/Microsoft/WinGet/Links/ninja.exe"
+        "CMAKE_PREFIX_PATH": "${sourceDir}/out/build/default/vcpkg_installed/x64-windows"
       }
     }
   ],

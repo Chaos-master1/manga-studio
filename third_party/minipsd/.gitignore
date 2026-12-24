@@ -1,0 +1,24 @@
+# build artifacts
+build
+install
+dist
+_CPack_Packages
+
+# OS-generated files
+*.pyc
+*__pycache__
+*\.pytest_cache
+.vscode
+
+# Vibe-coding decimation
+*\.clinerules
+*\.claude
+graphify-out
+
+# Temporary files for editors
+temp
+# Python virtual environments
+.venv
+
+## Private test files: read by the tests when present, never committed (see tests/data/README.md)
+tests/fixtures/

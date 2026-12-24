@@ -1,54 +1,57 @@
 param(
-    [ValidateSet("configure", "build", "launch")]
+    [ValidateSet("configure", "build", "launch", "selftest")]
     [string]$Action = "configure",
-    [string]$Preset = "default",
-    [string]$DriveLetter = "M"
+    [ValidateSet("default", "release", "quick")]
+    [string]$Preset = "quick"
 )
 
+$ErrorActionPreference = "Stop"
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
-$drive = "{0}:" -f $DriveLetter.TrimEnd(":").ToUpperInvariant()
-$driveRoot = "$drive\\"
 
-function Ensure-BuildDrive {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Drive,
-        [Parameter(Mandatory = $true)]
-        [string]$TargetPath
-    )
-
-    $substOutput = @(cmd.exe /c subst)
-    $mappedLine = $substOutput | Where-Object { $_ -match ("^{0}\\: => " -f [regex]::Escape($Drive)) } | Select-Object -First 1
-
-    if ($mappedLine) {
-        $mappedTarget = ($mappedLine -split '=>', 2)[1].Trim()
-        if ($mappedTarget -ieq $TargetPath) {
-            return
-        }
-
-        throw "$Drive is already mapped to $mappedTarget. Run 'subst $Drive /D' first."
+if ($Preset -eq "quick") {
+    $quickScript = Join-Path $PSScriptRoot "build-quick.ps1"
+    if ($Action -eq "configure" -or $Action -eq "build") {
+        & $quickScript -Action build
+        exit $LASTEXITCODE
     }
-
-    cmd.exe /c "subst $Drive `"$TargetPath`""
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to map $Drive to $TargetPath"
-    }
+    & $quickScript -Action $Action
+    exit $LASTEXITCODE
 }
 
-Ensure-BuildDrive -Drive $drive -TargetPath $repoRoot
+function Find-VsDevCmd {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $p = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($p) {
+            $bat = Join-Path $p.Trim() "Common7\Tools\VsDevCmd.bat"
+            if (Test-Path $bat) { return $bat }
+        }
+    }
+    foreach ($candidate in @(
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat"
+    )) {
+        if (Test-Path $candidate) { return $candidate }
+    }
+    throw "VsDevCmd.bat not found."
+}
 
-$vsDevCmd = "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat"
-$cmakeExe = "C:\Program Files\CMake\bin\cmake.exe"
-$buildRoot = Join-Path $driveRoot "out\\build\\$Preset"
+$vsDevCmd = Find-VsDevCmd
+$vsRoot = Split-Path (Split-Path (Split-Path $vsDevCmd))
+$cmakeHit = Get-ChildItem -Path (Join-Path $vsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake") -Filter "cmake.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$cmakeExe = if ($cmakeHit) { $cmakeHit.FullName } else { "cmake.exe" }
+
+$buildRoot = Join-Path $repoRoot "out\build\$Preset"
 $exePath = Join-Path $buildRoot "mangastudio_native.exe"
-$qtInstallRoot = Join-Path $buildRoot "vcpkg_installed\\x64-windows"
-$isDebug = ($Preset -ne "release")
-$qtSubdir = if ($isDebug) { "debug" } else { "" }
-$qtBin = if ($isDebug) { Join-Path $qtInstallRoot "debug\\bin" } else { Join-Path $qtInstallRoot "bin" }
-$qtPluginRoot = if ($isDebug) { Join-Path $qtInstallRoot "debug\\Qt6\\plugins" } else { Join-Path $qtInstallRoot "Qt6\\plugins" }
-$qtPlatformPluginPath = Join-Path $qtPluginRoot "platforms"
+$qtInstallRoot = Join-Path $buildRoot "vcpkg_installed\x64-windows"
+if (-not (Test-Path $qtInstallRoot)) {
+    $qtInstallRoot = Join-Path $repoRoot "out\build\default\vcpkg_installed\x64-windows"
+}
+$isDebug = ($Preset -eq "default")
+$qtBin = if ($isDebug) { Join-Path $qtInstallRoot "debug\bin" } else { Join-Path $qtInstallRoot "bin" }
+$qtPluginRoot = if ($isDebug) { Join-Path $qtInstallRoot "debug\Qt6\plugins" } else { Join-Path $qtInstallRoot "Qt6\plugins" }
 
-Push-Location $driveRoot
+Push-Location $repoRoot
 try {
     switch ($Action) {
         "configure" {
@@ -59,26 +62,22 @@ try {
             & cmd.exe /c ('"{0}" -arch=x64 && "{1}" --build --preset {2}' -f $vsDevCmd, $cmakeExe, $Preset)
             exit $LASTEXITCODE
         }
+        "selftest" {
+            $env:PATH = "$qtBin;$($env:PATH)"
+            $env:QT_PLUGIN_PATH = $qtPluginRoot
+            $env:QT_QPA_PLATFORM_PLUGIN_PATH = (Join-Path $qtPluginRoot "platforms")
+            & $exePath --selftest
+            exit $LASTEXITCODE
+        }
         "launch" {
-            if (-not (Test-Path $exePath)) {
-                throw "Executable not found at $exePath. Run configure and build first."
-            }
-
-            foreach ($requiredPath in @($qtBin, $qtPluginRoot, $qtPlatformPluginPath)) {
-                if (-not (Test-Path $requiredPath)) {
-                    throw "Required Qt runtime path not found: $requiredPath"
-                }
-            }
-
-            $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-            $startInfo.FileName = $exePath
-            $startInfo.WorkingDirectory = Split-Path $exePath
-            $startInfo.UseShellExecute = $false
-            $startInfo.EnvironmentVariables["PATH"] = "$qtBin;$($env:PATH)"
-            $startInfo.EnvironmentVariables["QT_PLUGIN_PATH"] = $qtPluginRoot
-            $startInfo.EnvironmentVariables["QT_QPA_PLATFORM_PLUGIN_PATH"] = $qtPlatformPluginPath
-
-            [System.Diagnostics.Process]::Start($startInfo) | Out-Null
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exePath
+            $psi.WorkingDirectory = $buildRoot
+            $psi.UseShellExecute = $false
+            $psi.EnvironmentVariables["PATH"] = "$qtBin;$($env:PATH)"
+            $psi.EnvironmentVariables["QT_PLUGIN_PATH"] = $qtPluginRoot
+            $psi.EnvironmentVariables["QT_QPA_PLATFORM_PLUGIN_PATH"] = (Join-Path $qtPluginRoot "platforms")
+            [System.Diagnostics.Process]::Start($psi) | Out-Null
             exit 0
         }
     }

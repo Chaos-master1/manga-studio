@@ -5,15 +5,16 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPointF>
+#include <QtMath>
 
 namespace
 {
 
-constexpr qreal pressureWidthFloor = 0.4;
-constexpr qreal pressureWidthRange = 0.6;
+constexpr qreal pressureWidthFloor = 0.25;
+constexpr qreal pressureWidthRange = 0.95;
 constexpr qreal velocityWidthFloor = 0.5;
 constexpr qreal velocityWidthRange = 0.5;
-constexpr qreal velocitySmoothing = 0.3;
+constexpr qreal kTwoPi = 6.283185307179586;
 
 QPointF mapToTarget(const StrokePoint &point, const QRectF &target)
 {
@@ -31,39 +32,202 @@ qreal velocityFactor(const StrokePoint &a, const StrokePoint &b, const QRectF &t
     return velocityWidthFloor + velocityWidthRange * (1.0 - normalizedDist);
 }
 
-void paintSmoothStroke(QPainter &painter,
-                       const StrokeNode &stroke,
-                       const QRectF &targetRectInPixels)
+qreal smoothstep01(qreal t)
 {
-    if (stroke.points.size() < 3) {
-        return;
-    }
-    QPainterPath path;
-    const QPointF first = mapToTarget(stroke.points[0], targetRectInPixels);
-    const QPointF second = mapToTarget(stroke.points[1], targetRectInPixels);
-    const QPointF start = QPointF((first.x() + second.x()) / 2.0, (first.y() + second.y()) / 2.0);
-    path.moveTo(start);
-
-    for (int i = 1; i < stroke.points.size() - 1; ++i) {
-        const QPointF p1 = mapToTarget(stroke.points[i], targetRectInPixels);
-        const QPointF p2 = mapToTarget(stroke.points[i + 1], targetRectInPixels);
-        const QPointF mid = QPointF((p1.x() + p2.x()) / 2.0, (p1.y() + p2.y()) / 2.0);
-        path.quadTo(p1, mid);
-    }
-
-    const QPointF last = mapToTarget(stroke.points.last(), targetRectInPixels);
-    path.lineTo(last);
-
-    const qreal avgPressure = stroke.points.first().pressure;
-    const qreal baseWidth = StrokeEngine::effectiveWidthFor(stroke, avgPressure);
-    QPen strokePen(stroke.color, baseWidth);
-    strokePen.setCapStyle(Qt::RoundCap);
-    strokePen.setJoinStyle(Qt::RoundJoin);
-    strokePen.setCosmetic(false);
-    painter.setPen(strokePen);
-    painter.drawPath(path);
+    const qreal x = qBound(0.0, t, 1.0);
+    return x * x * (3.0 - 2.0 * x);
 }
 
+void paintInkRibbon(QPainter &painter,
+                    const StrokeNode &stroke,
+                    const QRectF &targetRectInPixels,
+                    const QColor &color)
+{
+    const QPolygonF ribbon = StrokeEngine::buildRibbonPolygon(stroke, targetRectInPixels);
+    if (ribbon.size() >= 3) {
+        QPainterPath path;
+        path.addPolygon(ribbon);
+        path.closeSubpath();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawPath(path);
+        return;
+    }
+    /* Coincident-point fallback so degenerate 2-point taps still render visibly. */
+    const StrokePoint &first = stroke.points.first();
+    const qreal width = StrokeEngine::effectiveWidthFor(stroke, first.pressure);
+    QPen dotPen(color, width);
+    dotPen.setCapStyle(Qt::RoundCap);
+    dotPen.setCosmetic(false);
+    painter.setPen(dotPen);
+    painter.drawPoint(mapToTarget(first, targetRectInPixels));
+}
+
+}
+
+void StrokeEngine::StrokeStabilizer::reset()
+{
+    m_initialized = false;
+    m_prevFiltered = QPointF();
+    m_prevDeriv = QPointF();
+}
+
+void StrokeEngine::StrokeStabilizer::configure(qreal minCutoffHz, qreal beta, qreal springStiffness)
+{
+    m_minCutoffHz = qMax(0.1, minCutoffHz);
+    m_beta = qMax(0.0, beta);
+    m_springStiffness = qBound(0.05, springStiffness, 1.0);
+}
+
+qreal StrokeEngine::StrokeStabilizer::smoothingFactor(qreal dt, qreal cutoffHz)
+{
+    const qreal r = kTwoPi * cutoffHz * dt;
+    return r / (r + 1.0);
+}
+
+QPointF StrokeEngine::StrokeStabilizer::filter(const QPointF &rawPos, qreal dtSeconds)
+{
+    const qreal dt = qMax(1.0e-4, dtSeconds);
+    if (!m_initialized) {
+        m_initialized = true;
+        m_prevFiltered = rawPos;
+        m_prevDeriv = QPointF(0.0, 0.0);
+        return rawPos;
+    }
+
+    const QPointF rawDeriv = (rawPos - m_prevFiltered) / dt;
+    const qreal aD = smoothingFactor(dt, m_dCutoffHz);
+    const QPointF ed = m_prevDeriv + aD * (rawDeriv - m_prevDeriv);
+    m_prevDeriv = ed;
+
+    const qreal speed = qSqrt(ed.x() * ed.x() + ed.y() * ed.y());
+    const qreal cutoff = m_minCutoffHz + m_beta * speed;
+    const qreal a = smoothingFactor(dt, cutoff);
+    const QPointF oneEuro = m_prevFiltered + a * (rawPos - m_prevFiltered);
+    const QPointF damped = m_prevFiltered + m_springStiffness * (oneEuro - m_prevFiltered);
+    m_prevFiltered = damped;
+    return damped;
+}
+
+QPolygonF StrokeEngine::buildRibbonPolygon(const StrokeNode &stroke, const QRectF &targetRectInPixels)
+{
+    QPolygonF empty;
+    if (stroke.points.size() < 2 || !targetRectInPixels.isValid()) {
+        return empty;
+    }
+
+    struct RibbonSample
+    {
+        QPointF pos;
+        qreal pressure = 1.0;
+        qreal arcLen = 0.0;
+    };
+
+    QVector<RibbonSample> samples;
+    samples.reserve(stroke.points.size() * 4);
+
+    if (stroke.points.size() == 2) {
+        const QPointF a = mapToTarget(stroke.points[0], targetRectInPixels);
+        const QPointF b = mapToTarget(stroke.points[1], targetRectInPixels);
+        const qreal pa = stroke.points[0].pressure;
+        const qreal pb = stroke.points[1].pressure;
+        constexpr int segs = 6;
+        for (int s = 0; s <= segs; ++s) {
+            const qreal t = static_cast<qreal>(s) / segs;
+            samples.push_back({a + t * (b - a), pa + t * (pb - pa), 0.0});
+        }
+    } else {
+        const QPointF p0 = mapToTarget(stroke.points[0], targetRectInPixels);
+        const QPointF p1 = mapToTarget(stroke.points[1], targetRectInPixels);
+        samples.push_back({p0, stroke.points[0].pressure, 0.0});
+        QPointF segStart = (p0 + p1) * 0.5;
+        samples.push_back({segStart, (stroke.points[0].pressure + stroke.points[1].pressure) * 0.5, 0.0});
+
+        for (int i = 1; i < stroke.points.size() - 1; ++i) {
+            const QPointF ctrl = mapToTarget(stroke.points[i], targetRectInPixels);
+            const QPointF next = mapToTarget(stroke.points[i + 1], targetRectInPixels);
+            const QPointF segEnd = (ctrl + next) * 0.5;
+            const qreal pStart = (stroke.points[i - 1].pressure + stroke.points[i].pressure) * 0.5;
+            const qreal pCtrl = stroke.points[i].pressure;
+            const qreal pEnd = (stroke.points[i].pressure + stroke.points[i + 1].pressure) * 0.5;
+
+            constexpr int subSteps = 4;
+            for (int k = 1; k <= subSteps; ++k) {
+                const qreal t = static_cast<qreal>(k) / subSteps;
+                const qreal u = 1.0 - t;
+                const QPointF pt = (u * u) * segStart + (2.0 * u * t) * ctrl + (t * t) * segEnd;
+                const qreal pr = (u * u) * pStart + (2.0 * u * t) * pCtrl + (t * t) * pEnd;
+                samples.push_back({pt, pr, 0.0});
+            }
+            segStart = segEnd;
+        }
+        const QPointF lastPt = mapToTarget(stroke.points.last(), targetRectInPixels);
+        samples.push_back({lastPt, stroke.points.last().pressure, 0.0});
+    }
+
+    QVector<RibbonSample> clean;
+    clean.reserve(samples.size());
+    qreal totalLen = 0.0;
+    for (const RibbonSample &s : samples) {
+        if (clean.isEmpty()) {
+            clean.push_back(s);
+        } else {
+            const QPointF d = s.pos - clean.back().pos;
+            const qreal dist = qSqrt(d.x() * d.x() + d.y() * d.y());
+            if (dist >= 0.25) {
+                totalLen += dist;
+                clean.push_back({s.pos, s.pressure, totalLen});
+            }
+        }
+    }
+    if (clean.size() < 2 || totalLen < 0.5) {
+        return empty;
+    }
+
+    const qreal taperDist = qMin(totalLen * 0.16, 18.0);
+    QVector<QPointF> leftSide;
+    QVector<QPointF> rightSide;
+    leftSide.reserve(clean.size());
+    rightSide.reserve(clean.size());
+
+    for (int i = 0; i < clean.size(); ++i) {
+        QPointF tangent;
+        if (i == 0) {
+            tangent = clean[1].pos - clean[0].pos;
+        } else if (i == clean.size() - 1) {
+            tangent = clean[i].pos - clean[i - 1].pos;
+        } else {
+            tangent = clean[i + 1].pos - clean[i - 1].pos;
+        }
+        const qreal len = qSqrt(tangent.x() * tangent.x() + tangent.y() * tangent.y());
+        if (len <= 1.0e-5) {
+            tangent = QPointF(1.0, 0.0);
+        } else {
+            tangent /= len;
+        }
+        const QPointF normal(-tangent.y(), tangent.x());
+
+        qreal taper = 1.0;
+        if (taperDist > 1.0e-4) {
+            const qreal head = smoothstep01(clean[i].arcLen / taperDist);
+            const qreal tail = smoothstep01((totalLen - clean[i].arcLen) / taperDist);
+            taper = 0.22 + 0.78 * qMin(head, tail);
+        }
+
+        const qreal halfWidth = 0.5 * effectiveWidthFor(stroke, clean[i].pressure) * taper;
+        leftSide.push_back(clean[i].pos + normal * halfWidth);
+        rightSide.push_back(clean[i].pos - normal * halfWidth);
+    }
+
+    QPolygonF polygon;
+    polygon.reserve(clean.size() * 2);
+    for (int i = 0; i < leftSide.size(); ++i) {
+        polygon.append(leftSide[i]);
+    }
+    for (int i = rightSide.size() - 1; i >= 0; --i) {
+        polygon.append(rightSide[i]);
+    }
+    return polygon;
 }
 
 QRectF StrokeEngine::boundingBox(const StrokeNode &stroke)
@@ -114,8 +278,30 @@ void StrokeEngine::paintTo(QPainter &painter,
         painter.restore();
         return;
     }
-    if (stroke.tool == QLatin1String("Ink") && stroke.points.size() >= 3) {
-        paintSmoothStroke(painter, stroke, targetRectInPixels);
+    if (stroke.tool == QLatin1String("Fill") && stroke.points.size() >= 2) {
+        const QPointF p0 = mapToTarget(stroke.points.first(), targetRectInPixels);
+        const QPointF p1 = mapToTarget(stroke.points.last(), targetRectInPixels);
+        const QRectF fillRect = QRectF(p0, p1).normalized();
+        painter.fillRect(fillRect.isEmpty() ? targetRectInPixels : fillRect, stroke.color);
+        painter.restore();
+        return;
+    }
+    if (stroke.tool == QLatin1String("Gradient") && stroke.points.size() >= 2) {
+        const QPointF p0 = mapToTarget(stroke.points.first(), targetRectInPixels);
+        const QPointF p1 = mapToTarget(stroke.points.last(), targetRectInPixels);
+        QLinearGradient grad(p0, p1);
+        QColor c0 = stroke.color;
+        if (c0.alpha() == 255) c0.setAlpha(215);
+        QColor c1 = c0;
+        c1.setAlpha(0);
+        grad.setColorAt(0.0, c0);
+        grad.setColorAt(1.0, c1);
+        painter.fillRect(targetRectInPixels, grad);
+        painter.restore();
+        return;
+    }
+    if (stroke.tool == QLatin1String("Ink") && stroke.points.size() >= 2) {
+        paintInkRibbon(painter, stroke, targetRectInPixels, stroke.color);
         painter.restore();
         return;
     }
@@ -165,28 +351,30 @@ void StrokeEngine::paintToWithOpacity(QPainter &painter,
         painter.restore();
         return;
     }
-    if (stroke.tool == QLatin1String("Ink") && stroke.points.size() >= 3) {
-        QPainterPath path;
-        const QPointF first = mapToTarget(stroke.points[0], targetRectInPixels);
-        const QPointF second = mapToTarget(stroke.points[1], targetRectInPixels);
-        const QPointF start = QPointF((first.x() + second.x()) / 2.0, (first.y() + second.y()) / 2.0);
-        path.moveTo(start);
-        for (int i = 1; i < stroke.points.size() - 1; ++i) {
-            const QPointF p1 = mapToTarget(stroke.points[i], targetRectInPixels);
-            const QPointF p2 = mapToTarget(stroke.points[i + 1], targetRectInPixels);
-            const QPointF mid = QPointF((p1.x() + p2.x()) / 2.0, (p1.y() + p2.y()) / 2.0);
-            path.quadTo(p1, mid);
-        }
-        const QPointF last = mapToTarget(stroke.points.last(), targetRectInPixels);
-        path.lineTo(last);
-        const qreal avgPressure = stroke.points.first().pressure;
-        const qreal baseWidth = effectiveWidthFor(stroke, avgPressure);
-        QPen strokePen(adjustedColor, baseWidth);
-        strokePen.setCapStyle(Qt::RoundCap);
-        strokePen.setJoinStyle(Qt::RoundJoin);
-        strokePen.setCosmetic(false);
-        painter.setPen(strokePen);
-        painter.drawPath(path);
+    if (stroke.tool == QLatin1String("Fill") && stroke.points.size() >= 2) {
+        const QPointF p0 = mapToTarget(stroke.points.first(), targetRectInPixels);
+        const QPointF p1 = mapToTarget(stroke.points.last(), targetRectInPixels);
+        const QRectF fillRect = QRectF(p0, p1).normalized();
+        painter.fillRect(fillRect.isEmpty() ? targetRectInPixels : fillRect, adjustedColor);
+        painter.restore();
+        return;
+    }
+    if (stroke.tool == QLatin1String("Gradient") && stroke.points.size() >= 2) {
+        const QPointF p0 = mapToTarget(stroke.points.first(), targetRectInPixels);
+        const QPointF p1 = mapToTarget(stroke.points.last(), targetRectInPixels);
+        QLinearGradient grad(p0, p1);
+        QColor c0 = adjustedColor;
+        if (c0.alpha() == 255) c0.setAlpha(qRound(215.0 * opacity));
+        QColor c1 = c0;
+        c1.setAlpha(0);
+        grad.setColorAt(0.0, c0);
+        grad.setColorAt(1.0, c1);
+        painter.fillRect(targetRectInPixels, grad);
+        painter.restore();
+        return;
+    }
+    if (stroke.tool == QLatin1String("Ink") && stroke.points.size() >= 2) {
+        paintInkRibbon(painter, stroke, targetRectInPixels, adjustedColor);
         painter.restore();
         return;
     }

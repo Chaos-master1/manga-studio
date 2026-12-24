@@ -1,9 +1,33 @@
 #include "MainWindow.h"
+#include "LocalAiDock.h"
+#include "NavigatorDock.h"
+#include "ReferenceWindow.h"
 
 #include "ExportPipeline.h"
+#include "CompliancePreflight.h"
 #include "PageCanvas.h"
+#include "PageRenderer.h"
+#include "Panel3DManager.h"
+#include "Stage3DDock.h"
+#include "StoryboardWallWidget.h"
+#include "StudioIcons.h"
+#include "StudioTheme.h"
+#include "WebtoonExporter.h"
+#include "WebtoonPreviewDialog.h"
 #include "Theme.h"
 #include "ProjectStore.h"
+#include "CrowProjectDb.h"
+#include "../render3d/WicImageCodec.h"
+
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QPainter>
+#include <QPixmap>
+#include <QStackedWidget>
+#include <QtMath>
+#include <cmath>
 #include "StudioSession.h"
 #include "core/crash/StudioCrashHandler.h"
 #include "core/log/StudioLog.h"
@@ -33,6 +57,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontComboBox>
+#include <QGridLayout>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -44,8 +69,13 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QShowEvent>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolBar>
@@ -57,7 +87,11 @@ namespace
 {
 QString makeInfoText(const QString &title, const QString &body)
 {
-    return QStringLiteral("<h3 style='margin:0 0 6px 0;'>%1</h3><p style='margin:0;'>%2</p>")
+    return QStringLiteral(
+        "<div style='background:#1c202a;border:1px solid #2a303e;border-radius:6px;padding:8px 10px;'>"
+        "<div style='color:#ef6b64;font-weight:700;font-size:10.5pt;margin:0 0 6px 0;'>%1</div>"
+        "<div style='color:#d4dae6;line-height:1.45;font-size:9pt;'>%2</div>"
+        "</div>")
         .arg(title, body);
 }
 
@@ -132,28 +166,15 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     setObjectName("MangaStudioMainWindow");
-    setWindowTitle("MangaStudio - Native workstation");
+    setWindowTitle("Crow Studio - Native Manga Workstation");
+    const QImage logoImg = Render3D::WicImageCodec::loadFromFile(QStringLiteral(":/brand/crow-studio-logo.png"));
+    if (!logoImg.isNull()) {
+        setWindowIcon(QIcon(QPixmap::fromImage(logoImg)));
+    }
+    m_panel3DManager = std::make_unique<Panel3DManager>();
     resize(1680, 1020);
 
-    {
-        QPalette darkPalette;
-        darkPalette.setColor(QPalette::Window, MangaTheme::DarkWindowBg);
-        darkPalette.setColor(QPalette::WindowText, MangaTheme::DarkWindowFg);
-        darkPalette.setColor(QPalette::Base, QColor("#1a1a1a"));
-        darkPalette.setColor(QPalette::AlternateBase, QColor("#222222"));
-        darkPalette.setColor(QPalette::ToolTipBase, MangaTheme::DarkToolbarBg);
-        darkPalette.setColor(QPalette::ToolTipText, MangaTheme::DarkWindowFg);
-        darkPalette.setColor(QPalette::Text, MangaTheme::DarkWindowFg);
-        darkPalette.setColor(QPalette::Button, MangaTheme::DarkToolbarBg);
-        darkPalette.setColor(QPalette::ButtonText, MangaTheme::DarkWindowFg);
-        darkPalette.setColor(QPalette::BrightText, Qt::red);
-        darkPalette.setColor(QPalette::Link, MangaTheme::DarkAccent);
-        darkPalette.setColor(QPalette::Highlight, MangaTheme::DarkAccent);
-        darkPalette.setColor(QPalette::HighlightedText, Qt::white);
-        darkPalette.setColor(QPalette::Disabled, QPalette::Text, QColor("#606060"));
-        darkPalette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#606060"));
-        qApp->setPalette(darkPalette);
-    }
+    StudioTheme::applyToApplication(qApp);
 
     m_autosaveTimer = new QTimer(this);
     m_autosaveTimer->setSingleShot(true);
@@ -170,14 +191,82 @@ MainWindow::MainWindow(QWidget *parent)
     setDockNestingEnabled(true);
 }
 
+MainWindow::~MainWindow() = default;
+
 void MainWindow::buildMenus()
 {
     auto *fileMenu = menuBar()->addMenu("&File");
     auto *newStoryAction = fileMenu->addAction("New Story");
+    auto *new3DStarterAction = fileMenu->addAction("New 3D Starter Chapter");
+    connect(new3DStarterAction, &QAction::triggered, this, [this]() {
+        if (m_session) {
+            m_session->loadCrowStudioStarterChapter();
+        }
+    });
     fileMenu->addAction("Open Story...");
+    fileMenu->addSeparator();
+    auto *importVrmAction = fileMenu->addAction("Import 3D Character (.vrm / .glb)...");
+    connect(importVrmAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString vrmPath = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("Import 3D Character (.vrm / .glb)"),
+            QString(),
+            QStringLiteral("VRM / glTF Models (*.vrm *.glb);;All Files (*.*)"));
+        if (vrmPath.isEmpty()) return;
+        if (m_panel3DManager) {
+            m_panel3DManager->invalidateModel(vrmPath);
+        }
+        m_session->enable3DOnActivePanel(vrmPath);
+        if (m_stage3DDock) {
+            m_stage3DDock->show();
+            m_stage3DDock->raise();
+        }
+    });
     fileMenu->addSeparator();
     m_saveAction = fileMenu->addAction("Save");
     m_saveAction->setShortcut(QKeySequence::Save);
+    auto *saveCrowAction = fileMenu->addAction("Save Project (.crow)...");
+    auto *openCrowAction = fileMenu->addAction("Open Project (.crow)...");
+    connect(saveCrowAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString dbPath = QFileDialog::getSaveFileName(
+            this,
+            QStringLiteral("Save Crow Studio Project"),
+            m_projectRootPath + QStringLiteral("/project.crow"),
+            QStringLiteral("Crow Studio Project (*.crow);;All Files (*.*)"));
+        if (dbPath.isEmpty()) return;
+        QString err;
+        if (CrowProjectDb::saveProject(
+                dbPath,
+                m_session->document(),
+                m_session->activePageIndex(),
+                m_session->activePanelIndex(),
+                m_projectStore.blobsRootPath(),
+                &err)) {
+            QMessageBox::information(this, QStringLiteral("Save Project"),
+                QStringLiteral("Saved Crow SQLite WAL project:\n%1").arg(dbPath));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Save Project"), err);
+        }
+    });
+    connect(openCrowAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString dbPath = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("Open Crow Studio Project"),
+            m_projectRootPath,
+            QStringLiteral("Crow Studio Project (*.crow);;All Files (*.*)"));
+        if (dbPath.isEmpty()) return;
+        StudioBootstrapState state;
+        QString err;
+        if (CrowProjectDb::loadProject(dbPath, &state, &err)) {
+            m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
+            refreshUi();
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Open Project"), err);
+        }
+    });
     m_pinSnapshotAction = fileMenu->addAction("Pin Snapshot...");
     m_pinSnapshotAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
     fileMenu->addSeparator();
@@ -216,9 +305,16 @@ void MainWindow::buildMenus()
     });
     auto *exportPdfAction = fileMenu->addAction("Export Print PDF");
     auto *exportPngAction = fileMenu->addAction("Export PNG");
+    auto *exportPsdAction = fileMenu->addAction("Export Multi-Layer PSD (.psd)");
+    auto *exportWebtoonAction = fileMenu->addAction("Export Webtoon Strip (800px Slices)...");
+    auto *webtoonSimAction = fileMenu->addAction("Webtoon Smartphone Pacing Simulator...");
+    fileMenu->addSeparator();
+    auto *compliancePreflightAction = fileMenu->addAction("Clean-Room AI Compliance Preflight...");
 
     connect(exportPdfAction, &QAction::triggered, this, [this]() {
         ExportPipeline pipeline(m_session);
+        pipeline.setPanel3DManager(m_panel3DManager.get());
+        pipeline.setScreentoneLibrary(m_screentoneLibrary);
         const auto preflight = pipeline.runPreflight();
         if (!preflight.passed) {
             QMessageBox::warning(this, "Export", preflight.errors.join("\n"));
@@ -232,6 +328,7 @@ void MainWindow::buildMenus()
         profile.format = ExportFormat::Pdf;
         profile.dpi = 600;
         profile.exportAllPages = true;
+        profile.outputDirectory = QFileInfo(outPath).absolutePath();
         QString err;
         if (pipeline.exportAllPages(profile, &err))
             QMessageBox::information(this, "Export", "PDF export complete.");
@@ -240,6 +337,8 @@ void MainWindow::buildMenus()
     });
     connect(exportPngAction, &QAction::triggered, this, [this]() {
         ExportPipeline pipeline(m_session);
+        pipeline.setPanel3DManager(m_panel3DManager.get());
+        pipeline.setScreentoneLibrary(m_screentoneLibrary);
         const auto preflight = pipeline.runPreflight();
         if (!preflight.passed) {
             QMessageBox::warning(this, "Export", preflight.errors.join("\n"));
@@ -259,6 +358,86 @@ void MainWindow::buildMenus()
             QMessageBox::information(this, "Export", "PNG export complete.");
         else
             QMessageBox::warning(this, "Export", "Export failed: " + err);
+    });
+    connect(exportPsdAction, &QAction::triggered, this, [this]() {
+        ExportPipeline pipeline(m_session);
+        pipeline.setPanel3DManager(m_panel3DManager.get());
+        pipeline.setScreentoneLibrary(m_screentoneLibrary);
+        const auto preflight = pipeline.runPreflight();
+        if (!preflight.passed) {
+            QMessageBox::warning(this, "Export PSD", preflight.errors.join("\n"));
+            return;
+        }
+        const QString outDir = QFileDialog::getExistingDirectory(this, "Export Multi-Layer PSD Folder",
+            m_projectRootPath + "/exports");
+        if (outDir.isEmpty()) return;
+        ExportProfile profile;
+        profile.name = "Multi-Layer PSD 600dpi";
+        profile.format = ExportFormat::Psd;
+        profile.dpi = 600;
+        profile.exportAllPages = true;
+        profile.outputDirectory = outDir;
+        QString err;
+        if (pipeline.exportAllPages(profile, &err))
+            QMessageBox::information(this, "Export PSD", "Layered PSD export complete.");
+        else
+            QMessageBox::warning(this, "Export PSD", "Export failed: " + err);
+    });
+    connect(exportWebtoonAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString outDir = QFileDialog::getExistingDirectory(
+            this,
+            QStringLiteral("Export Webtoon 800px Vertical Strip"),
+            m_projectRootPath + QStringLiteral("/exports/webtoon"));
+        if (outDir.isEmpty()) return;
+        const WebtoonExportResult res = WebtoonExporter::exportVerticalStrip(m_session, m_panel3DManager.get(), outDir);
+        if (res.success) {
+            QMessageBox::information(
+                this,
+                QStringLiteral("Webtoon Export"),
+                QStringLiteral("Exported %1 smart-cut JPEG slice(s) (800px wide, %2px total height) to:\n%3")
+                    .arg(res.sliceCount)
+                    .arg(res.totalStitchedHeight)
+                    .arg(outDir));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Webtoon Export"), res.errorMessage);
+        }
+    });
+    connect(webtoonSimAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        WebtoonPreviewDialog dlg(m_session, m_panel3DManager.get(), this);
+        dlg.exec();
+    });
+    connect(compliancePreflightAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const CleanRoomCertificate cert = CompliancePreflight::auditDocument(
+            m_session->document(),
+            m_session->readingDirection() == ReadingDirection::VerticalScroll
+                ? TargetPlatform::WebtoonCanvas
+                : TargetPlatform::ShonenJumpPlus);
+        const QMessageBox::StandardButton choice = QMessageBox::question(
+            this,
+            QStringLiteral("Clean-Room AI Compliance Preflight"),
+            cert.toMarkdown() + QStringLiteral("\nSave JSON + Markdown Clean-Room Certificate files?"),
+            QMessageBox::Save | QMessageBox::Close,
+            QMessageBox::Save);
+        if (choice == QMessageBox::Save) {
+            const QString outDir = QFileDialog::getExistingDirectory(
+                this,
+                QStringLiteral("Save Clean-Room Certificate"),
+                m_projectRootPath + QStringLiteral("/exports"));
+            if (!outDir.isEmpty()) {
+                QString err;
+                const bool okJ = CompliancePreflight::exportCertificateJson(cert, outDir + QStringLiteral("/cleanroom_certificate.json"), &err);
+                const bool okM = CompliancePreflight::exportCertificateMarkdown(cert, outDir + QStringLiteral("/cleanroom_certificate.md"), &err);
+                if (okJ && okM) {
+                    QMessageBox::information(this, QStringLiteral("Clean-Room Certificate"),
+                        QStringLiteral("Saved cleanroom_certificate.json and cleanroom_certificate.md to:\n%1").arg(outDir));
+                } else {
+                    QMessageBox::warning(this, QStringLiteral("Clean-Room Certificate"), err);
+                }
+            }
+        }
     });
 
     connect(openProjectAction, &QAction::triggered, this, &MainWindow::openProjectFolder);
@@ -289,6 +468,11 @@ void MainWindow::buildMenus()
     auto *addPageAction = pageMenu->addAction("Add Page");
     auto *duplicatePageAction = pageMenu->addAction("Duplicate Page");
     auto *splitPanelAction = pageMenu->addAction("Split Panel");
+    auto *slantSplitAction = pageMenu->addAction("Slant-Split Panel (Action Cut)");
+    slantSplitAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
+    connect(slantSplitAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->slantSplitActivePanel(0.07);
+    });
     pageMenu->addSeparator();
     m_applyTemplateAction = pageMenu->addAction("Apply Panel Template...");
     m_applyTemplateAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
@@ -375,6 +559,16 @@ void MainWindow::buildMenus()
     auto *windowMenu = menuBar()->addMenu("&Window");
     m_resetWorkspaceAction = windowMenu->addAction("Reset Workspace");
     connect(m_resetWorkspaceAction, &QAction::triggered, m_session, &StudioSession::resetViewState);
+    auto *refWinAction = windowMenu->addAction("Floating Reference Image Window...");
+    refWinAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R));
+    connect(refWinAction, &QAction::triggered, this, [this]() {
+        if (!m_referenceWindow) {
+            m_referenceWindow = new ReferenceWindow(m_session, m_panel3DManager.get(), this);
+        }
+        m_referenceWindow->show();
+        m_referenceWindow->raise();
+        m_referenceWindow->activateWindow();
+    });
 
     auto *viewMenu = menuBar()->addMenu("&View");
     m_viewShowBleed = viewMenu->addAction("Show Bleed");
@@ -387,6 +581,111 @@ void MainWindow::buildMenus()
     m_viewShowDialogue = viewMenu->addAction("Show Dialogue");
     m_viewShowTone = viewMenu->addAction("Show Tone");
     m_viewShowCastLabels = viewMenu->addAction("Show Cast Labels");
+    auto *perspMenu = viewMenu->addMenu("Perspective Rulers");
+    auto *perspGroup = new QActionGroup(this);
+    perspGroup->setExclusive(true);
+    m_perspOffAction = perspMenu->addAction("Off");
+    m_persp1PtAction = perspMenu->addAction("1-Point Perspective");
+    m_persp2PtAction = perspMenu->addAction("2-Point Perspective");
+    m_persp2PtAction->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    m_persp3PtAction = perspMenu->addAction("3-Point Perspective");
+    for (QAction *pa : {m_perspOffAction, m_persp1PtAction, m_persp2PtAction, m_persp3PtAction}) {
+        pa->setCheckable(true);
+        perspGroup->addAction(pa);
+    }
+    perspMenu->addSeparator();
+    m_perspSnapAction = perspMenu->addAction("Snap Pencil / Ink Strokes");
+    m_perspSnapAction->setCheckable(true);
+    m_perspSnapAction->setChecked(true);
+    connect(m_perspOffAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        pr.enabled = false;
+        m_session->setActivePagePerspectiveRuler(pr, true);
+    });
+    connect(m_persp1PtAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        pr.enabled = true;
+        pr.pointCount = 1;
+        pr.vp1 = QPointF(0.50, pr.horizonY);
+        m_session->setActivePagePerspectiveRuler(pr, true);
+    });
+    connect(m_persp2PtAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->togglePerspectiveRuler(2);
+    });
+    connect(m_persp3PtAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        pr.enabled = true;
+        pr.pointCount = 3;
+        m_session->setActivePagePerspectiveRuler(pr, true);
+    });
+    connect(m_perspSnapAction, &QAction::toggled, this, [this](bool v) {
+        if (!m_session) return;
+        PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        if (pr.snapStrokes != v) {
+            pr.snapStrokes = v;
+            m_session->setActivePagePerspectiveRuler(pr, true);
+        }
+    });
+    viewMenu->addSeparator();
+    auto *viewModeGroup = new QActionGroup(this);
+    viewModeGroup->setExclusive(true);
+    m_viewSinglePageAction = viewMenu->addAction("Single Page View");
+    m_viewSinglePageAction->setCheckable(true);
+    m_viewSinglePageAction->setChecked(true);
+    m_viewSinglePageAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
+    viewModeGroup->addAction(m_viewSinglePageAction);
+
+    m_viewSpreadAction = viewMenu->addAction("2-Page Spread View");
+    m_viewSpreadAction->setCheckable(true);
+    m_viewSpreadAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_2));
+    viewModeGroup->addAction(m_viewSpreadAction);
+
+    m_viewStoryboardAction = viewMenu->addAction("Chapter Storyboard Wall");
+    m_viewStoryboardAction->setCheckable(true);
+    m_viewStoryboardAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_3));
+    viewModeGroup->addAction(m_viewStoryboardAction);
+    auto *viewPhoneSimAction = viewMenu->addAction("Webtoon Smartphone Pacing Simulator...");
+    viewPhoneSimAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_4));
+    connect(viewPhoneSimAction, &QAction::triggered, webtoonSimAction, &QAction::trigger);
+
+    connect(m_viewSinglePageAction, &QAction::triggered, this, [this]() {
+        if (m_canvas) m_canvas->setViewMode(PageCanvas::CanvasViewMode::SinglePage);
+        if (m_centerStack && m_canvas) m_centerStack->setCurrentWidget(m_canvas);
+    });
+    connect(m_viewSpreadAction, &QAction::triggered, this, [this]() {
+        if (m_canvas) m_canvas->setViewMode(PageCanvas::CanvasViewMode::TwoPageSpread);
+        if (m_centerStack && m_canvas) m_centerStack->setCurrentWidget(m_canvas);
+    });
+    connect(m_viewStoryboardAction, &QAction::triggered, this, [this]() {
+        if (m_centerStack && m_storyboardWall) m_centerStack->setCurrentWidget(m_storyboardWall);
+        if (m_storyboardWall) m_storyboardWall->rebuildThumbnails();
+    });
+    viewMenu->addSeparator();
+    m_viewToggle3DStage = viewMenu->addAction("Show 3D Stage & LT Dock");
+    m_viewToggle3DStage->setCheckable(true);
+    m_viewToggle3DStage->setChecked(true);
+    m_viewToggleAiDock = viewMenu->addAction("Show Local AI Studio Dock");
+    m_viewToggleAiDock->setCheckable(true);
+    m_viewToggleAiDock->setChecked(true);
+    auto *dirMenu = viewMenu->addMenu("Reading Direction");
+    m_readingDirRtlAction = dirMenu->addAction("RTL (Manga)");
+    m_readingDirLtrAction = dirMenu->addAction("LTR (Comic)");
+    m_readingDirWebtoonAction = dirMenu->addAction("Vertical Scroll (Webtoon)");
+    for (QAction *a : { m_readingDirRtlAction, m_readingDirLtrAction, m_readingDirWebtoonAction }) {
+        a->setCheckable(true);
+    }
+    connect(m_readingDirRtlAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->setReadingDirection(ReadingDirection::Rtl);
+    });
+    connect(m_readingDirLtrAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->setReadingDirection(ReadingDirection::Ltr);
+    });
+    connect(m_readingDirWebtoonAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->setReadingDirection(ReadingDirection::VerticalScroll);
+    });
 
     for (QAction *action : { m_viewShowBleed, m_viewShowSafe, m_viewShowHeading,
                               m_viewShowRulers, m_viewShowGuides, m_viewShowPanelFrames,
@@ -403,62 +702,145 @@ void MainWindow::buildMenus()
     connect(m_viewShowTone, &QAction::toggled, m_session, &StudioSession::setViewShowTone);
     connect(m_viewShowCastLabels, &QAction::toggled, m_session, &StudioSession::setViewShowCastLabels);
 
-    auto *mainToolbar = addToolBar("Context");
+    /* ===== Top Studio Command Bar (Brand, History, View Modes, Quick Export) ===== */
+    m_undoAction->setIcon(StudioIcons::icon(StudioIconId::Undo, 18));
+    m_redoAction->setIcon(StudioIcons::icon(StudioIconId::Redo, 18));
+    m_viewSinglePageAction->setIcon(StudioIcons::icon(StudioIconId::SinglePage, 18));
+    m_viewSinglePageAction->setIconText(QStringLiteral("Single"));
+    m_viewSpreadAction->setIcon(StudioIcons::icon(StudioIconId::TwoPageSpread, 18));
+    m_viewSpreadAction->setIconText(QStringLiteral("Spread"));
+    m_viewStoryboardAction->setIcon(StudioIcons::icon(StudioIconId::StoryboardWall, 18));
+    m_viewStoryboardAction->setIconText(QStringLiteral("Storyboard"));
+    m_viewToggle3DStage->setIcon(StudioIcons::icon(StudioIconId::Stage3D, 18));
+    m_viewToggle3DStage->setIconText(QStringLiteral("3D Stage"));
+    m_viewToggleAiDock->setIcon(StudioIcons::icon(StudioIconId::AiSpark, 18));
+    m_viewToggleAiDock->setIconText(QStringLiteral("AI Studio"));
+    exportWebtoonAction->setIcon(StudioIcons::icon(StudioIconId::ExportWebtoon, 18));
+    exportWebtoonAction->setIconText(QStringLiteral("Webtoon"));
+    exportPsdAction->setIcon(StudioIcons::icon(StudioIconId::ExportPsd, 18));
+    exportPsdAction->setIconText(QStringLiteral("PSD"));
+    compliancePreflightAction->setIcon(StudioIcons::icon(StudioIconId::ComplianceShield, 18));
+    compliancePreflightAction->setIconText(QStringLiteral("Clean-Room"));
+
+    auto *topCommandBar = addToolBar(QStringLiteral("Studio Command"));
+    topCommandBar->setObjectName(QStringLiteral("studioCommandBar"));
+    topCommandBar->setMovable(false);
+    topCommandBar->setIconSize(QSize(18, 18));
+    topCommandBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+
+    auto *brandPill = new QWidget(topCommandBar);
+    auto *brandLay = new QHBoxLayout(brandPill);
+    brandLay->setContentsMargins(6, 2, 10, 2);
+    brandLay->setSpacing(6);
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr) {
+        const QImage brandImg = Render3D::WicImageCodec::loadFromFile(QStringLiteral(":/brand/crow-studio-logo.png"));
+        if (!brandImg.isNull()) {
+            auto *logoLbl = new QLabel(brandPill);
+            logoLbl->setPixmap(QPixmap::fromImage(brandImg).scaled(22, 22, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            brandLay->addWidget(logoLbl);
+        }
+    }
+    auto *brandText = new QLabel(QStringLiteral("CROW STUDIO"), brandPill);
+    brandText->setStyleSheet(QStringLiteral("QLabel { color: #eef1f6; font-weight: 800; font-size: 9pt; letter-spacing: 1px; }"));
+    brandLay->addWidget(brandText);
+    topCommandBar->addWidget(brandPill);
+
+    topCommandBar->addSeparator();
+    topCommandBar->addAction(m_undoAction);
+    topCommandBar->addAction(m_redoAction);
+    topCommandBar->addSeparator();
+    topCommandBar->addAction(m_viewSinglePageAction);
+    topCommandBar->addAction(m_viewSpreadAction);
+    topCommandBar->addAction(m_viewStoryboardAction);
+    topCommandBar->addSeparator();
+    topCommandBar->addAction(m_viewToggle3DStage);
+    topCommandBar->addAction(m_viewToggleAiDock);
+    topCommandBar->addSeparator();
+    topCommandBar->addAction(exportWebtoonAction);
+    topCommandBar->addAction(exportPsdAction);
+    topCommandBar->addAction(compliancePreflightAction);
+    topCommandBar->addSeparator();
+    auto *inspectToolbarAction = topCommandBar->addAction(StudioIcons::icon(StudioIconId::Inspect, 18), QStringLiteral("Inspect"));
+    connect(inspectToolbarAction, &QAction::triggered, this, &MainWindow::refreshInspectorDock);
+    auto *polishToolbarAction = topCommandBar->addAction(StudioIcons::icon(StudioIconId::Polish, 18), QStringLiteral("Polish"));
+    connect(polishToolbarAction, &QAction::triggered, this, &MainWindow::refreshPolishDock);
+
+    /* ===== Left Vertical Drawing Tool Rail (2x HiDPI Vector Icons) ===== */
+    auto *mainToolbar = new QToolBar(QStringLiteral("Tools"), this);
+    mainToolbar->setObjectName(QStringLiteral("drawingToolRail"));
     mainToolbar->setMovable(false);
+    mainToolbar->setOrientation(Qt::Vertical);
+    mainToolbar->setIconSize(QSize(22, 22));
+    mainToolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::LeftToolBarArea, mainToolbar);
+
     auto *toolGroup = new QActionGroup(this);
     toolGroup->setExclusive(true);
 
-    auto *selectToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_ArrowUp), "Select");
+    auto *selectToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Select, 22), QStringLiteral("Select"));
+    selectToolAction->setToolTip(QStringLiteral("Select / Transform (1)"));
     selectToolAction->setCheckable(true);
     selectToolAction->setChecked(true);
     toolGroup->addAction(selectToolAction);
 
-    auto *panelToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_FileIcon), "Panel");
+    auto *panelToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Panel, 22), QStringLiteral("Panel"));
+    panelToolAction->setToolTip(QStringLiteral("Draw Manga Panel Frame (2)"));
     panelToolAction->setCheckable(true);
     toolGroup->addAction(panelToolAction);
 
-    auto *balloonToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_MessageBoxInformation), "Balloon");
+    auto *balloonToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Balloon, 22), QStringLiteral("Balloon"));
+    balloonToolAction->setToolTip(QStringLiteral("Speech Balloon Tool (3)"));
     balloonToolAction->setCheckable(true);
     toolGroup->addAction(balloonToolAction);
 
-    auto *textToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView), "Text");
+    auto *textToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Text, 22), QStringLiteral("Text"));
+    textToolAction->setToolTip(QStringLiteral("Dialogue & Furigana Text (4)"));
     textToolAction->setCheckable(true);
     toolGroup->addAction(textToolAction);
 
-    auto *toneToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_DesktopIcon), "Tone");
+    auto *toneToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Tone, 22), QStringLiteral("Tone"));
+    toneToolAction->setToolTip(QStringLiteral("Apply Screentone (5)"));
     toneToolAction->setCheckable(true);
     toolGroup->addAction(toneToolAction);
 
     mainToolbar->addSeparator();
-    auto *pencilToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogEnd), "Pencil");
+    auto *pencilToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Pencil, 22), QStringLiteral("Pencil"));
+    pencilToolAction->setToolTip(QStringLiteral("Blue / Graphite Pencil (6)"));
     pencilToolAction->setCheckable(true);
     pencilToolAction->setShortcut(QKeySequence("6"));
     pencilToolAction->setShortcutContext(Qt::ApplicationShortcut);
     toolGroup->addAction(pencilToolAction);
 
-    auto *inkToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_DriveFDIcon), "Ink");
+    auto *inkToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::InkPen, 22), QStringLiteral("Ink"));
+    inkToolAction->setToolTip(QStringLiteral("Japanese G-Pen Ink (7)"));
     inkToolAction->setCheckable(true);
     inkToolAction->setShortcut(QKeySequence("7"));
     inkToolAction->setShortcutContext(Qt::ApplicationShortcut);
     toolGroup->addAction(inkToolAction);
 
-    auto *eraserToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Eraser");
+    auto *eraserToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Eraser, 22), QStringLiteral("Eraser"));
+    eraserToolAction->setToolTip(QStringLiteral("Eraser / Vector Trim (8)"));
     eraserToolAction->setCheckable(true);
     eraserToolAction->setShortcut(QKeySequence("8"));
     eraserToolAction->setShortcutContext(Qt::ApplicationShortcut);
     toolGroup->addAction(eraserToolAction);
 
-    auto *eyedropperToolAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_ComputerIcon), "Eyedropper");
+    auto *vectorTrimAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::VectorTrim, 22), QStringLiteral("Vector Trim"));
+    vectorTrimAction->setCheckable(true);
+    vectorTrimAction->setChecked(m_session ? m_session->vectorEraseMode() : true);
+    vectorTrimAction->setToolTip(QStringLiteral("Vector Erase Up To Intersection (Clipper2)"));
+    connect(vectorTrimAction, &QAction::toggled, this, [this](bool checked) {
+        if (m_session) {
+            m_session->setVectorEraseMode(checked);
+        }
+    });
+
+    auto *eyedropperToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Eyedropper, 22), QStringLiteral("Eyedropper"));
+    eyedropperToolAction->setToolTip(QStringLiteral("Color / Tone Eyedropper (9)"));
     eyedropperToolAction->setCheckable(true);
     eyedropperToolAction->setShortcut(QKeySequence("9"));
     eyedropperToolAction->setShortcutContext(Qt::ApplicationShortcut);
     toolGroup->addAction(eyedropperToolAction);
-
-    mainToolbar->addSeparator();
-    auto *inspectToolbarAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_TitleBarNormalButton), "Inspect");
-    connect(inspectToolbarAction, &QAction::triggered, this, &MainWindow::refreshInspectorDock);
-    auto *polishToolbarAction = mainToolbar->addAction(style()->standardIcon(QStyle::SP_DialogApplyButton), "Polish");
-    connect(polishToolbarAction, &QAction::triggered, this, &MainWindow::refreshPolishDock);
 
     connect(newStoryAction, &QAction::triggered, m_session, &StudioSession::resetToDefaultStory);
     connect(m_saveAction, &QAction::triggered, this, &MainWindow::persistStudioProject);
@@ -498,7 +880,7 @@ void MainWindow::buildStatusBar()
     m_brushSizeSpin->setValue(2.0);
     m_brushSizeSpin->setSingleStep(0.5);
     m_brushSizeSpin->setDecimals(1);
-    m_brushSizeSpin->setMinimumWidth(70);
+    m_brushSizeSpin->setMinimumWidth(98);
     m_brushSizeSpin->setSuffix("px");
     statusBar()->addPermanentWidget(m_brushSizeSpin);
     connect(m_brushSizeSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -507,17 +889,43 @@ void MainWindow::buildStatusBar()
 
 void MainWindow::buildCanvas()
 {
-    m_canvas = new PageCanvas(this);
+    m_centerStack = new QStackedWidget(this);
+
+    m_canvas = new PageCanvas(m_centerStack);
     m_canvas->setSession(m_session);
+    m_canvas->setPanel3DManager(m_panel3DManager.get());
     connect(m_canvas, &PageCanvas::zoomChanged, this, &MainWindow::handleZoomChanged);
     connect(m_canvas, &PageCanvas::brushSizeChanged, this, [this](qreal size) {
         if (m_brushSizeSpin) m_brushSizeSpin->setValue(size);
     });
-    setCentralWidget(m_canvas);
+
+    m_storyboardWall = new StoryboardWallWidget(m_centerStack);
+    m_storyboardWall->setContext(m_session, m_panel3DManager.get());
+    connect(m_storyboardWall, &StoryboardWallWidget::openPageRequested, this, [this](int pageIndex) {
+        if (m_session) {
+            m_session->selectPage(pageIndex);
+        }
+        if (m_canvas) {
+            m_canvas->setViewMode(PageCanvas::CanvasViewMode::SinglePage);
+        }
+        if (m_centerStack && m_canvas) {
+            m_centerStack->setCurrentWidget(m_canvas);
+        }
+        if (m_viewSinglePageAction) {
+            const QSignalBlocker b(m_viewSinglePageAction);
+            m_viewSinglePageAction->setChecked(true);
+        }
+    });
+
+    m_centerStack->addWidget(m_canvas);
+    m_centerStack->addWidget(m_storyboardWall);
+    setCentralWidget(m_centerStack);
 }
 
 void MainWindow::buildDockPanels()
 {
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+
     auto *pagesDock = createListDock("Pages", &m_pagesList);
     addDockWidget(Qt::LeftDockWidgetArea, pagesDock);
 
@@ -993,8 +1401,14 @@ void MainWindow::buildDockPanels()
     connect(m_textItalicCheck, &QCheckBox::toggled, this, [this](bool v) {
         if (m_session) m_session->setActiveBalloonTextItalic(v);
     });
+    m_textVerticalCheck = new QCheckBox(QStringLiteral("Vertical"), m_textStyleEditorWidget);
+    m_textVerticalCheck->setToolTip(QStringLiteral("Japanese Tategumi Vertical Typesetting (Kinsoku + Tate-chu-yoko)"));
+    connect(m_textVerticalCheck, &QCheckBox::toggled, this, [this](bool v) {
+        if (m_session) m_session->setActiveBalloonVerticalText(v);
+    });
     flagsRow->addWidget(m_textBoldCheck);
     flagsRow->addWidget(m_textItalicCheck);
+    flagsRow->addWidget(m_textVerticalCheck);
     flagsRow->addStretch(1);
     textLayout->addLayout(flagsRow);
 
@@ -1283,9 +1697,198 @@ void MainWindow::buildDockPanels()
 
     inspectorDock->setWidget(inspectorContainer);
 
-    auto *layersDock = createListDock("Layers", &m_layersList);
+    auto *layersDock = new QDockWidget(QStringLiteral("Layers"), this);
+    layersDock->setObjectName(QStringLiteral("LayersDock"));
+    layersDock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    auto *layersContainer = new QWidget(layersDock);
+    auto *layersLayout = new QVBoxLayout(layersContainer);
+    layersLayout->setContentsMargins(6, 6, 6, 6);
+    layersLayout->setSpacing(6);
+
+    auto *layerControlsRow = new QHBoxLayout();
+    layerControlsRow->setSpacing(6);
+    m_layerBlendCombo = new QComboBox(layersContainer);
+    m_layerBlendCombo->setObjectName(QStringLiteral("layerBlendCombo"));
+    m_layerBlendCombo->addItem(QStringLiteral("Normal"), static_cast<int>(LayerBlendMode::Normal));
+    m_layerBlendCombo->addItem(QStringLiteral("Multiply"), static_cast<int>(LayerBlendMode::Multiply));
+    m_layerBlendCombo->addItem(QStringLiteral("Screen"), static_cast<int>(LayerBlendMode::Screen));
+    m_layerBlendCombo->addItem(QStringLiteral("Overlay"), static_cast<int>(LayerBlendMode::Overlay));
+    m_layerBlendCombo->addItem(QStringLiteral("Soft Light"), static_cast<int>(LayerBlendMode::SoftLight));
+    m_layerBlendCombo->setMinimumWidth(92);
+    layerControlsRow->addWidget(m_layerBlendCombo);
+
+    m_layerOpacitySlider = new QSlider(Qt::Horizontal, layersContainer);
+    m_layerOpacitySlider->setObjectName(QStringLiteral("layerOpacitySlider"));
+    m_layerOpacitySlider->setRange(0, 100);
+    m_layerOpacitySlider->setValue(100);
+    layerControlsRow->addWidget(m_layerOpacitySlider, 1);
+
+    m_layerOpacityLabel = new QLabel(QStringLiteral("100%"), layersContainer);
+    m_layerOpacityLabel->setMinimumWidth(38);
+    m_layerOpacityLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    layerControlsRow->addWidget(m_layerOpacityLabel);
+    layersLayout->addLayout(layerControlsRow);
+
+    m_layersList = new QListWidget(layersContainer);
+    m_layersList->setAlternatingRowColors(true);
+    layersLayout->addWidget(m_layersList, 1);
+
+    auto *layerBtnRow = new QHBoxLayout();
+    layerBtnRow->setSpacing(6);
+    auto *addLayerBtn = new QPushButton(QStringLiteral("+ Layer"), layersContainer);
+    connect(addLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session) return;
+        const PageNode *page = m_session->activePage();
+        const int nextNum = page ? static_cast<int>(page->layers.size()) + 1 : 1;
+        m_session->addLayer(QStringLiteral("Layer %1").arg(nextNum));
+    });
+    auto *lockLayerBtn = new QPushButton(QStringLiteral("Lock / Unlock"), layersContainer);
+    connect(lockLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session || !m_layersList) return;
+        const PageNode *page = m_session->activePage();
+        const int row = m_layersList->currentRow();
+        if (page && row >= 0 && row < page->layers.size()) {
+            m_session->setLayerLocked(row, !page->layers[row].locked);
+        }
+    });
+    layerBtnRow->addWidget(addLayerBtn);
+    layerBtnRow->addWidget(lockLayerBtn);
+    layersLayout->addLayout(layerBtnRow);
+
+    connect(m_layersList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0) {
+            m_selectedLayerIndex = row;
+        }
+        syncLayerControlsFromSelection();
+    });
+    connect(m_layerOpacitySlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_layerOpacityLabel) {
+            m_layerOpacityLabel->setText(QStringLiteral("%1%").arg(val));
+        }
+        if (!m_session || !m_layersList) return;
+        const int row = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
+        m_session->setLayerOpacity(row, static_cast<qreal>(val) / 100.0);
+    });
+    connect(m_layerBlendCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (!m_session || !m_layersList || !m_layerBlendCombo) return;
+        const int row = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
+        const auto mode = static_cast<LayerBlendMode>(m_layerBlendCombo->currentData().toInt());
+        m_session->setLayerBlendMode(row, mode);
+    });
+
+    layersDock->setWidget(layersContainer);
     addDockWidget(Qt::RightDockWidgetArea, layersDock);
     tabifyDockWidget(inspectorDock, layersDock);
+
+    auto *brushesDock = new QDockWidget(QStringLiteral("Brushes"), this);
+    brushesDock->setObjectName(QStringLiteral("brushesDock"));
+    brushesDock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    auto *brushesContainer = new QWidget(brushesDock);
+    auto *brushesLayout = new QVBoxLayout(brushesContainer);
+    brushesLayout->setContentsMargins(8, 8, 8, 8);
+    brushesLayout->setSpacing(8);
+
+    auto *presetsTitle = new QLabel(QStringLiteral("PRESSURE BRUSHES"), brushesContainer);
+    presetsTitle->setStyleSheet(QStringLiteral("font-size: 8pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.5px;"));
+    brushesLayout->addWidget(presetsTitle);
+
+    auto *presetGrid = new QGridLayout();
+    presetGrid->setSpacing(6);
+    struct BrushUiSpec {
+        int presetIdx;
+        const char *label;
+        const char *tip;
+    };
+    const BrushUiSpec brushSpecs[] = {
+        {1, "G-Pen Ink", "Crisp ink taper (curve 1.50, 2.5px)"},
+        {5, "Maru Pen", "Fine hairline nib (curve 1.65, 1.2px)"},
+        {0, "Draft Pencil", "Graphite/blue rough (curve 1.00, 1.5px)"},
+        {3, "Marker", "Chisel shading marker (curve 0.70, 4.0px)"},
+        {4, "Soft Brush", "Airy wash & feathering (curve 0.50, 8.0px)"},
+        {2, "Eraser", "Vector/raster clean eraser (5.0px)"}
+    };
+    m_brushPresetButtons.clear();
+    for (int i = 0; i < 6; ++i) {
+        const auto &spec = brushSpecs[i];
+        auto *btn = new QPushButton(QString::fromUtf8(spec.label), brushesContainer);
+        btn->setObjectName(QStringLiteral("brushPresetBtn_%1").arg(i));
+        btn->setProperty("presetIdx", spec.presetIdx);
+        btn->setCheckable(true);
+        btn->setMinimumHeight(30);
+        btn->setToolTip(QString::fromUtf8(spec.tip));
+        connect(btn, &QPushButton::clicked, this, [this, btn]() {
+            if (!m_session) return;
+            const int idx = btn->property("presetIdx").toInt();
+            m_session->setActiveBrushPresetIndex(idx);
+            const BrushPreset preset = m_session->activeBrushPreset();
+            if (preset.tool == QLatin1String("Ink")) {
+                m_session->setActiveTool(StudioTool::Ink);
+            } else if (preset.tool == QLatin1String("Eraser")) {
+                m_session->setActiveTool(StudioTool::Eraser);
+            } else {
+                m_session->setActiveTool(StudioTool::Pencil);
+            }
+            if (m_canvas) {
+                m_canvas->setBrushSize(preset.baseWidth);
+            }
+            if (m_brushSizeSpin) {
+                QSignalBlocker block(m_brushSizeSpin);
+                m_brushSizeSpin->setValue(preset.baseWidth);
+            }
+            refreshBrushesDock();
+        });
+        presetGrid->addWidget(btn, i / 2, i % 2);
+        m_brushPresetButtons.append(btn);
+    }
+    brushesLayout->addLayout(presetGrid);
+
+    auto *paletteTitle = new QLabel(QStringLiteral("MANGA & WEBTOON INK PALETTE"), brushesContainer);
+    paletteTitle->setStyleSheet(QStringLiteral("font-size: 8pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.5px;"));
+    brushesLayout->addWidget(paletteTitle);
+
+    auto *swatchGrid = new QGridLayout();
+    swatchGrid->setSpacing(6);
+    struct SwatchSpec {
+        const char *name;
+        const char *hex;
+    };
+    const SwatchSpec swatches[] = {
+        {"Sumi Ink", "#111318"},
+        {"Charcoal Ink", "#2c313d"},
+        {"Non-Photo Blue", "#2b72b5"},
+        {"Crimson Accent", "#dc3d34"},
+        {"Screentone Slate", "#6b768a"},
+        {"Warm Skin", "#f4ccb6"},
+        {"Sunset Amber", "#e88c38"},
+        {"Paper White", "#fcfbf7"}
+    };
+    m_colorSwatchButtons.clear();
+    for (int i = 0; i < 8; ++i) {
+        auto *sw = new QPushButton(brushesContainer);
+        sw->setObjectName(QStringLiteral("colorSwatchBtn_%1").arg(i));
+        sw->setFixedHeight(26);
+        sw->setToolTip(QStringLiteral("%1 (%2)").arg(QString::fromUtf8(swatches[i].name), QString::fromUtf8(swatches[i].hex)));
+        sw->setProperty("swatchHex", QString::fromUtf8(swatches[i].hex));
+        connect(sw, &QPushButton::clicked, this, [this, sw]() {
+            if (!m_session) return;
+            const QColor c(sw->property("swatchHex").toString());
+            m_session->setStrokeColor(c);
+            refreshBrushesDock();
+        });
+        swatchGrid->addWidget(sw, i / 4, i % 4);
+        m_colorSwatchButtons.append(sw);
+    }
+    brushesLayout->addLayout(swatchGrid);
+
+    m_brushInfoLabel = new QLabel(QStringLiteral("G-Pen Ink · 2.5px · Curve 1.50"), brushesContainer);
+    m_brushInfoLabel->setWordWrap(true);
+    m_brushInfoLabel->setStyleSheet(QStringLiteral("padding: 6px 8px; background: #101319; border: 1px solid #262c3a; border-radius: 4px; color: #c7d0df; font-size: 8.5pt;"));
+    brushesLayout->addWidget(m_brushInfoLabel);
+    brushesLayout->addStretch(1);
+
+    brushesDock->setWidget(brushesContainer);
+    addDockWidget(Qt::RightDockWidgetArea, brushesDock);
+    tabifyDockWidget(inspectorDock, brushesDock);
 
     auto *textDock = createTextDock("Text", &m_textText);
     addDockWidget(Qt::RightDockWidgetArea, textDock);
@@ -1341,9 +1944,50 @@ void MainWindow::buildDockPanels()
     addDockWidget(Qt::BottomDockWidgetArea, queueDock);
     tabifyDockWidget(historyDock, queueDock);
 
+    m_navigatorDock = new NavigatorDock(this);
+    m_navigatorDock->setContext(m_session, m_canvas, m_panel3DManager.get());
+    addDockWidget(Qt::BottomDockWidgetArea, m_navigatorDock);
+    tabifyDockWidget(historyDock, m_navigatorDock);
+
+    m_stage3DDock = new Stage3DDock(this);
+    m_stage3DDock->setContext(m_session, m_panel3DManager.get());
+    addDockWidget(Qt::RightDockWidgetArea, m_stage3DDock);
+    tabifyDockWidget(inspectorDock, m_stage3DDock);
+    if (m_viewToggle3DStage) {
+        connect(m_viewToggle3DStage, &QAction::toggled, m_stage3DDock, &QDockWidget::setVisible);
+        connect(m_stage3DDock, &QDockWidget::visibilityChanged, m_viewToggle3DStage, &QAction::setChecked);
+    }
+
+    m_localAiDock = new LocalAiDock(this);
+    m_localAiDock->setContext(m_session, m_panel3DManager.get());
+    addDockWidget(Qt::RightDockWidgetArea, m_localAiDock);
+    tabifyDockWidget(inspectorDock, m_localAiDock);
+    if (m_viewToggleAiDock) {
+        connect(m_viewToggleAiDock, &QAction::triggered, this, [this](bool checked) {
+            if (!m_localAiDock) return;
+            if (checked) {
+                m_localAiDock->setVisible(true);
+                m_localAiDock->raise();
+            } else {
+                m_localAiDock->setVisible(false);
+            }
+        });
+        connect(m_localAiDock, &QDockWidget::visibilityChanged, m_viewToggleAiDock, &QAction::setChecked);
+    }
+
+    m_pagesDock = pagesDock;
+    m_inspectorDock = inspectorDock;
+    m_historyDock = historyDock;
+    pagesDock->setMinimumWidth(260);
+    inspectorDock->setMinimumWidth(350);
+
     pagesDock->raise();
     inspectorDock->raise();
+    m_stage3DDock->raise();
     historyDock->raise();
+
+    polishDockTabBars();
+    refreshBrushesDock();
 }
 
 void MainWindow::bindSession()
@@ -1468,8 +2112,11 @@ void MainWindow::bindSession()
 
 void MainWindow::loadStudioProject()
 {
-    const StudioBootstrapState state = m_projectStore.ensureStudioSession();
+    const StudioBootstrapState state = m_projectStore.ensureStudioSession(true);
     m_projectRootPath = state.projectRootPath;
+    if (m_panel3DManager) {
+        m_panel3DManager->setProjectBlobsRoot(m_projectStore.blobsRootPath());
+    }
     m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
 }
 
@@ -1661,9 +2308,77 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_autosaveTimer != nullptr && m_autosaveTimer->isActive()) {
         m_autosaveTimer->stop();
     }
-    persistStudioProject();
-    m_projectStore.clearAutosave(nullptr);
+    if (!m_skipPersistOnClose) {
+        persistStudioProject();
+        m_projectStore.clearAutosave(nullptr);
+    }
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::polishDockTabBars()
+{
+    for (QTabBar *tb : findChildren<QTabBar *>()) {
+        if (!tb) continue;
+        tb->setElideMode(Qt::ElideNone);
+        tb->setExpanding(false);
+        tb->setUsesScrollButtons(false);
+        tb->updateGeometry();
+    }
+    if (m_pagesDock && m_inspectorDock) {
+        resizeDocks({m_pagesDock, m_inspectorDock}, {290, 445}, Qt::Horizontal);
+    }
+    if (m_historyDock) {
+        resizeDocks({m_historyDock}, {165}, Qt::Vertical);
+    }
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    polishDockTabBars();
+    QTimer::singleShot(0, this, &MainWindow::polishDockTabBars);
+}
+
+void MainWindow::loadStarterShowcaseForDemo(const QString &optionalVrmPath)
+{
+    if (!m_session) {
+        return;
+    }
+    m_session->loadCrowStudioStarterChapter();
+    if (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath)) {
+        ProjectDocument doc = m_session->document();
+        for (PageNode &pg : doc.pages) {
+            for (PanelNode &pn : pg.panels) {
+                for (Panel3DCharacter &ch : pn.scene3d.characters) {
+                    if (ch.vrmFilePath.compare(QLatin1String("builtin://mannequin"), Qt::CaseInsensitive) == 0) {
+                        ch.vrmFilePath = optionalVrmPath;
+                    }
+                }
+            }
+        }
+        m_session->replaceDocument(doc, 0, 0);
+    }
+    if (m_autosaveTimer) {
+        m_autosaveTimer->stop();
+    }
+    refreshUi();
+}
+
+void MainWindow::setViewModeForDemo(int modeIndex)
+{
+    if (modeIndex == 2) {
+        if (m_viewStoryboardAction) m_viewStoryboardAction->setChecked(true);
+        if (m_centerStack && m_storyboardWall) m_centerStack->setCurrentWidget(m_storyboardWall);
+        if (m_storyboardWall) m_storyboardWall->rebuildThumbnails();
+    } else if (modeIndex == 1) {
+        if (m_viewSpreadAction) m_viewSpreadAction->setChecked(true);
+        if (m_canvas) m_canvas->setViewMode(PageCanvas::CanvasViewMode::TwoPageSpread);
+        if (m_centerStack && m_canvas) m_centerStack->setCurrentWidget(m_canvas);
+    } else {
+        if (m_viewSinglePageAction) m_viewSinglePageAction->setChecked(true);
+        if (m_canvas) m_canvas->setViewMode(PageCanvas::CanvasViewMode::SinglePage);
+        if (m_centerStack && m_canvas) m_centerStack->setCurrentWidget(m_canvas);
+    }
 }
 
 void MainWindow::refreshUi()
@@ -1671,7 +2386,7 @@ void MainWindow::refreshUi()
     const ProjectDocument &document = m_session->document();
     const PageNode *page = m_session->activePage();
 
-    setWindowTitle(QString("MangaStudio - %1").arg(document.title));
+    setWindowTitle(QString("Crow Studio - %1").arg(document.title));
     QString statusText = QString("%1 | %2 | %3 | Tool: %4 | %5 | Panels: %6")
         .arg(document.title,
              page != nullptr ? page->title : QStringLiteral("No page"),
@@ -1708,6 +2423,19 @@ void MainWindow::refreshUi()
         m_viewShowTone->setChecked(view.showTone);
         m_viewShowCastLabels->setChecked(view.showCastLabels);
     }
+    if (m_perspOffAction && m_session) {
+        const PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        const QSignalBlocker b0(m_perspOffAction);
+        const QSignalBlocker b1(m_persp1PtAction);
+        const QSignalBlocker b2(m_persp2PtAction);
+        const QSignalBlocker b3(m_persp3PtAction);
+        const QSignalBlocker bSnap(m_perspSnapAction);
+        m_perspOffAction->setChecked(!pr.enabled);
+        m_persp1PtAction->setChecked(pr.enabled && pr.pointCount == 1);
+        m_persp2PtAction->setChecked(pr.enabled && pr.pointCount == 2);
+        m_persp3PtAction->setChecked(pr.enabled && pr.pointCount == 3);
+        m_perspSnapAction->setChecked(pr.snapStrokes);
+    }
 
     refreshPagesDock();
     refreshCastDock();
@@ -1716,6 +2444,7 @@ void MainWindow::refreshUi()
     refreshStoryDock();
     refreshInspectorDock();
     refreshLayersDock();
+    refreshBrushesDock();
     refreshTextDock();
     refreshPolishDock();
     refreshHistoryDock();
@@ -1727,6 +2456,20 @@ void MainWindow::refreshUi()
     refreshSfxEditorControls();
     refreshTextStyleEditorControls();
     refreshObjectEditorControls();
+    if (m_readingDirRtlAction && m_readingDirLtrAction && m_readingDirWebtoonAction) {
+        const QSignalBlocker br(m_readingDirRtlAction);
+        const QSignalBlocker bl(m_readingDirLtrAction);
+        const QSignalBlocker bw(m_readingDirWebtoonAction);
+        m_readingDirRtlAction->setChecked(document.readingDirection == ReadingDirection::Rtl);
+        m_readingDirLtrAction->setChecked(document.readingDirection == ReadingDirection::Ltr);
+        m_readingDirWebtoonAction->setChecked(document.readingDirection == ReadingDirection::VerticalScroll);
+    }
+    if (m_stage3DDock) {
+        m_stage3DDock->syncFromSession();
+    }
+    if (m_storyboardWall && m_centerStack && m_centerStack->currentWidget() == m_storyboardWall) {
+        m_storyboardWall->rebuildThumbnails();
+    }
 }
 
 void MainWindow::refreshPagesDock()
@@ -1734,21 +2477,106 @@ void MainWindow::refreshPagesDock()
     m_pagesList->blockSignals(true);
     m_pagesList->clear();
 
-    const ProjectDocument &document = m_session->document();
-    for (const PageNode &page : document.pages) {
-        const QString suffix = page.templateCustomized ? QStringLiteral(" *") : QString();
-        m_pagesList->addItem(QString("%1 - %2%3").arg(page.title, page.templateLabel, suffix));
+    const bool hasGui = (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr);
+    if (hasGui) {
+        m_pagesList->setIconSize(QSize(56, 80));
+        m_pagesList->setSpacing(4);
     }
 
-    m_pagesList->setCurrentRow(m_session->activePageIndex());
+    const ProjectDocument &document = m_session->document();
+    const int activePageIdx = m_session->activePageIndex();
+    for (int i = 0; i < document.pages.size(); ++i) {
+        const PageNode &page = document.pages[i];
+        const QString suffix = page.templateCustomized ? QStringLiteral(" *") : QString();
+        bool has3D = false;
+        for (const PanelNode &pn : page.panels) {
+            if (pn.scene3d.enabled) {
+                has3D = true;
+                break;
+            }
+        }
+        const QString label = hasGui
+            ? QStringLiteral("#%1 %2%3\n%4 | %5p%6")
+                  .arg(i + 1)
+                  .arg(page.title, suffix, page.templateLabel)
+                  .arg(page.panels.size())
+                  .arg(has3D ? QStringLiteral(" | 3D") : QString())
+            : QString("%1 - %2%3").arg(page.title, page.templateLabel, suffix);
+
+        auto *item = new QListWidgetItem(label);
+        if (hasGui) {
+            QImage thumb(112, 160, QImage::Format_ARGB32);
+            thumb.fill(Qt::white);
+            PageRenderOptions opts;
+            opts.view = &document.view;
+            opts.screentoneLibrary = m_screentoneLibrary;
+            opts.balloonStyleLibrary = m_balloonStyleLibrary;
+            opts.textStyleLibrary = m_textStyleLibrary;
+            opts.panel3DManager = m_panel3DManager.get();
+            opts.forExport = true;
+            opts.burnText = true;
+            opts.showGuidesAndMeta = false;
+            QPainter tp(&thumb);
+            tp.setRenderHint(QPainter::Antialiasing, true);
+            PageRenderer::renderPage(tp, page, thumb.rect(), opts);
+            tp.setPen(QPen((i == activePageIdx) ? MangaTheme::DarkAccent : QColor("#2b3242"), (i == activePageIdx) ? 4 : 2));
+            tp.setBrush(Qt::NoBrush);
+            tp.drawRect(thumb.rect().adjusted(1, 1, -2, -2));
+            tp.end();
+            item->setIcon(QIcon(QPixmap::fromImage(thumb)));
+        }
+        m_pagesList->addItem(item);
+    }
+
+    m_pagesList->setCurrentRow(activePageIdx);
     m_pagesList->blockSignals(false);
 }
 
 void MainWindow::refreshCastDock()
 {
     m_castList->clear();
+    const bool hasGui = (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr);
+    if (hasGui) {
+        m_castList->setIconSize(QSize(42, 42));
+        m_castList->setSpacing(4);
+    }
+
     for (const CharacterCard &character : m_session->document().cast) {
-        m_castList->addItem(QString("%1  v%2  [%3]").arg(character.name).arg(character.currentVersion).arg(characterApprovalStateName(character.approvalState)));
+        const QString stateStr = characterApprovalStateName(character.approvalState);
+        const QString text = QString("%1  v%2  [%3]").arg(character.name).arg(character.currentVersion).arg(stateStr);
+        auto *item = new QListWidgetItem(text);
+        if (hasGui) {
+            QPixmap pm(84, 84);
+            pm.fill(Qt::transparent);
+            pm.setDevicePixelRatio(2.0);
+            QPainter ap(&pm);
+            ap.setRenderHint(QPainter::Antialiasing, true);
+
+            QColor ringColor = MangaTheme::BadgeConcept;
+            if (character.approvalState == CharacterApprovalState::Draft) ringColor = MangaTheme::BadgeDraft;
+            else if (character.approvalState == CharacterApprovalState::Approved) ringColor = MangaTheme::BadgeApproved;
+            else if (character.approvalState == CharacterApprovalState::Locked) ringColor = MangaTheme::BadgeLocked;
+
+            ap.setBrush(QColor("#1c202a"));
+            ap.setPen(QPen(ringColor, 2.2));
+            ap.drawEllipse(QRectF(2, 2, 38, 38));
+
+            ap.setPen(Qt::NoPen);
+            ap.setBrush(QColor("#d4dae6"));
+            ap.drawEllipse(QPointF(21, 16), 6.2, 6.8);
+            ap.drawRoundedRect(QRectF(12, 24, 18, 11), 5, 5);
+
+            const QString mono = character.name.trimmed().isEmpty() ? QStringLiteral("?") : character.name.trimmed().left(1).toUpper();
+            QFont mf = ap.font();
+            mf.setPointSize(7);
+            mf.setBold(true);
+            ap.setFont(mf);
+            ap.setPen(ringColor);
+            ap.drawText(QRectF(26, 26, 13, 13), Qt::AlignCenter, mono);
+            ap.end();
+            item->setIcon(QIcon(pm));
+        }
+        m_castList->addItem(item);
     }
     if (m_session->activeCharacterIndex() >= 0 && m_session->activeCharacterIndex() < m_castList->count())
         m_castList->setCurrentRow(m_session->activeCharacterIndex());
@@ -1758,6 +2586,12 @@ void MainWindow::refreshMaterialsDock()
 {
     m_materialsList->blockSignals(true);
     m_materialsList->clear();
+    const bool hasGui = (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr);
+    if (hasGui) {
+        m_materialsList->setIconSize(QSize(40, 40));
+        m_materialsList->setSpacing(3);
+    }
+
     const int armedMaterialIndex = m_session->armedMaterialIndex();
     int row = 0;
     for (const MaterialCard &material : m_session->document().materials) {
@@ -1765,7 +2599,52 @@ void MainWindow::refreshMaterialsDock()
         if (row == armedMaterialIndex) {
             label.prepend("[armed] ");
         }
-        m_materialsList->addItem(label);
+        auto *item = new QListWidgetItem(label);
+        if (hasGui) {
+            QPixmap pm(80, 80);
+            pm.fill(Qt::transparent);
+            pm.setDevicePixelRatio(2.0);
+            QPainter mp(&pm);
+            mp.setRenderHint(QPainter::Antialiasing, true);
+            const QRectF r(1.5, 1.5, 37.0, 37.0);
+            mp.fillRect(r, QColor("#fcfbf7"));
+            mp.setClipRect(r);
+
+            const QString cat = material.category.toLower();
+            const QString nm = material.name.toLower();
+            if (cat.contains(QLatin1String("tone")) || nm.contains(QLatin1String("dot")) || nm.contains(QLatin1String("hatch"))) {
+                mp.setPen(Qt::NoPen);
+                mp.setBrush(QColor("#1a1410"));
+                for (int y = 5; y <= 35; y += 6) {
+                    for (int x = 5; x <= 35; x += 6) {
+                        mp.drawEllipse(QPointF(x, y), 1.4, 1.4);
+                    }
+                }
+            } else if (cat.contains(QLatin1String("sfx")) || cat.contains(QLatin1String("effect"))) {
+                mp.setPen(QPen(QColor("#191716"), 1.6));
+                mp.setBrush(QColor("#ffe066"));
+                QPolygonF burst;
+                for (int k = 0; k < 12; ++k) {
+                    const qreal a = (M_PI * 2.0 * k) / 12.0;
+                    const qreal rad = (k % 2 == 0) ? 15.0 : 7.0;
+                    burst << QPointF(20.0 + rad * std::cos(a), 20.0 + rad * std::sin(a));
+                }
+                mp.drawPolygon(burst);
+            } else {
+                mp.setPen(QPen(QColor("#191716"), 1.6));
+                mp.setBrush(QColor("#ffffff"));
+                mp.drawRoundedRect(QRectF(6, 8, 28, 20), 8, 8);
+            }
+
+            mp.setClipping(false);
+            mp.setPen(QPen((row == armedMaterialIndex) ? MangaTheme::DarkAccent : QColor("#2b3242"),
+                           (row == armedMaterialIndex) ? 2.4 : 1.2));
+            mp.setBrush(Qt::NoBrush);
+            mp.drawRoundedRect(r, 3.0, 3.0);
+            mp.end();
+            item->setIcon(QIcon(pm));
+        }
+        m_materialsList->addItem(item);
         ++row;
     }
     m_materialsList->blockSignals(false);
@@ -1885,17 +2764,97 @@ void MainWindow::refreshInspectorDock()
 
 void MainWindow::refreshLayersDock()
 {
+    if (!m_layersList || !m_session) {
+        return;
+    }
+    const int savedRow = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
     m_layersList->blockSignals(true);
     m_layersList->clear();
 
     if (const PageNode *page = m_session->activePage(); page != nullptr) {
         for (const LayerNode &layer : page->layers) {
-            auto *item = new QListWidgetItem(layer.name, m_layersList);
+            const QString lockSuffix = layer.locked ? QStringLiteral("  [Locked]") : QString();
+            const QString label = QStringLiteral("%1  (%2%%3)")
+                .arg(layer.name)
+                .arg(qRound(layer.opacity * 100.0))
+                .arg(lockSuffix);
+            auto *item = new QListWidgetItem(label, m_layersList);
+            item->setData(Qt::UserRole, layer.name);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             item->setCheckState(layer.visible ? Qt::Checked : Qt::Unchecked);
         }
+        if (!page->layers.isEmpty()) {
+            const int targetRow = qBound(0, savedRow, static_cast<int>(page->layers.size()) - 1);
+            m_selectedLayerIndex = targetRow;
+            m_layersList->setCurrentRow(targetRow);
+        }
     }
     m_layersList->blockSignals(false);
+    syncLayerControlsFromSelection();
+}
+
+void MainWindow::syncLayerControlsFromSelection()
+{
+    if (!m_session || !m_layersList || !m_layerOpacitySlider || !m_layerBlendCombo) {
+        return;
+    }
+    const PageNode *page = m_session->activePage();
+    if (!page || page->layers.isEmpty()) {
+        m_layerOpacitySlider->setEnabled(false);
+        m_layerBlendCombo->setEnabled(false);
+        return;
+    }
+    const int row = qBound(0, m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex, static_cast<int>(page->layers.size()) - 1);
+    const LayerNode &layer = page->layers[row];
+    m_layerOpacitySlider->setEnabled(true);
+    m_layerBlendCombo->setEnabled(true);
+    {
+        QSignalBlocker blockSlider(m_layerOpacitySlider);
+        const int pct = qRound(qBound(0.0, layer.opacity, 1.0) * 100.0);
+        m_layerOpacitySlider->setValue(pct);
+        if (m_layerOpacityLabel) {
+            m_layerOpacityLabel->setText(QStringLiteral("%1%").arg(pct));
+        }
+    }
+    {
+        QSignalBlocker blockCombo(m_layerBlendCombo);
+        int idx = m_layerBlendCombo->findData(static_cast<int>(layer.blendMode));
+        if (idx < 0) idx = 0;
+        m_layerBlendCombo->setCurrentIndex(idx);
+    }
+}
+
+void MainWindow::refreshBrushesDock()
+{
+    if (!m_session) {
+        return;
+    }
+    const int activePreset = m_session->activeBrushPresetIndex();
+    const QString currentHex = m_session->strokeColor().name(QColor::HexRgb).toLower();
+    for (QPushButton *btn : m_brushPresetButtons) {
+        if (!btn) continue;
+        const bool selected = (btn->property("presetIdx").toInt() == activePreset);
+        btn->setChecked(selected);
+        btn->setStyleSheet(selected
+            ? QStringLiteral("QPushButton { background: #dc3d34; color: #ffffff; border: 1px solid #f06a62; border-radius: 4px; font-weight: 700; padding: 4px 6px; }")
+            : QStringLiteral("QPushButton { background: #1d222d; color: #dfe4ee; border: 1px solid #2d3444; border-radius: 4px; padding: 4px 6px; } QPushButton:hover { background: #272e3c; }"));
+    }
+    for (QPushButton *sw : m_colorSwatchButtons) {
+        if (!sw) continue;
+        const QString hex = sw->property("swatchHex").toString().toLower();
+        const bool isCurrent = (hex == currentHex);
+        sw->setStyleSheet(isCurrent
+            ? QStringLiteral("QPushButton { background-color: %1; border: 2px solid #dc3d34; border-radius: 4px; }").arg(hex)
+            : QStringLiteral("QPushButton { background-color: %1; border: 1px solid #353d4f; border-radius: 4px; } QPushButton:hover { border: 1px solid #dfe4ee; }").arg(hex));
+    }
+    if (m_brushInfoLabel) {
+        const BrushPreset p = m_session->activeBrushPreset();
+        m_brushInfoLabel->setText(QStringLiteral("%1 · %2px · Curve %3 · %4")
+            .arg(p.name)
+            .arg(m_canvas ? m_canvas->brushSize() : p.baseWidth, 0, 'f', 1)
+            .arg(p.pressureCurve, 0, 'f', 2)
+            .arg(currentHex.toUpper()));
+    }
 }
 
 void MainWindow::refreshTextDock()
@@ -2638,6 +3597,11 @@ void MainWindow::refreshTextStyleEditorControls()
         }
         m_textItalicCheck->setChecked(italic);
         m_textItalicCheck->blockSignals(false);
+    }
+    if (m_textVerticalCheck) {
+        m_textVerticalCheck->blockSignals(true);
+        m_textVerticalCheck->setChecked(balloon->verticalText || balloon->styleName.contains(QLatin1String("Vertical"), Qt::CaseInsensitive));
+        m_textVerticalCheck->blockSignals(false);
     }
     if (m_textLetterSpacingSpin) {
         m_textLetterSpacingSpin->blockSignals(true);

@@ -190,7 +190,8 @@ ProjectDocument makeDefaultProjectDocument()
         {"brush-ink", "Ink", "Ink", 2.5, 0.5, 8.0, 1.0, 1.0, 0.2, 1.5, true, false, false, QColor("#1a1410")},
         {"brush-eraser", "Eraser", "Eraser", 5.0, 1.0, 15.0, 1.0, 1.0, 0.0, 0.8, false, false, false, QColor("#ffffff")},
         {"brush-marker", "Marker", "Pencil", 4.0, 1.0, 10.0, 0.7, 0.8, 0.1, 0.7, true, true, false, QColor("#1a1410")},
-        {"brush-soft", "Soft Brush", "Pencil", 8.0, 2.0, 20.0, 0.4, 0.5, 0.3, 0.5, true, true, true, QColor("#1a1410")}
+        {"brush-soft", "Soft Brush", "Pencil", 8.0, 2.0, 20.0, 0.4, 0.5, 0.3, 0.5, true, true, true, QColor("#1a1410")},
+        {"brush-detail", "Maru Pen", "Ink", 1.2, 0.25, 4.5, 1.0, 1.0, 0.25, 1.65, true, false, false, QColor("#111318")}
     };
     document.toolState.activeBrushPresetIndex = 1;
 
@@ -203,4 +204,244 @@ ProjectDocument makeDefaultProjectDocument()
     };
 
     return document;
+}
+
+QString readingDirectionName(ReadingDirection dir)
+{
+    switch (dir) {
+    case ReadingDirection::Rtl:            return QStringLiteral("RTL");
+    case ReadingDirection::Ltr:            return QStringLiteral("LTR");
+    case ReadingDirection::VerticalScroll: return QStringLiteral("VerticalScroll");
+    }
+    return QStringLiteral("RTL");
+}
+
+ReadingDirection readingDirectionFromName(const QString &name, ReadingDirection fallback)
+{
+    const QString n = name.trimmed().toLower();
+    if (n == QLatin1String("rtl")) return ReadingDirection::Rtl;
+    if (n == QLatin1String("ltr")) return ReadingDirection::Ltr;
+    if (n == QLatin1String("verticalscroll") || n == QLatin1String("webtoon")) return ReadingDirection::VerticalScroll;
+    return fallback;
+}
+
+QString panelRenderStateName(PanelRenderState state)
+{
+    switch (state) {
+    case PanelRenderState::None:  return QStringLiteral("None");
+    case PanelRenderState::Live:  return QStringLiteral("Live");
+    case PanelRenderState::Baked: return QStringLiteral("Baked");
+    }
+    return QStringLiteral("None");
+}
+
+PanelRenderState panelRenderStateFromName(const QString &name, PanelRenderState fallback)
+{
+    const QString n = name.trimmed().toLower();
+    if (n == QLatin1String("none"))  return PanelRenderState::None;
+    if (n == QLatin1String("live"))  return PanelRenderState::Live;
+    if (n == QLatin1String("baked")) return PanelRenderState::Baked;
+    return fallback;
+}
+
+ProjectDocument makeCrowStudioStarterDocument()
+{
+    ProjectDocument doc = makeDefaultProjectDocument();
+    doc.title = QStringLiteral("Crow Studio - 3D Manga Starter");
+    doc.readingDirection = ReadingDirection::Rtl;
+
+    PageNode starterPage;
+    starterPage.id = QStringLiteral("page-1");
+    starterPage.title = QStringLiteral("Page 1 (3D LT Starter)");
+    starterPage.templateLabel = QStringLiteral("Crow 3-Panel Action");
+    starterPage.notes = QStringLiteral("Interactive First-60-Seconds demo: click any panel to orbit 3D camera, switch poses, or toggle B&W Screentone / Greyscale / Webtoon Color.");
+    starterPage.layers = {
+        {QStringLiteral("Guides"), true},
+        {QStringLiteral("Panel frames"), true},
+        {QStringLiteral("Characters"), true},
+        {QStringLiteral("Dialogue"), true},
+        {QStringLiteral("Tone"), true},
+        {QStringLiteral("Effects"), true},
+        {QStringLiteral("Drawing"), true}
+    };
+
+    auto makeMannequinChar = [](const QString &id, const QString &name, const QString &pose) {
+        Panel3DCharacter ch;
+        ch.id = id;
+        ch.displayName = name;
+        ch.vrmFilePath = QStringLiteral("builtin://mannequin");
+        ch.posePreset = pose;
+        ch.scale = 1.0;
+        return ch;
+    };
+
+    PanelNode p1;
+    p1.id = QStringLiteral("panel-1");
+    p1.label = QStringLiteral("Panel 1");
+    p1.normalizedRect = QRectF(0.08, 0.06, 0.84, 0.27);
+    p1.beat = QStringLiteral("Hero arrives cleanly posed on rooftop in B&W Screentone.");
+    p1.camera = QStringLiteral("Bust");
+    p1.dialogue = QStringLiteral("Same character. Panel 1 or Panel 300.");
+    p1.finishHint = QStringLiteral("Orbit camera or load your own .vrm in the 3D Stage Dock.");
+    p1.tonePreset = QStringLiteral("Dots");
+    p1.toneStyleLibraryId = QStringLiteral("light-dots-v1");
+    p1.scene3d.enabled = true;
+    p1.scene3d.renderState = PanelRenderState::Live;
+    p1.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Hero Confident")));
+    Panel3DCharacter fenceProp;
+    fenceProp.id = QStringLiteral("prop-roof");
+    fenceProp.displayName = QStringLiteral("Rooftop Wire Fence");
+    fenceProp.vrmFilePath = QStringLiteral("builtin://prop/rooftop_fence");
+    fenceProp.posZ = -0.65;
+    p1.scene3d.characters.append(fenceProp);
+    p1.scene3d.camera.preset = QStringLiteral("Bust");
+    p1.scene3d.camera.yawDeg = 18.0;
+    p1.scene3d.camera.pitchDeg = 4.0;
+    p1.scene3d.camera.distance = 1.15;
+    p1.scene3d.lt.styleMode = 0; // B&W Screentone
+    p1.scene3d.lt.backdropMode = 1; // Manga Sky halftone sunset behind rooftop hero
+    SpeechBalloonNode b1{QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Same 3D cast.\nZero drift!"), QRectF(0.11, 0.08, 0.25, 0.13), QPointF(0.37, 0.19), QStringLiteral("Dialogue oval")};
+    b1.rubyEnabled = true;
+    b1.rubyText = QStringLiteral("Kyokko / Studio");
+    p1.balloons = { b1 };
+
+    PanelNode p2;
+    p2.id = QStringLiteral("panel-2");
+    p2.label = QStringLiteral("Panel 2");
+    p2.normalizedRect = QRectF(0.08, 0.36, 0.40, 0.56);
+    p2.beat = QStringLiteral("Katana Draw action cut with low camera angle & focus lines.");
+    p2.camera = QStringLiteral("Hero Low-Angle");
+    p2.dialogue = QStringLiteral("Next move!");
+    p2.finishHint = QStringLiteral("Try Blue Pencil Draft mode to hand-ink over 3D!");
+    p2.tonePreset = QStringLiteral("Lines");
+    p2.toneStyleLibraryId = QStringLiteral("focus-burst-v1");
+    p2.scene3d.enabled = true;
+    p2.scene3d.renderState = PanelRenderState::Live;
+    p2.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Katana Draw")));
+    Panel3DCharacter katanaProp;
+    katanaProp.id = QStringLiteral("prop-katana");
+    katanaProp.displayName = QStringLiteral("Japanese Katana");
+    katanaProp.vrmFilePath = QStringLiteral("builtin://prop/katana");
+    katanaProp.posX = 0.24;
+    katanaProp.posY = 0.86;
+    katanaProp.posZ = 0.36;
+    katanaProp.yawDeg = -32.0;
+    p2.scene3d.characters.append(katanaProp);
+    p2.scene3d.camera.preset = QStringLiteral("Hero Low-Angle");
+    p2.scene3d.camera.yawDeg = -28.0;
+    p2.scene3d.camera.pitchDeg = -8.0;
+    p2.scene3d.camera.distance = 2.25;
+    p2.scene3d.camera.targetOffsetY = 0.06;
+    p2.scene3d.lt.styleMode = 0; // B&W Screentone
+    p2.scene3d.lt.speedlinesMode = 1; // Radial Focus
+    p2.scene3d.lt.speedlinesStrength = 0.72;
+    p2.balloons = {
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("LIVE 3D!"), QRectF(0.10, 0.37, 0.17, 0.10), QPointF(0.24, 0.49), QStringLiteral("SFX burst")}
+    };
+    {
+        SceneObjectNode sfx;
+        sfx.id = QStringLiteral("sfx-shing");
+        sfx.label = QStringLiteral("SHING!!");
+        sfx.category = QStringLiteral("SFX");
+        sfx.normalizedRect = QRectF(0.11, 0.74, 0.32, 0.14);
+        sfx.layerName = QStringLiteral("Effects");
+        sfx.sourceName = QStringLiteral("SHING!! (Sword Gleam)");
+        p2.objects.append(sfx);
+    }
+
+    PanelNode p3;
+    p3.id = QStringLiteral("panel-3");
+    p3.label = QStringLiteral("Panel 3");
+    p3.normalizedRect = QRectF(0.51, 0.36, 0.41, 0.56);
+    p3.beat = QStringLiteral("Reaction guard in Webtoon Color mode.");
+    p3.camera = QStringLiteral("Three-Quarter");
+    p3.dialogue = QStringLiteral("Ready for export.");
+    p3.finishHint = QStringLiteral("Switch between Screentone, Greyscale, and Webtoon Color anytime.");
+    p3.scene3d.enabled = true;
+    p3.scene3d.renderState = PanelRenderState::Live;
+    Panel3DCharacter c3 = makeMannequinChar(QStringLiteral("char-side-001"), QStringLiteral("Studio Witness"), QStringLiteral("Dramatic Guard"));
+    c3.posX = -0.10;
+    p3.scene3d.characters.append(c3);
+    p3.scene3d.camera.preset = QStringLiteral("Three-Quarter");
+    p3.scene3d.camera.yawDeg = 32.0;
+    p3.scene3d.camera.pitchDeg = 6.0;
+    p3.scene3d.camera.distance = 1.95;
+    p3.scene3d.lt.styleMode = 2; // Webtoon Color showcase
+    p3.scene3d.lt.backdropMode = 2; // Shojo Sakura Bloom
+    p3.balloons = {
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Print & Webtoon\nfrom one model."), QRectF(0.67, 0.38, 0.23, 0.14), QPointF(0.65, 0.55), QStringLiteral("Dialogue oval")}
+    };
+
+    starterPage.panels = {p1, p2, p3};
+
+    /* Page 2: Shrine Torii Gate showdown for 2-Page Spread & Storyboard Wall */
+    PageNode pageTwo;
+    pageTwo.id = QStringLiteral("page-2");
+    pageTwo.title = QStringLiteral("Page 2 (Torii Showdown)");
+    pageTwo.templateLabel = QStringLiteral("Two-Up Action");
+    pageTwo.notes = QStringLiteral("Staged with builtin://prop/torii_gate for instant 2-Page Spread & 800px Webtoon preview.");
+    pageTwo.layers = starterPage.layers;
+
+    PanelNode p2a;
+    p2a.id = QStringLiteral("p2-panel-1");
+    p2a.label = QStringLiteral("Panel 1");
+    p2a.normalizedRect = QRectF(0.08, 0.06, 0.84, 0.44);
+    p2a.beat = QStringLiteral("Standoff beneath the Shrine Torii Gate.");
+    p2a.camera = QStringLiteral("Wide Establishing");
+    p2a.tonePreset = QStringLiteral("Gradient");
+    p2a.toneStyleLibraryId = QStringLiteral("dramatic-gradient-v1");
+    p2a.scene3d.enabled = true;
+    p2a.scene3d.renderState = PanelRenderState::Live;
+    p2a.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Over Shoulder")));
+    Panel3DCharacter toriiProp;
+    toriiProp.id = QStringLiteral("prop-torii");
+    toriiProp.displayName = QStringLiteral("Shrine Torii Gate");
+    toriiProp.vrmFilePath = QStringLiteral("builtin://prop/torii_gate");
+    toriiProp.posZ = -0.85;
+    p2a.scene3d.characters.append(toriiProp);
+    p2a.scene3d.camera.preset = QStringLiteral("Wide Establishing");
+    p2a.scene3d.camera.yawDeg = 18.0;
+    p2a.scene3d.camera.pitchDeg = 6.0;
+    p2a.scene3d.camera.distance = 3.2;
+    p2a.scene3d.lt.styleMode = 1; // Greyscale Manga Wash
+    p2a.scene3d.lt.backdropMode = 1; // Dusk wash behind Torii Gate
+    p2a.balloons = {
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Step across the gate\nand show me."), QRectF(0.11, 0.09, 0.25, 0.14), QPointF(0.41, 0.22), QStringLiteral("Dialogue oval")}
+    };
+
+    PanelNode p2b;
+    p2b.id = QStringLiteral("p2-panel-2");
+    p2b.label = QStringLiteral("Panel 2");
+    p2b.normalizedRect = QRectF(0.08, 0.53, 0.84, 0.40);
+    p2b.beat = QStringLiteral("Crisp pointing declaration.");
+    p2b.camera = QStringLiteral("Close-Up");
+    p2b.tonePreset = QStringLiteral("Stars");
+    p2b.toneStyleLibraryId = QStringLiteral("shojo-sparkles-v1");
+    p2b.scene3d.enabled = true;
+    p2b.scene3d.renderState = PanelRenderState::Live;
+    p2b.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Pointing Accuse")));
+    p2b.scene3d.camera.preset = QStringLiteral("Close-Up");
+    p2b.scene3d.camera.yawDeg = -16.0;
+    p2b.scene3d.camera.pitchDeg = 3.0;
+    p2b.scene3d.camera.distance = 1.05;
+    p2b.scene3d.lt.styleMode = 2; // Webtoon Color
+    p2b.scene3d.lt.backdropMode = 4; // Cyber Horizon
+    {
+        SceneObjectNode sfx;
+        sfx.id = QStringLiteral("sfx-doom");
+        sfx.label = QStringLiteral("DOOM!!");
+        sfx.category = QStringLiteral("SFX");
+        sfx.normalizedRect = QRectF(0.62, 0.56, 0.26, 0.16);
+        sfx.layerName = QStringLiteral("Effects");
+        sfx.sourceName = QStringLiteral("DOOM!! (Gogogo)");
+        p2b.objects.append(sfx);
+    }
+
+    pageTwo.panels = {p2a, p2b};
+
+    doc.pages = {starterPage, pageTwo};
+    if (!doc.cast.isEmpty()) {
+        doc.cast[0].vrmFilePath = QStringLiteral("builtin://mannequin");
+    }
+    return doc;
 }

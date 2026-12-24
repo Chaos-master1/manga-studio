@@ -88,6 +88,39 @@
       "accentColor": "#1a1410",
       "scale": 1.0,
       "rotation": 0.0
+    },
+    {
+      "id": "shing-katana-v1",
+      "name": "SHING!! (Sword Gleam)",
+      "category": "Action",
+      "tags": ["katana", "slash", "blade", "shing"],
+      "shape": "Slash",
+      "primaryColor": "#fff2a6",
+      "accentColor": "#dc3d34",
+      "scale": 1.15,
+      "rotation": -14.0
+    },
+    {
+      "id": "doom-menace-v1",
+      "name": "DOOM!! (Gogogo)",
+      "category": "Tension",
+      "tags": ["menace", "gogogo", "heavy", "boss"],
+      "shape": "ImpactBurst",
+      "primaryColor": "#ff7675",
+      "accentColor": "#141210",
+      "scale": 1.25,
+      "rotation": -6.0
+    },
+    {
+      "id": "crack-thunder-v1",
+      "name": "KRACK!! (Lightning)",
+      "category": "Elemental",
+      "tags": ["lightning", "snap", "thunder"],
+      "shape": "Electric",
+      "primaryColor": "#74b9ff",
+      "accentColor": "#141210",
+      "scale": 1.1,
+      "rotation": 8.0
     }
   ]
 }

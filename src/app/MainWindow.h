@@ -10,6 +10,7 @@
 #include "library/CastLibrary.h"
 
 #include <QMainWindow>
+#include <memory>
 
 class QAction;
 class QCheckBox;
@@ -22,10 +23,19 @@ class QLabel;
 class QListWidget;
 class QLineEdit;
 class QPushButton;
+class QShowEvent;
+class QSlider;
+class QStackedWidget;
 class QTextEdit;
 class QTimer;
 
 class PageCanvas;
+class LocalAiDock;
+class NavigatorDock;
+class Panel3DManager;
+class ReferenceWindow;
+class Stage3DDock;
+class StoryboardWallWidget;
 class StudioSession;
 
 class MainWindow : public QMainWindow
@@ -34,14 +44,21 @@ class MainWindow : public QMainWindow
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
     StudioSession *session() const { return m_session; }
+    Panel3DManager *panel3DManager() const { return m_panel3DManager.get(); }
     ProjectStore *projectStore() { return &m_projectStore; }
+    void loadStarterShowcaseForDemo(const QString &optionalVrmPath = QString());
+    void setViewModeForDemo(int modeIndex);
+    void setSkipPersistOnCloseForDemo(bool skip) { m_skipPersistOnClose = skip; }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
+    void polishDockTabBars();
     void buildMenus();
     void buildStatusBar();
     void buildCanvas();
@@ -67,6 +84,8 @@ private:
     void refreshStoryDock();
     void refreshInspectorDock();
     void refreshLayersDock();
+    void syncLayerControlsFromSelection();
+    void refreshBrushesDock();
     void refreshTextDock();
     void refreshPolishDock();
     void refreshHistoryDock();
@@ -134,8 +153,24 @@ private:
     ProjectStore m_projectStore;
     QString m_projectRootPath;
     bool m_refreshingTextDock = false;
+    bool m_skipPersistOnClose = false;
     StudioSession *m_session = nullptr;
     PageCanvas *m_canvas = nullptr;
+    QStackedWidget *m_centerStack = nullptr;
+    StoryboardWallWidget *m_storyboardWall = nullptr;
+    std::unique_ptr<Panel3DManager> m_panel3DManager;
+    Stage3DDock *m_stage3DDock = nullptr;
+    LocalAiDock *m_localAiDock = nullptr;
+    NavigatorDock *m_navigatorDock = nullptr;
+    ReferenceWindow *m_referenceWindow = nullptr;
+    QAction *m_viewToggle3DStage = nullptr;
+    QAction *m_viewToggleAiDock = nullptr;
+    QAction *m_viewSinglePageAction = nullptr;
+    QAction *m_viewSpreadAction = nullptr;
+    QAction *m_viewStoryboardAction = nullptr;
+    QAction *m_readingDirRtlAction = nullptr;
+    QAction *m_readingDirLtrAction = nullptr;
+    QAction *m_readingDirWebtoonAction = nullptr;
     PanelTemplateLibrary *m_panelTemplateLibrary = nullptr;
     BalloonStyleLibrary *m_balloonStyleLibrary = nullptr;
     QLabel *m_statusSummary = nullptr;
@@ -171,6 +206,11 @@ private:
     QAction *m_viewShowDialogue = nullptr;
     QAction *m_viewShowTone = nullptr;
     QAction *m_viewShowCastLabels = nullptr;
+    QAction *m_perspOffAction = nullptr;
+    QAction *m_persp1PtAction = nullptr;
+    QAction *m_persp2PtAction = nullptr;
+    QAction *m_persp3PtAction = nullptr;
+    QAction *m_perspSnapAction = nullptr;
     QAction *m_applyTemplateAction = nullptr;
     QAction *m_customizeLayoutAction = nullptr;
     QAction *m_enterTemplateEditAction = nullptr;
@@ -227,6 +267,7 @@ private:
     QDoubleSpinBox *m_textFontSizeSpin = nullptr;
     QCheckBox *m_textBoldCheck = nullptr;
     QCheckBox *m_textItalicCheck = nullptr;
+    QCheckBox *m_textVerticalCheck = nullptr;
     QPushButton *m_textColorButton = nullptr;
     QDoubleSpinBox *m_textLetterSpacingSpin = nullptr;
     QPushButton *m_textResetButton = nullptr;
@@ -294,4 +335,14 @@ private:
     QTextEdit *m_storyCompositionHintEdit = nullptr;
     QPushButton *m_storyApplyHintButton = nullptr;
     QLabel *m_storyBeatHeaderLabel = nullptr;
+    QComboBox *m_layerBlendCombo = nullptr;
+    QSlider *m_layerOpacitySlider = nullptr;
+    QLabel *m_layerOpacityLabel = nullptr;
+    QLabel *m_brushInfoLabel = nullptr;
+    QList<QPushButton *> m_brushPresetButtons;
+    QList<QPushButton *> m_colorSwatchButtons;
+    QDockWidget *m_pagesDock = nullptr;
+    QDockWidget *m_inspectorDock = nullptr;
+    QDockWidget *m_historyDock = nullptr;
+    int m_selectedLayerIndex = 0;
 };

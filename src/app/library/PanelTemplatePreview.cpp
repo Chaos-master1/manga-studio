@@ -49,11 +49,11 @@ void PanelTemplatePreview::paintEvent(QPaintEvent *event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    QColor background = QColor("#1f2125");
-    QColor border = m_hovered ? QColor(58, 160, 255) : QColor(70, 73, 78);
+    QColor background = m_selected ? QColor("#361b1c") : QColor("#1c202a");
+    QColor border = m_hovered ? QColor("#ef534a") : QColor("#2b3242");
     int borderWidth = m_hovered ? 2 : 1;
     if (m_selected) {
-        border = QColor(58, 130, 255);
+        border = QColor("#dc3d34");
         borderWidth = 2;
     }
 
@@ -65,7 +65,7 @@ void PanelTemplatePreview::paintEvent(QPaintEvent *event)
 
     constexpr qreal padding = 8.0;
     const QRectF pageRect = rect().adjusted(padding, padding + 16, -padding, -padding - 14);
-    painter.fillRect(pageRect, QColor("#f5f0e7"));
+    painter.fillRect(pageRect, QColor("#fcfbf7"));
     QPen pagePen(QColor("#2f241c"), 2);
     painter.setPen(pagePen);
     painter.drawRect(pageRect);

@@ -1,5 +1,13 @@
 #include "ExportPipeline.h"
+#include "PageRenderer.h"
+#include "Panel3DManager.h"
+#include "PsdExporter.h"
 #include "StudioSession.h"
+#include "../render3d/WicImageCodec.h"
+
+#include <QCoreApplication>
+#include <QThread>
+#include <memory>
 #include "core/log/StudioLog.h"
 
 #include <QDir>
@@ -50,10 +58,20 @@ bool ExportPipeline::canBurnText() const
     return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr;
 }
 
+void ExportPipeline::setPanel3DManager(Panel3DManager *manager)
+{
+    m_panel3DManager = manager;
+}
+
+void ExportPipeline::setScreentoneLibrary(const ScreentoneLibrary *library)
+{
+    m_screentoneLibrary = library;
+}
+
 ExportPreflightResult ExportPipeline::runPreflight() const
 {
     ExportPreflightResult result;
-    if (!m_session) {
+    if (!m_session && !m_hasSnapshot) {
         result.passed = false;
         result.errors.append(QStringLiteral("No session attached."));
         return result;
@@ -102,64 +120,49 @@ QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightP
     image.fill(Qt::white);
 
     const ProjectDocument &doc = document();
-    if (pageIndex < 0 || pageIndex >= doc.pages.size()) return image;
+    if (pageIndex < 0 || pageIndex >= doc.pages.size()) {
+        return image;
+    }
 
     const PageNode &page = doc.pages[pageIndex];
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-
+    bool has3DPanels = false;
     for (const PanelNode &panel : page.panels) {
-        const QRectF panelRect(
-            panel.normalizedRect.x() * widthPx,
-            panel.normalizedRect.y() * heightPx,
-            panel.normalizedRect.width() * widthPx,
-            panel.normalizedRect.height() * heightPx);
-
-        painter.setPen(QPen(Qt::black, 2));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(panelRect);
-
-        if (!panel.tonePreset.isEmpty() && panel.tonePreset != "None") {
-            painter.fillRect(panelRect, QColor(200, 200, 200, 80));
-        }
-
-        for (const StrokeNode &stroke : panel.strokes) {
-            if (stroke.points.size() < 2) continue;
-            QPainterPath path;
-            path.moveTo(stroke.points[0].position.x() * widthPx, stroke.points[0].position.y() * heightPx);
-            for (int i = 1; i < stroke.points.size(); ++i) {
-                path.lineTo(stroke.points[i].position.x() * widthPx, stroke.points[i].position.y() * heightPx);
-            }
-            painter.setPen(QPen(stroke.color, stroke.baseWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawPath(path);
-        }
-
-        for (const SpeechBalloonNode &balloon : panel.balloons) {
-            const QRectF balloonRect(
-                balloon.normalizedRect.x() * widthPx,
-                balloon.normalizedRect.y() * heightPx,
-                balloon.normalizedRect.width() * widthPx,
-                balloon.normalizedRect.height() * heightPx);
-            painter.setPen(QPen(Qt::black, 2));
-            painter.setBrush(Qt::white);
-            painter.drawEllipse(balloonRect);
-            if (!balloon.text.isEmpty() && canBurnText()) {
-                painter.setPen(Qt::black);
-                painter.drawText(balloonRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-            } else if (!balloon.text.isEmpty()) {
-                painter.setBrush(QColor(40, 40, 40, 200));
-                painter.setPen(Qt::NoPen);
-                const int dotRadius = qMax(1, static_cast<int>(widthPx / 800));
-                const int dots = qBound(1, balloon.text.size() / 4, 6);
-                const qreal step = balloonRect.width() / (dots + 1);
-                for (int i = 1; i <= dots; ++i) {
-                    const qreal x = balloonRect.left() + step * i;
-                    painter.drawEllipse(QPointF(x, balloonRect.center().y()), dotRadius, dotRadius);
-                }
-            }
+        if (panel.scene3d.enabled) {
+            has3DPanels = true;
+            break;
         }
     }
 
+    /* Direct3D 11 immediate device context is single-threaded: when running headless
+     * (without m_panel3DManager) or on a background ExportWorker thread, instantiate
+     * a thread-local Panel3DManager so hardware/WARP 3D LT panels export cleanly. */
+    std::unique_ptr<Panel3DManager> workerLocalMgr;
+    Panel3DManager *activeMgr = m_panel3DManager;
+    const bool onMainThread = QCoreApplication::instance()
+        && (QThread::currentThread() == QCoreApplication::instance()->thread());
+    if (has3DPanels && (!activeMgr || !onMainThread)) {
+        workerLocalMgr = std::make_unique<Panel3DManager>();
+        if (activeMgr && !activeMgr->projectBlobsRoot().isEmpty()) {
+            workerLocalMgr->setProjectBlobsRoot(activeMgr->projectBlobsRoot());
+        }
+        activeMgr = workerLocalMgr.get();
+    }
+
+    PageRenderOptions opts;
+    opts.view = &doc.view;
+    opts.screentoneLibrary = m_screentoneLibrary
+        ? m_screentoneLibrary
+        : (m_session ? m_session->screentoneLibrary() : nullptr);
+    opts.balloonStyleLibrary = m_session ? m_session->balloonStyleLibrary() : nullptr;
+    opts.textStyleLibrary = m_session ? m_session->textStyleLibrary() : nullptr;
+    opts.panel3DManager = activeMgr;
+    opts.forExport = true;
+    opts.burnText = canBurnText();
+    opts.showGuidesAndMeta = false;
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    PageRenderer::renderPage(painter, page, QRectF(0.0, 0.0, widthPx, heightPx), opts);
     painter.end();
     return image;
 }
@@ -201,6 +204,49 @@ bool ExportPipeline::exportPage(int pageIndex, const ExportProfile &profile, QSt
     const int widthPx = static_cast<int>(mangaWidthMm() * profile.dpi / 25.4);
     const int heightPx = static_cast<int>(mangaHeightMm() * profile.dpi / 25.4);
 
+    QDir outputDir(profile.outputDirectory);
+    if (!outputDir.exists()) {
+        outputDir.mkpath(QStringLiteral("."));
+    }
+
+    const QString pageName = QString("page_%1").arg(pageIndex + 1, 3, 10, QChar('0'));
+    QString filePath;
+
+    if (profile.format == ExportFormat::Psd) {
+        filePath = outputDir.filePath(pageName + QStringLiteral(".psd"));
+        const PageNode &page = doc.pages[pageIndex];
+        bool has3DPanels = false;
+        for (const PanelNode &panel : page.panels) {
+            if (panel.scene3d.enabled) {
+                has3DPanels = true;
+                break;
+            }
+        }
+        std::unique_ptr<Panel3DManager> workerLocalMgr;
+        Panel3DManager *activeMgr = m_panel3DManager;
+        const bool onMainThread = QCoreApplication::instance()
+            && (QThread::currentThread() == QCoreApplication::instance()->thread());
+        if (has3DPanels && (!activeMgr || !onMainThread)) {
+            workerLocalMgr = std::make_unique<Panel3DManager>();
+            if (activeMgr && !activeMgr->projectBlobsRoot().isEmpty()) {
+                workerLocalMgr->setProjectBlobsRoot(activeMgr->projectBlobsRoot());
+            }
+            activeMgr = workerLocalMgr.get();
+        }
+        PageRenderOptions opts;
+        opts.view = &doc.view;
+        opts.screentoneLibrary = m_screentoneLibrary
+            ? m_screentoneLibrary
+            : (m_session ? m_session->screentoneLibrary() : nullptr);
+        opts.balloonStyleLibrary = m_session ? m_session->balloonStyleLibrary() : nullptr;
+        opts.textStyleLibrary = m_session ? m_session->textStyleLibrary() : nullptr;
+        opts.panel3DManager = activeMgr;
+        opts.forExport = true;
+        opts.burnText = canBurnText();
+        opts.showGuidesAndMeta = false;
+        return PsdExporter::exportLayeredPage(page, widthPx, heightPx, static_cast<double>(profile.dpi), opts, filePath, errorMessage);
+    }
+
     QImage image = renderPageContent(pageIndex, widthPx, heightPx);
     if (image.isNull()) {
         if (errorMessage) *errorMessage = QStringLiteral("Failed to render page %1.").arg(pageIndex + 1);
@@ -211,18 +257,12 @@ bool ExportPipeline::exportPage(int pageIndex, const ExportProfile &profile, QSt
         drawBleedSafeTrim(image, pageIndex);
     }
 
-    QDir outputDir(profile.outputDirectory);
-    if (!outputDir.exists()) {
-        outputDir.mkpath(QStringLiteral("."));
-    }
-
-    const QString pageName = QString("page_%1").arg(pageIndex + 1, 3, 10, QChar('0'));
-    QString filePath;
-
     if (profile.format == ExportFormat::Png) {
         filePath = outputDir.filePath(pageName + QStringLiteral(".png"));
-        if (!image.save(filePath, "PNG")) {
-            if (errorMessage) *errorMessage = QStringLiteral("Failed to save PNG to %1.").arg(filePath);
+        if (!image.save(filePath, "PNG") && !Render3D::WicImageCodec::savePng(image, filePath, errorMessage)) {
+            if (errorMessage && errorMessage->isEmpty()) {
+                *errorMessage = QStringLiteral("Failed to save PNG to %1.").arg(filePath);
+            }
             return false;
         }
     } else if (profile.format == ExportFormat::Pdf) {

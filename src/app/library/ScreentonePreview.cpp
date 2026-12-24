@@ -221,12 +221,12 @@ void ScreentonePreview::paintEvent(QPaintEvent *event)
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     const QRectF bg(QPointF(0, 0), size());
-    p.fillRect(bg, QColor("#fbf6ec"));
-    p.setPen(QPen(QColor("#1d1a16"), 1));
+    p.fillRect(bg, QColor("#fcfbf7"));
+    p.setPen(QPen(QColor("#191716"), 1));
     p.drawRect(bg.adjusted(0.5, 0.5, -0.5, -0.5));
 
     if (m_selected) {
-        QPen selPen(QColor("#c96d2d"), 3);
+        QPen selPen(QColor("#dc3d34"), 3);
         p.setPen(selPen);
         p.setBrush(Qt::NoBrush);
         p.drawRect(bg.adjusted(2, 2, -2, -2));

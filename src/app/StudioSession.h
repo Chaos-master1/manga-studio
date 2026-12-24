@@ -1,6 +1,8 @@
 #pragma once
 
 #include "DocumentModel.h"
+
+class Panel3DManager;
 #include "library/PanelTemplateLibrary.h"
 #include "library/BalloonStyleLibrary.h"
 #include "library/ScreentoneLibrary.h"
@@ -50,9 +52,12 @@ public:
     void resetToDefaultStory();
     void replaceDocument(const ProjectDocument &document, int activePageIndex = 0, int activePanelIndex = 0);
     void addPage();
+    bool movePage(int fromIndex, int toIndex);
+    int appendDirectedPage(const PageNode &page);
     void addPanelToActivePage(const QRectF &normalizedRect);
     void duplicateActivePage();
     void splitActivePanel();
+    bool slantSplitActivePanel(qreal slantOffset = 0.07);
     void addBalloonToActivePanel(const QPointF &normalizedPoint);
     void cycleToneOnPanel(int panelIndex);
     void setActiveTool(StudioTool tool);
@@ -96,8 +101,12 @@ public:
     const StrokeNode &inProgressStroke() const;
     void setStrokeTool(StudioTool tool);
     void setStrokeColor(const QColor &color);
+    QColor strokeColor() const { return m_strokeColor; }
     void setStrokeWidth(qreal width);
+    qreal strokeWidth() const { return m_strokeWidth; }
     void setStrokeLayerName(const QString &layerName);
+    bool vectorEraseMode() const { return m_vectorEraseMode; }
+    void setVectorEraseMode(bool enabled) { m_vectorEraseMode = enabled; }
     bool deleteStrokeAt(int pageIndex, int panelIndex, int strokeIndex);
 
     // Stroke simplification (Ramer-Douglas-Peucker). Mutates the active
@@ -158,6 +167,7 @@ public:
     FillConfig fillConfig() const;
     void fillActivePanel(const QColor &color);
     void fillSelection(const QColor &color);
+    void addGradientToActivePanel(const QPointF &startPanelLocal, const QPointF &endPanelLocal, const QColor &color);
 
     PanelTemplateLibrary *panelTemplateLibrary() { return m_panelTemplateLibrary.data(); }
     void attachPanelTemplateLibrary(PanelTemplateLibrary *library);
@@ -232,6 +242,7 @@ public:
     void setActiveBalloonRubyEnabled(bool enabled);
     void setActiveBalloonTextOutline(qreal width, const QString &color);
     void setActiveBalloonAutoFit(bool enabled);
+    void setActiveBalloonVerticalText(bool enabled);
     TextStyle saveCurrentTextStyleAsCustom(const QString &name, const QStringList &tags);
 
     CastLibrary *castLibrary() { return m_castLibrary.data(); }
@@ -279,6 +290,29 @@ public:
     int totalCreditsSpent() const;
     void setGatewayClient(AssistGatewayClient *client);
 
+    ReadingDirection readingDirection() const;
+    void setReadingDirection(ReadingDirection dir);
+    void loadCrowStudioStarterChapter();
+    void captureUndoPoint(const QString &actionLabel);
+    PanelScene3D activePanel3DScene() const;
+    void enable3DOnActivePanel(const QString &vrmFilePath = QStringLiteral("builtin://mannequin"));
+    void updateActivePanel3DScene(const PanelScene3D &scene, bool pushUndo = true);
+    bool bakeActivePanel3D(Panel3DManager *manager, QString *errorOut = nullptr);
+    void returnActivePanel3DToLive(Panel3DManager *manager = nullptr);
+    void clearActivePanel3D();
+    void applyTwoCharStagingToActivePanel(const QString &primaryVrmPath, const QString &secondaryVrmPath);
+    void flipActivePanelShotReverseShot();
+    bool applyActivePanelBoneRotations(const QList<Panel3DBoneRotation> &rotations, const QString &historyNote = QStringLiteral("Applied Photo-to-3D-Pose"));
+    bool applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut = nullptr);
+
+    PerspectiveRulerConfig activePagePerspectiveRuler() const;
+    void setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo = true);
+    void togglePerspectiveRuler(int pointCount);
+
+    static QList<StyleFormPack> availableStyleFormPacks();
+    StyleFormPack activeStyleFormPack() const { return m_document.styleFormPack; }
+    void applyStyleFormPack(const StyleFormPack &pack, bool applyToAllExistingPanels = true);
+
 Q_SIGNALS:
     void documentChanged();
     void selectionChanged();
@@ -324,6 +358,7 @@ private:
     QColor m_strokeColor = QColor("#1a1410");
     qreal m_strokeWidth = 2.0;
     QString m_strokeLayerName = QStringLiteral("Drawing");
+    bool m_vectorEraseMode = true;
     QPointer<PanelTemplateLibrary> m_panelTemplateLibrary;
     QPointer<BalloonStyleLibrary> m_balloonStyleLibrary;
     QPointer<ScreentoneLibrary> m_screentoneLibrary;

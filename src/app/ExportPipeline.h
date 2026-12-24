@@ -6,6 +6,8 @@
 #include <QImage>
 #include <QString>
 
+class Panel3DManager;
+class ScreentoneLibrary;
 class StudioSession;
 
 class ExportPipeline : public QObject
@@ -15,6 +17,9 @@ public:
     explicit ExportPipeline(StudioSession *session, QObject *parent = nullptr);
     explicit ExportPipeline(const DocumentSnapshot &snapshot, QObject *parent = nullptr);
     ~ExportPipeline();
+
+    void setPanel3DManager(Panel3DManager *manager);
+    void setScreentoneLibrary(const ScreentoneLibrary *library);
 
     ExportPreflightResult runPreflight() const;
     bool exportPage(int pageIndex, const ExportProfile &profile, QString *errorMessage = nullptr);
@@ -44,6 +49,8 @@ private:
     const ProjectDocument &document() const;
 
     StudioSession *m_session = nullptr;
+    Panel3DManager *m_panel3DManager = nullptr;
+    const ScreentoneLibrary *m_screentoneLibrary = nullptr;
     DocumentSnapshot m_snapshot;
     bool m_hasSnapshot = false;
     bool m_textBurnEnabled = true;

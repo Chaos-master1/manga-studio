@@ -96,6 +96,30 @@
       "italic": false,
       "color": "#1a1410",
       "letterSpacing": 1.5
+    },
+    {
+      "id": "shonen-shout-bold-v1",
+      "name": "Shonen Shout Bold",
+      "category": "Shout",
+      "tags": ["action", "shonen", "bold"],
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "italic": true,
+      "color": "#141210",
+      "letterSpacing": 0.6
+    },
+    {
+      "id": "crimson-sfx-impact-v1",
+      "name": "Crimson Impact SFX",
+      "category": "SFX",
+      "tags": ["impact", "crimson", "dramatic"],
+      "fontFamily": "Impact",
+      "fontSize": 20,
+      "bold": true,
+      "italic": true,
+      "color": "#dc3d34",
+      "letterSpacing": 1.2
     }
   ]
 }

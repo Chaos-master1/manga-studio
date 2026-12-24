@@ -61,6 +61,7 @@ struct SpeechBalloonNode
     qreal textOutlineWidth = 0.0;
     QString textOutlineColor;
     bool autoFitText = false;
+    bool verticalText = false;
 };
 
 struct SceneObjectNode
@@ -149,6 +150,113 @@ struct FillConfig
     bool fillAllPanels = false;
 };
 
+enum class ReadingDirection
+{
+    Rtl = 0,
+    Ltr = 1,
+    VerticalScroll = 2
+};
+
+enum class PanelRenderState
+{
+    None = 0,
+    Live = 1,
+    Baked = 2
+};
+
+struct Panel3DBoneRotation
+{
+    QString boneName;
+    qreal pitchDeg = 0.0;
+    qreal yawDeg = 0.0;
+    qreal rollDeg = 0.0;
+};
+
+struct Panel3DCharacter
+{
+    QString id;
+    QString displayName;
+    QString vrmFilePath; // Empty or "builtin://mannequin" uses built-in mannequin
+    QString characterVersionTag;
+    qreal posX = 0.0;
+    qreal posY = 0.0;
+    qreal posZ = 0.0;
+    qreal yawDeg = 0.0;
+    qreal scale = 1.0;
+    QString posePreset = QStringLiteral("Neutral");
+    QString handPoseLeft = QStringLiteral("Relaxed");
+    QString handPoseRight = QStringLiteral("Relaxed");
+    QList<Panel3DBoneRotation> boneRotations;
+    QString expressionPreset = QStringLiteral("Neutral");
+    qreal expressionWeight = 0.0;
+    QString vrmaFilePath;
+    qreal vrmaTimeSec = 0.0;
+    QString crowCharPath;
+    QString hairTintHex;
+    qreal hairTintStrength = 0.0;
+    QString clothTintHex;
+    qreal clothTintStrength = 0.0;
+    QString skinTintHex;
+    qreal skinTintStrength = 0.0;
+    qreal outlineWidthScale = 1.0;
+};
+
+struct Panel3DCamera
+{
+    QString preset = QStringLiteral("Bust");
+    qreal yawDeg = 12.0;
+    qreal pitchDeg = 4.0;
+    qreal distance = 1.45;
+    qreal fovDeg = 35.0;
+    qreal targetOffsetX = 0.0;
+    qreal targetOffsetY = 0.0;
+    qreal targetOffsetZ = 0.0;
+};
+
+struct PanelLtSettings
+{
+    int styleMode = 0; // 0 = B&W Screentone, 1 = Greyscale, 2 = Webtoon Color
+    qreal lightYawDeg = 38.0;
+    qreal lightPitchDeg = 32.0;
+    qreal lineThickness = 1.35;
+    qreal depthEdgeThreshold = 0.018;
+    qreal normalEdgeThreshold = 0.42;
+    int toneBands = 3;
+    qreal screentoneDensity = 0.55;
+    qreal screentonePitchPx = 5.0;
+    qreal screentoneAngleDeg = 45.0;
+    bool invertHullOutline = true;
+    bool rimWhiteKnockout = true;
+    qreal depthFogStrength = 0.25;
+    qreal crosshatchStrength = 0.35;
+    bool shadowsEnabled = true;
+    qreal foreshorteningStrength = 0.35;
+    int speedlinesMode = 0; // 0=Off, 1=RadialFocus, 2=HorizontalMotion, 3=VerticalDrop
+    qreal speedlinesStrength = 0.65;
+    bool enableFaceSdf = true;
+    bool enableHairAngelRing = true;
+    int backdropMode = 0; // 0=PaperWhite, 1=MangaSky, 2=ShojoSakura, 3=NoirVignette, 4=CyberHorizon
+};
+
+struct PanelScene3D
+{
+    bool enabled = false;
+    PanelRenderState renderState = PanelRenderState::None;
+    bool bluePencilDraftMode = false;
+    QList<Panel3DCharacter> characters;
+    Panel3DCamera camera;
+    PanelLtSettings lt;
+    QString bakedInkBlobPath;
+    QString bakedToneBlobPath;
+    QString bakedCompositeBlobPath;
+    QString bakedSceneHash;
+    QString aiProvenanceTag; // Empty for 100% clean-room; populated when AI output is accepted
+    bool windEnabled = false;
+    qreal windStrength = 0.45;
+    qreal windAzimuthDeg = 45.0;
+    qreal windGustPhase = 0.0;
+};
+
 struct PanelNode
 {
     QString id;
@@ -170,6 +278,8 @@ struct PanelNode
     QList<StrokeNode> strokes;
     QString notes;
     QString compositionHint;
+    PanelScene3D scene3d;
+    QList<QPointF> polygonCorners; // Optional page-normalized vertices (>= 3) for slanted/polygonal panels
 };
 
 enum class PanelTemplateSource
@@ -379,6 +489,18 @@ struct LayerNode
     int sortOrder = 0;
 };
 
+struct PerspectiveRulerConfig
+{
+    bool enabled = false;
+    int pointCount = 2; // 1, 2, or 3 vanishing points
+    bool snapStrokes = true;
+    qreal horizonY = 0.42;
+    QPointF vp1 = QPointF(0.10, 0.42);
+    QPointF vp2 = QPointF(0.90, 0.42);
+    QPointF vp3 = QPointF(0.50, 1.38);
+    int gridDensity = 12;
+};
+
 struct PageNode
 {
     QString id;
@@ -391,6 +513,7 @@ struct PageNode
     QList<LayerNode> layers;
     QList<StrokeNode> looseStrokes;
     QList<SpeechBalloonNode> looseBalloons;
+    PerspectiveRulerConfig perspectiveRuler;
 };
 
 enum class CharacterApprovalState
@@ -450,6 +573,7 @@ struct CharacterDefinition
     QDateTime updatedAt;
     QString source;
     QString tags;
+    QString vrmFilePath;
 };
 
 using CharacterCard = CharacterDefinition;
@@ -629,7 +753,8 @@ enum class ExportFormat
 {
     Png,
     Pdf,
-    Tiff
+    Tiff,
+    Psd
 };
 
 enum class ColorMode
@@ -690,6 +815,24 @@ struct StudioToolState
     QList<QColor> recentColors;
 };
 
+struct StyleFormPack
+{
+    QString id = QStringLiteral("shonen-ink");
+    QString name = QStringLiteral("Shonen Ink Classic");
+    bool locked = false;
+    int ltStyleMode = 0; // 0=B&W Screentone, 1=Greyscale, 2=WebtoonColor
+    qreal lineThickness = 1.35;
+    qreal screentoneDensity = 0.55;
+    qreal screentonePitchPx = 5.0;
+    qreal screentoneAngleDeg = 45.0;
+    int toneBands = 3;
+    bool enableFaceSdf = true;
+    bool enableHairAngelRing = true;
+    qreal crosshatchStrength = 0.35;
+    QString defaultBalloonStyleId;
+    QString defaultTextStyleId;
+};
+
 struct ProjectDocument
 {
     QString title;
@@ -708,9 +851,16 @@ struct ProjectDocument
     StudioViewState view;
     StudioToolState toolState;
     QList<ExportProfile> exportProfiles;
+    ReadingDirection readingDirection = ReadingDirection::Rtl;
+    StyleFormPack styleFormPack;
 };
 
 ProjectDocument makeDefaultProjectDocument();
+ProjectDocument makeCrowStudioStarterDocument();
+QString readingDirectionName(ReadingDirection dir);
+ReadingDirection readingDirectionFromName(const QString &name, ReadingDirection fallback = ReadingDirection::Rtl);
+QString panelRenderStateName(PanelRenderState state);
+PanelRenderState panelRenderStateFromName(const QString &name, PanelRenderState fallback = PanelRenderState::None);
 QString characterApprovalStateName(CharacterApprovalState state);
 CharacterApprovalState characterApprovalStateFromName(const QString &name, CharacterApprovalState fallback);
 QString assistJobStateName(AssistJobState state);

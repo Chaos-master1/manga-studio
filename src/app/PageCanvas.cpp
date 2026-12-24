@@ -1,4 +1,6 @@
 #include "PageCanvas.h"
+#include "PageRenderer.h"
+#include "Panel3DManager.h"
 
 #include "Theme.h"
 #include "StudioSession.h"
@@ -58,317 +60,12 @@ qreal layerOpacity(const PageNode *page, const QString &layerName)
 
     return 1.0;
 }
-
-QColor objectFillColor(const QString &category)
-{
-    if (category.contains("Background", Qt::CaseInsensitive)) {
-        return MangaTheme::ObjectFillBackground;
-    }
-    if (category.contains("Effect", Qt::CaseInsensitive)) {
-        return MangaTheme::ObjectFillEffect;
-    }
-    return MangaTheme::ObjectFillDefault;
-}
-
-void drawTonePattern(QPainter &painter, const QRectF &rect, const PanelNode &panel, ScreentoneLibrary *library)
-{
-    ScreentoneStyle style;
-    bool haveStyle = false;
-    if (library != nullptr && !panel.toneStyleLibraryId.isEmpty()) {
-        const ScreentoneStyle *entry = library->byId(panel.toneStyleLibraryId);
-        if (entry != nullptr) {
-            style = *entry;
-            haveStyle = true;
-        }
-    }
-    if (!haveStyle) {
-        const QString preset = panel.tonePreset;
-        if (preset == "Light dots") {
-            style.id = "light-dots-v1";
-            style.pattern = ScreentonePattern::Dots;
-            style.density = 0.35;
-            style.color = MangaTheme::DefaultInk.name();
-        } else if (preset == "Medium dots") {
-            style.id = "medium-dots-v1";
-            style.pattern = ScreentonePattern::Dots;
-            style.density = 0.55;
-            style.color = MangaTheme::DefaultInk.name();
-        } else if (preset == "Dense dots") {
-            style.id = "dense-dots-v1";
-            style.pattern = ScreentonePattern::Dots;
-            style.density = 0.80;
-            style.color = MangaTheme::DefaultInk.name();
-        } else if (preset == "Shadow hatch") {
-            style.id = "shadow-hatch-v1";
-            style.pattern = ScreentonePattern::Hatch;
-            style.density = 0.60;
-            style.angle = 45.0;
-            style.color = MangaTheme::DefaultInk.name();
-        } else if (preset == "None" || preset.isEmpty()) {
-            return;
-        } else {
-            return;
-        }
-    }
-    if (panel.toneDensity >= 0) style.density = panel.toneDensity;
-    if (panel.toneAngle >= 0) style.angle = panel.toneAngle;
-    if (panel.toneScale >= 0) style.scale = panel.toneScale;
-    if (!panel.toneColor.isEmpty()) style.color = panel.toneColor;
-
-    painter.save();
-    painter.setClipRect(rect);
-
-    const int cellPx = qMax(8, static_cast<int>(20 * style.scale * (rect.width() / 100.0)));
-    const QColor color(style.color);
-    const qreal alpha = qBound(0.05, style.density, 1.0);
-    QColor dotColor = color;
-    dotColor.setAlphaF(alpha);
-
-    painter.translate(rect.center());
-    painter.rotate(style.angle);
-    painter.translate(-rect.center());
-
-    const int countX = static_cast<int>(rect.width() / cellPx) + 2;
-    const int countY = static_cast<int>(rect.height() / cellPx) + 2;
-    const qreal startX = rect.left() - cellPx;
-    const qreal startY = rect.top() - cellPx;
-
-    switch (style.pattern) {
-        case ScreentonePattern::Dots: {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(dotColor);
-            const qreal radius = cellPx * 0.35;
-            for (int j = 0; j < countY; ++j) {
-                for (int i = 0; i < countX; ++i) {
-                    painter.drawEllipse(QPointF(startX + i * cellPx, startY + j * cellPx), radius, radius);
-                }
-            }
-            break;
-        }
-        case ScreentonePattern::Hatch: {
-            painter.setPen(QPen(dotColor, qMax(1.0, cellPx * 0.20)));
-            const int spacing = cellPx;
-            for (int j = -countY; j < countY; ++j) {
-                painter.drawLine(QPointF(rect.left() - rect.height(), startY + j * spacing),
-                                 QPointF(rect.right() + rect.height(), startY + j * spacing + rect.height()));
-            }
-            break;
-        }
-        case ScreentonePattern::CrossHatch: {
-            painter.setPen(QPen(dotColor, qMax(1.0, cellPx * 0.18)));
-            const int spacing = cellPx;
-            for (int j = -countY; j < countY; ++j) {
-                painter.drawLine(QPointF(rect.left() - rect.height(), startY + j * spacing),
-                                 QPointF(rect.right() + rect.height(), startY + j * spacing + rect.height()));
-            }
-            for (int i = -countX; i < countX; ++i) {
-                painter.drawLine(QPointF(startX + i * spacing, rect.top()),
-                                 QPointF(startX + i * spacing, rect.bottom()));
-            }
-            break;
-        }
-        case ScreentonePattern::Lines: {
-            painter.setPen(QPen(dotColor, qMax(1.0, cellPx * 0.18)));
-            const int spacing = qMax(2, cellPx / 2);
-            for (int j = -countY * 2; j < countY * 2; ++j) {
-                painter.drawLine(QPointF(rect.left() - rect.height(), startY + j * spacing),
-                                 QPointF(rect.right() + rect.height(), startY + j * spacing));
-            }
-            break;
-        }
-        case ScreentonePattern::Bricks: {
-            painter.setBrush(dotColor);
-            painter.setPen(Qt::NoPen);
-            const int w = cellPx * 2;
-            const int h = cellPx;
-            for (int j = -countY; j < countY * 2; ++j) {
-                const int xOffset = (j % 2 == 0) ? 0 : w / 2;
-                for (int i = -countX; i < countX; ++i) {
-                    const QRectF brick(startX + i * w + xOffset, startY + j * h, w * 0.7, h * 0.7);
-                    painter.drawRect(brick);
-                }
-            }
-            break;
-        }
-        case ScreentonePattern::Noise: {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(dotColor);
-            const int n = static_cast<int>(rect.width() * rect.height() * 0.001 * style.density);
-            for (int i = 0; i < n; ++i) {
-                const qreal x = rect.left() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(rect.width()));
-                const qreal y = rect.top() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(rect.height()));
-                painter.drawEllipse(QPointF(x, y), 0.6, 0.6);
-            }
-            break;
-        }
-        case ScreentonePattern::Stars: {
-            painter.setBrush(dotColor);
-            painter.setPen(Qt::NoPen);
-            const int spacing = cellPx * 2;
-            for (int j = -countY; j < countY; ++j) {
-                for (int i = -countX; i < countX; ++i) {
-                    const QPointF c(startX + i * spacing, startY + j * spacing);
-                    const qreal radius = cellPx * 0.25;
-                    QPolygonF star;
-                    for (int k = 0; k < 5; ++k) {
-                        const qreal t = k / 5.0 * 2.0 * M_PI - M_PI / 2.0;
-                        star << QPointF(c.x() + radius * std::cos(t), c.y() + radius * std::sin(t));
-                    }
-                    painter.drawPolygon(star);
-                }
-            }
-            break;
-        }
-        case ScreentonePattern::Mesh: {
-            painter.setPen(QPen(dotColor, qMax(1.0, cellPx * 0.10)));
-            const int spacing = cellPx;
-            for (int j = -countY; j < countY; ++j) {
-                painter.drawLine(QPointF(rect.left(), startY + j * spacing), QPointF(rect.right(), startY + j * spacing));
-            }
-            for (int i = -countX; i < countX; ++i) {
-                painter.drawLine(QPointF(startX + i * spacing, rect.top()), QPointF(startX + i * spacing, rect.bottom()));
-            }
-            break;
-        }
-        case ScreentonePattern::Gradient: {
-            QLinearGradient grad(rect.topLeft(), rect.bottomLeft());
-            QColor transparent = color;
-            transparent.setAlphaF(0.0);
-            grad.setColorAt(0.0, dotColor);
-            grad.setColorAt(1.0, transparent);
-            painter.fillRect(rect, QBrush(grad));
-            break;
-        }
-        default: {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(dotColor);
-            const qreal radius = cellPx * 0.30;
-            for (int j = 0; j < countY; ++j) {
-                for (int i = 0; i < countX; ++i) {
-                    painter.drawEllipse(QPointF(startX + i * cellPx, startY + j * cellPx), radius, radius);
-                }
-            }
-            break;
-        }
-    }
-    painter.restore();
-}
-
 bool balloonStyleHasTail(const QString &styleName)
 {
     return !styleName.contains("Narration", Qt::CaseInsensitive)
         && !styleName.contains("SFX", Qt::CaseInsensitive);
 }
 
-QPainterPath cloudBalloonPath(const QRectF &rect)
-{
-    QPainterPath path;
-    const qreal cx = rect.center().x();
-    const qreal cy = rect.center().y();
-    const qreal rx = rect.width() / 2.0;
-    const qreal ry = rect.height() / 2.0;
-    const qreal bumpR = qMin(rx, ry) * 0.28;
-    const int bumps = 8;
-    for (int i = 0; i < bumps; ++i) {
-        const qreal angle = (static_cast<qreal>(i) / bumps) * 6.283185307179586;
-        const qreal bx = cx + qCos(angle) * (rx - bumpR * 0.3);
-        const qreal by = cy + qSin(angle) * (ry - bumpR * 0.3);
-        const qreal nextAngle = (static_cast<qreal>(i + 1) / bumps) * 6.283185307179586;
-        const qreal nx = cx + qCos(nextAngle) * (rx - bumpR * 0.3);
-        const qreal ny = cy + qSin(nextAngle) * (ry - bumpR * 0.3);
-        const qreal midAngle = (angle + nextAngle) / 2.0;
-        const qreal cpx = cx + qCos(midAngle) * rx;
-        const qreal cpy = cy + qSin(midAngle) * ry;
-        if (i == 0) path.moveTo(bx, by);
-        path.quadTo(cpx, cpy, nx, ny);
-    }
-    path.closeSubpath();
-    return path;
-}
-
-QPolygonF spikedBalloonPolygon(const QRectF &rect)
-{
-    QPolygonF polygon;
-    const QPointF center = rect.center();
-    const qreal outerX = rect.width() / 2.0;
-    const qreal outerY = rect.height() / 2.0;
-    const qreal innerX = outerX * 0.85;
-    const qreal innerY = outerY * 0.85;
-    constexpr int points = 20;
-
-    for (int index = 0; index < points; ++index) {
-        const qreal angle = (static_cast<qreal>(index) / points) * 6.283185307179586;
-        const bool outer = index % 2 == 0;
-        const qreal radiusX = outer ? outerX : innerX;
-        const qreal radiusY = outer ? outerY : innerY;
-        polygon.append(QPointF(center.x() + qCos(angle) * radiusX, center.y() + qSin(angle) * radiusY));
-    }
-    return polygon;
-}
-
-QPainterPath wavyBalloonPath(const QRectF &rect)
-{
-    QPainterPath path;
-    const qreal w = rect.width();
-    const qreal h = rect.height();
-    const qreal amplitude = h * 0.06;
-    const int waves = 6;
-    path.moveTo(rect.left(), rect.top() + h * 0.5);
-    for (int i = 0; i <= waves * 4; ++i) {
-        const qreal t = static_cast<qreal>(i) / (waves * 4);
-        const qreal x = rect.left() + t * w;
-        const qreal y = rect.top() + h * 0.5 + qSin(t * waves * 6.283185307179586) * amplitude;
-        path.lineTo(x, y);
-    }
-    for (int i = waves * 4; i >= 0; --i) {
-        const qreal t = static_cast<qreal>(i) / (waves * 4);
-        const qreal x = rect.left() + t * w;
-        const qreal y = rect.bottom() - h * 0.5 + qSin(t * waves * 6.283185307179586) * amplitude;
-        path.lineTo(x, y);
-    }
-    path.closeSubpath();
-    return path;
-}
-
-QPolygonF heartBalloonPolygon(const QRectF &rect)
-{
-    QPolygonF polygon;
-    const qreal w = rect.width();
-    const qreal h = rect.height();
-    const qreal cx = rect.center().x();
-    const qreal cy = rect.center().y();
-    constexpr int points = 32;
-    for (int i = 0; i < points; ++i) {
-        const qreal t = (static_cast<qreal>(i) / points) * 6.283185307179586;
-        const qreal hx = 16.0 * qPow(qSin(t), 3.0);
-        const qreal hy = -(13.0 * qCos(t) - 5.0 * qCos(2.0 * t) - 2.0 * qCos(3.0 * t) - qCos(4.0 * t));
-        const qreal sx = w / 36.0;
-        const qreal sy = h / 36.0;
-        polygon.append(QPointF(cx + hx * sx, cy + hy * sy));
-    }
-    return polygon;
-}
-
-QPolygonF sfxBurstPolygon(const QRectF &rect)
-{
-    QPolygonF polygon;
-    const QPointF center = rect.center();
-    const qreal outerX = rect.width() / 2.0;
-    const qreal outerY = rect.height() / 2.0;
-    const qreal innerX = outerX * 0.72;
-    const qreal innerY = outerY * 0.72;
-    constexpr int points = 14;
-
-    for (int index = 0; index < points; ++index) {
-        const qreal angle = (static_cast<qreal>(index) / points) * 6.283185307179586;
-        const bool outer = index % 2 == 0;
-        const qreal radiusX = outer ? outerX : innerX;
-        const qreal radiusY = outer ? outerY : innerY;
-        polygon.append(QPointF(center.x() + qCos(angle) * radiusX, center.y() + qSin(angle) * radiusY));
-    }
-
-    return polygon;
-}
 
 constexpr qreal handleSize()
 {
@@ -408,67 +105,6 @@ QRectF handleRect(const QRectF &rect, PageCanvas::ResizeHandle handle)
     return QRectF(center.x() - halfSize, center.y() - halfSize, handleSize(), handleSize());
 }
 
-void drawVerticalText(QPainter &painter, const QRectF &rect, const QString &text)
-{
-    QFontMetrics metrics(painter.font());
-    const QString normalized = text.simplified();
-    const qreal lineHeight = metrics.height() + 1.0;
-    const qreal totalHeight = lineHeight * normalized.size();
-    qreal y = rect.center().y() - totalHeight / 2.0;
-
-    for (const QChar character : normalized) {
-        if (character.isSpace()) {
-            y += lineHeight;
-            continue;
-        }
-        const QRectF charRect(rect.left(), y, rect.width(), lineHeight);
-        painter.drawText(charRect, Qt::AlignCenter, QString(character));
-        y += lineHeight;
-    }
-}
-
-void drawOutlinedText(QPainter &painter, const QRectF &rect, const QString &text, const QColor &textColor, qreal outlineWidth, const QColor &outlineColor)
-{
-    if (outlineWidth <= 0.0 || text.isEmpty()) {
-        painter.setPen(textColor);
-        painter.drawText(rect, Qt::AlignCenter | Qt::TextWordWrap, text);
-        return;
-    }
-    QFontMetrics metrics(painter.font());
-    const QRect textBounds = metrics.boundingRect(rect.toRect(), Qt::AlignCenter | Qt::TextWordWrap, text);
-    QPainterPath path;
-    path.addText(textBounds.center().x() - textBounds.width() / 2, textBounds.center().y() + metrics.ascent() / 2 - metrics.height() / 2, painter.font(), text);
-    painter.setPen(QPen(outlineColor, outlineWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPath(path);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(textColor);
-    painter.drawPath(path);
-}
-
-void drawRubyText(QPainter &painter, const QRectF &rect, const QString &text, const QString &rubyText)
-{
-    if (rubyText.isEmpty() || text.isEmpty()) {
-        painter.drawText(rect, Qt::AlignCenter | Qt::TextWordWrap, text);
-        return;
-    }
-    QFont mainFont = painter.font();
-    QFont rubyFont = mainFont;
-    rubyFont.setPointSize(qMax(6, mainFont.pointSize() - 4));
-    QFontMetrics mainMetrics(mainFont);
-    QFontMetrics rubyMetrics(rubyFont);
-    const qreal rubyHeight = rubyMetrics.height();
-    const qreal mainHeight = mainMetrics.height();
-    const qreal spacing = 2.0;
-    const qreal totalHeight = rubyHeight + spacing + mainHeight;
-    qreal y = rect.center().y() - totalHeight / 2.0;
-    const QRectF rubyRect(rect.left(), y, rect.width(), rubyHeight);
-    painter.setFont(rubyFont);
-    painter.drawText(rubyRect, Qt::AlignCenter, rubyText);
-    y += rubyHeight + spacing;
-    const QRectF mainRect(rect.left(), y, rect.width(), mainHeight);
-    painter.setFont(mainFont);
-    painter.drawText(mainRect, Qt::AlignCenter | Qt::TextWordWrap, text);
-}
 
 }
 
@@ -509,6 +145,12 @@ void PageCanvas::setSession(StudioSession *session)
     }
 
     invalidateStrokeCache();
+    update();
+}
+
+void PageCanvas::setPanel3DManager(Panel3DManager *manager)
+{
+    m_panel3DManager = manager;
     update();
 }
 
@@ -661,11 +303,11 @@ void PageCanvas::beginStrokeAt(const QPointF &canvasPoint, qreal pressure)
     switch (m_session->activeTool()) {
     case StudioTool::Pencil:
         toolName = QStringLiteral("Pencil");
-        color = MangaTheme::DefaultInk;
+        color = m_session->strokeColor().isValid() ? m_session->strokeColor() : MangaTheme::DefaultInk;
         break;
     case StudioTool::Ink:
         toolName = QStringLiteral("Ink");
-        color = QColor("#000000");
+        color = m_session->strokeColor().isValid() ? m_session->strokeColor() : QColor("#000000");
         break;
     case StudioTool::Eraser:
         toolName = QStringLiteral("Eraser");
@@ -677,7 +319,12 @@ void PageCanvas::beginStrokeAt(const QPointF &canvasPoint, qreal pressure)
     m_session->captureUndoPoint();
     const qreal pressureCurve = m_session->activeBrushPreset().pressureCurve;
     m_session->beginStroke(toolName, color, m_brushSize, QStringLiteral("Drawing"), pressureCurve);
-    m_lastSmoothedPoint = normalizedPagePoint(canvasPoint);
+    m_inkStabilizer.reset();
+    m_strokeStepTimer.restart();
+    const QPointF rawStart = normalizedPagePoint(canvasPoint);
+    m_perspStrokeOriginNorm = rawStart;
+    m_perspLockedAxis = -1;
+    m_lastSmoothedPoint = m_inkStabilizer.filter(rawStart, 1.0 / 120.0);
     m_hasSmoothedPoint = true;
     m_session->appendStrokePoint(m_lastSmoothedPoint, pressure);
     m_dragTarget = DragTarget::Stroke;
@@ -689,16 +336,96 @@ void PageCanvas::continueStrokeAt(const QPointF &canvasPoint, qreal pressure)
     if (m_dragTarget != DragTarget::Stroke || m_session == nullptr) {
         return;
     }
-    const QPointF raw = normalizedPagePoint(canvasPoint);
-    QPointF smoothed = raw;
-    if (m_hasSmoothedPoint) {
-        constexpr qreal alpha = 0.4;
-        smoothed = m_lastSmoothedPoint + alpha * (raw - m_lastSmoothedPoint);
+    QPointF raw = normalizedPagePoint(canvasPoint);
+    const PageNode *activePage = m_session->activePage();
+    if (activePage != nullptr
+        && activePage->perspectiveRuler.enabled
+        && activePage->perspectiveRuler.snapStrokes
+        && m_session->activeTool() != StudioTool::Eraser) {
+        raw = snapPointToPerspectiveRay(m_perspStrokeOriginNorm, raw, activePage->perspectiveRuler, &m_perspLockedAxis);
     }
+    const qreal dtSec = m_strokeStepTimer.isValid()
+        ? qBound(0.002, static_cast<qreal>(m_strokeStepTimer.restart()) / 1000.0, 0.05)
+        : (1.0 / 120.0);
+    const QPointF smoothed = m_inkStabilizer.filter(raw, dtSec);
     m_lastSmoothedPoint = smoothed;
     m_hasSmoothedPoint = true;
     m_session->appendStrokePoint(smoothed, pressure);
     update();
+}
+
+QPointF PageCanvas::snapPointToPerspectiveRay(
+    const QPointF &originNorm,
+    const QPointF &currentNorm,
+    const PerspectiveRulerConfig &cfg,
+    int *outAxisLocked)
+{
+    if (!cfg.enabled) {
+        return currentNorm;
+    }
+    const QPointF delta = currentNorm - originNorm;
+    const qreal dist = std::hypot(delta.x(), delta.y());
+    if (dist < 1.0e-5) {
+        return currentNorm;
+    }
+
+    auto unitDir = [](const QPointF &v, const QPointF &fallback) -> QPointF {
+        const qreal len = std::hypot(v.x(), v.y());
+        return (len > 1.0e-5) ? (v / len) : fallback;
+    };
+
+    /* Candidate axes in page normalized coords:
+     * 0: VP1 ray, 1: VP2 ray (2-pt/3-pt), 2: VP3 ray (3-pt), 3: Vertical (1-pt/2-pt), 4: Horizon Horizontal (1-pt). */
+    QPointF rays[5];
+    bool validRay[5] = {false, false, false, false, false};
+
+    if (cfg.pointCount >= 1) {
+        rays[0] = unitDir(cfg.vp1 - originNorm, QPointF(1.0, 0.0));
+        validRay[0] = true;
+    }
+    if (cfg.pointCount >= 2) {
+        rays[1] = unitDir(cfg.vp2 - originNorm, QPointF(-1.0, 0.0));
+        validRay[1] = true;
+    }
+    if (cfg.pointCount == 3) {
+        rays[2] = unitDir(cfg.vp3 - originNorm, QPointF(0.0, 1.0));
+        validRay[2] = true;
+    } else {
+        rays[3] = QPointF(0.0, 1.0);
+        validRay[3] = true;
+    }
+    if (cfg.pointCount == 1) {
+        rays[4] = QPointF(1.0, 0.0);
+        validRay[4] = true;
+    }
+
+    int chosenAxis = (outAxisLocked != nullptr) ? *outAxisLocked : -1;
+    if (chosenAxis < 0 || chosenAxis >= 5 || !validRay[chosenAxis]) {
+        if (dist < 0.008 && outAxisLocked != nullptr) {
+            return currentNorm;
+        }
+        const QPointF deltaDir = delta / dist;
+        qreal bestAlign = -1.0;
+        int bestIdx = 0;
+        for (int a = 0; a < 5; ++a) {
+            if (!validRay[a]) {
+                continue;
+            }
+            const qreal align = std::abs(QPointF::dotProduct(deltaDir, rays[a]));
+            if (align > bestAlign) {
+                bestAlign = align;
+                bestIdx = a;
+            }
+        }
+        chosenAxis = bestIdx;
+        if (outAxisLocked != nullptr) {
+            *outAxisLocked = chosenAxis;
+        }
+    }
+
+    const QPointF axisDir = rays[chosenAxis];
+    const qreal proj = QPointF::dotProduct(delta, axisDir);
+    return originNorm + axisDir * proj;
 }
 
 void PageCanvas::endStroke()
@@ -821,8 +548,56 @@ void PageCanvas::drawStrokeSelectionOverlay(QPainter &painter) const
     drawOutline(m_selectedStrokePanel, m_selectedStrokeIndex, QColor(255, 138, 58, 230), 2, Qt::DashLine);
 }
 
+void PageCanvas::setViewMode(CanvasViewMode mode)
+{
+    if (m_viewMode != mode) {
+        m_viewMode = mode;
+        update();
+    }
+}
+
+bool PageCanvas::computeSpreadLayout(int &outLeftPageIdx, int &outRightPageIdx, QRectF &outLeftRect, QRectF &outRightRect) const
+{
+    if (m_viewMode != CanvasViewMode::TwoPageSpread || m_session == nullptr || m_session->document().pages.size() < 2) {
+        return false;
+    }
+    const int pageCount = static_cast<int>(m_session->document().pages.size());
+    const int cur = std::clamp(m_session->activePageIndex(), 0, pageCount - 1);
+    const int pairStart = (cur / 2) * 2;
+    const int p0 = pairStart;
+    const int p1 = (pairStart + 1 < pageCount) ? (pairStart + 1) : -1;
+
+    if (m_session->readingDirection() == ReadingDirection::Rtl && p1 >= 0) {
+        outLeftPageIdx = p1;
+        outRightPageIdx = p0;
+    } else {
+        outLeftPageIdx = p0;
+        outRightPageIdx = p1;
+    }
+
+    const qreal spreadW = std::max<qreal>(240.0, width() * 0.84);
+    const qreal h = std::max<qreal>(180.0, height() - 84.0);
+    const qreal gap = 14.0;
+    const qreal eachW = (spreadW - gap) * 0.5;
+    const qreal leftX = (width() - spreadW) * 0.5;
+    outLeftRect = QRectF(leftX, 42.0, eachW, h);
+    outRightRect = QRectF(leftX + eachW + gap, 42.0, eachW, h);
+    return true;
+}
+
 QRectF PageCanvas::pageRect() const
 {
+    int lIdx = -1;
+    int rIdx = -1;
+    QRectF lRect;
+    QRectF rRect;
+    if (computeSpreadLayout(lIdx, rIdx, lRect, rRect)) {
+        const int cur = m_session ? m_session->activePageIndex() : 0;
+        if (cur == rIdx && rIdx >= 0) {
+            return rRect;
+        }
+        return lRect;
+    }
     return QRectF(width() * 0.24, 42.0, width() * 0.52, height() - 84.0);
 }
 
@@ -869,6 +644,7 @@ void PageCanvas::setZoom(qreal zoom, const QPointF &anchorCanvasPos)
         anchorCanvasPos.x() - anchorLayout.x() * m_zoom,
         anchorCanvasPos.y() - anchorLayout.y() * m_zoom);
     Q_EMIT zoomChanged(m_zoom);
+    Q_EMIT viewportChanged();
     update();
 }
 
@@ -877,7 +653,32 @@ void PageCanvas::resetView()
     m_zoom = 1.0;
     m_panOffset = QPointF(0.0, 0.0);
     Q_EMIT zoomChanged(m_zoom);
+    Q_EMIT viewportChanged();
     update();
+}
+
+void PageCanvas::setPanOffset(const QPointF &offset)
+{
+    m_panOffset = offset;
+    Q_EMIT viewportChanged();
+    update();
+}
+
+QRectF PageCanvas::visibleNormalizedPageRect() const
+{
+    const QRectF page = pageRect();
+    if (page.isEmpty()) {
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    }
+    const QPointF topLeft = normalizedPagePoint(QPointF(0.0, 0.0));
+    const QPointF botRight = normalizedPagePoint(QPointF(width(), height()));
+    return QRectF(topLeft, botRight).normalized();
+}
+
+void PageCanvas::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    Q_EMIT viewportChanged();
 }
 
 QRectF PageCanvas::canvasRectForNormalizedRect(const QRectF &normalizedRect) const
@@ -1047,6 +848,18 @@ void PageCanvas::paintEvent(QPaintEvent *event)
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     painter.fillRect(rect(), MangaTheme::CanvasBackground);
+    {
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 255, 255, 16));
+        const int step = 24;
+        for (int y = 12; y < height(); y += step) {
+            for (int x = 12; x < width(); x += step) {
+                painter.drawEllipse(QPointF(x, y), 1.0, 1.0);
+            }
+        }
+        painter.restore();
+    }
 
     painter.save();
     painter.translate(m_panOffset);
@@ -1100,12 +913,41 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         painter.drawText(page.adjusted(3.0, 2.0, -3.0, -2.0), Qt::AlignLeft | Qt::AlignBottom, "TRIM");
     }
 
+    /* Multi-pass soft drop shadow under the B4 manuscript sheet */
+    for (int s = 3; s >= 1; --s) {
+        const qreal spread = s * 5.0;
+        painter.fillRect(page.adjusted(-spread * 0.45, -spread * 0.25, spread, spread * 1.15),
+                         QColor(0, 0, 0, 26 + (4 - s) * 14));
+    }
+
     painter.fillRect(page, MangaTheme::PageBackground);
 
     QPen framePen(MangaTheme::PageFrame);
-    framePen.setWidth(3);
+    framePen.setWidth(2);
     painter.setPen(framePen);
     painter.drawRect(page);
+
+    /* Authentic Japanese B4 Tombo corner & center crop marks */
+    if (view.showBleed || view.showRulers) {
+        painter.save();
+        painter.setPen(QPen(QColor(148, 163, 184, 175), 1.0));
+        const qreal mark = 14.0;
+        const qreal gap = 4.0;
+        auto drawCornerTombo = [&](const QPointF &pt, qreal sx, qreal sy) {
+            painter.drawLine(QPointF(pt.x(), pt.y() + sy * gap), QPointF(pt.x(), pt.y() + sy * (gap + mark)));
+            painter.drawLine(QPointF(pt.x() + sx * gap, pt.y()), QPointF(pt.x() + sx * (gap + mark), pt.y()));
+        };
+        drawCornerTombo(page.topLeft(), -1.0, -1.0);
+        drawCornerTombo(page.topRight(), 1.0, -1.0);
+        drawCornerTombo(page.bottomLeft(), -1.0, 1.0);
+        drawCornerTombo(page.bottomRight(), 1.0, 1.0);
+        const QPointF c = page.center();
+        painter.drawLine(QPointF(c.x(), page.top() - 20.0), QPointF(c.x(), page.top() - 6.0));
+        painter.drawLine(QPointF(c.x(), page.bottom() + 6.0), QPointF(c.x(), page.bottom() + 20.0));
+        painter.drawLine(QPointF(page.left() - 20.0, c.y()), QPointF(page.left() - 6.0, c.y()));
+        painter.drawLine(QPointF(page.right() + 6.0, c.y()), QPointF(page.right() + 20.0, c.y()));
+        painter.restore();
+    }
 
     if (view.showGrid) {
         QPen gridPen(QColor(121, 127, 138, 40), 1, Qt::DotLine);
@@ -1122,14 +964,73 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         }
     }
 
-    if (m_session != nullptr && m_session->activePage() != nullptr) {
-        ensureStrokeCacheForActivePage();
-        if (m_strokeCacheByPage.contains(m_session->activePageIndex())) {
-            const QImage &cache = m_strokeCacheByPage.value(m_session->activePageIndex());
-            painter.drawImage(page.topLeft(), cache);
+    const PageNode *activePage = m_session != nullptr ? m_session->activePage() : nullptr;
+    const int selectedPanelIndex = m_session != nullptr ? m_session->activePanelIndex() : -1;
+    const int selectedBalloonIndex = m_session != nullptr ? m_session->activeBalloonIndex() : -1;
+    const int selectedObjectIndex = m_session != nullptr ? m_session->activeObjectIndex() : -1;
+
+    /* Shared Canvas & Export PageRenderer draws panels, screentones, 3D LT stage,
+     * placed objects, committed brush strokes, panel frames, and all 12 balloon types. */
+    if (activePage != nullptr) {
+        int spreadLeftIdx = -1;
+        int spreadRightIdx = -1;
+        QRectF spreadLeftRect;
+        QRectF spreadRightRect;
+        if (computeSpreadLayout(spreadLeftIdx, spreadRightIdx, spreadLeftRect, spreadRightRect)) {
+            const int curIdx = m_session->activePageIndex();
+            const int partnerIdx = (curIdx == spreadLeftIdx) ? spreadRightIdx : spreadLeftIdx;
+            const QRectF &partnerRect = (curIdx == spreadLeftIdx) ? spreadRightRect : spreadLeftRect;
+            if (partnerIdx >= 0 && partnerIdx < m_session->document().pages.size()) {
+                painter.fillRect(partnerRect, MangaTheme::PageBackground);
+                PageRenderOptions partnerOpts;
+                partnerOpts.view = &view;
+                partnerOpts.screentoneLibrary = m_session->screentoneLibrary();
+                partnerOpts.balloonStyleLibrary = m_session->balloonStyleLibrary();
+                partnerOpts.textStyleLibrary = m_session->textStyleLibrary();
+                partnerOpts.panel3DManager = m_panel3DManager;
+                partnerOpts.forExport = false;
+                partnerOpts.burnText = true;
+                partnerOpts.showGuidesAndMeta = false;
+                PageRenderer::renderPage(painter, m_session->document().pages[partnerIdx], partnerRect, partnerOpts);
+                painter.save();
+                painter.setPen(QPen(QColor(110, 114, 124), 1));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(partnerRect);
+                painter.restore();
+            }
+            const QRectF spineRect(spreadLeftRect.right(), spreadLeftRect.top(), spreadRightRect.left() - spreadLeftRect.right(), spreadLeftRect.height());
+            painter.fillRect(spineRect, QColor(42, 44, 52, 190));
         }
+
+        PageRenderOptions renderOpts;
+        renderOpts.view = &view;
+        renderOpts.screentoneLibrary = m_session->screentoneLibrary();
+        renderOpts.balloonStyleLibrary = m_session->balloonStyleLibrary();
+        renderOpts.textStyleLibrary = m_session->textStyleLibrary();
+        renderOpts.panel3DManager = m_panel3DManager;
+        renderOpts.forExport = false;
+        renderOpts.burnText = true;
+        renderOpts.showGuidesAndMeta = true;
+        renderOpts.activePanelIndex = selectedPanelIndex;
+        renderOpts.activeBalloonIndex = selectedBalloonIndex;
+        PageRenderer::renderPage(painter, *activePage, page, renderOpts);
+
+        /* Re-apply subtle page grid over white sheet when enabled */
+        if (view.showGrid) {
+            QPen gridPen(QColor(121, 127, 138, 40), 1, Qt::DotLine);
+            painter.setPen(gridPen);
+            painter.setBrush(Qt::NoBrush);
+            const qreal spacing = view.gridSpacing * page.width();
+            for (qreal x = page.left(); x <= page.right(); x += spacing) {
+                painter.drawLine(QPointF(x, page.top()), QPointF(x, page.bottom()));
+            }
+            for (qreal y = page.top(); y <= page.bottom(); y += spacing) {
+                painter.drawLine(QPointF(page.left(), y), QPointF(page.right(), y));
+            }
+        }
+
+        /* Live interactive in-progress stroke preview */
         if (!m_session->inProgressStroke().id.isEmpty()) {
-            const PageNode *activePage = m_session->activePage();
             const int activePanel = m_session->activePanelIndex();
             if (activePanel >= 0 && activePanel < activePage->panels.size()) {
                 const PanelNode &panel = activePage->panels[activePanel];
@@ -1137,7 +1038,7 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                 const StrokeNode &inProgress = m_session->inProgressStroke();
                 if (inProgress.tool == QLatin1String("Eraser")) {
                     const QSize needed(static_cast<int>(qMax(1.0, panelCanvasRect.width())),
-                                        static_cast<int>(qMax(1.0, panelCanvasRect.height())));
+                                       static_cast<int>(qMax(1.0, panelCanvasRect.height())));
                     if (m_eraserScratch.size() != needed) {
                         m_eraserScratch = QImage(needed, QImage::Format_ARGB32_Premultiplied);
                     }
@@ -1173,11 +1074,6 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         painter.restore();
     }
 
-    const PageNode *activePage = m_session != nullptr ? m_session->activePage() : nullptr;
-    const int selectedPanelIndex = m_session != nullptr ? m_session->activePanelIndex() : -1;
-    const int selectedBalloonIndex = m_session != nullptr ? m_session->activeBalloonIndex() : -1;
-    const int selectedObjectIndex = m_session != nullptr ? m_session->activeObjectIndex() : -1;
-
     if (activePage != nullptr) {
         if (view.showGuides && isLayerVisible(activePage, "Guides")) {
             painter.save();
@@ -1195,203 +1091,163 @@ void PageCanvas::paintEvent(QPaintEvent *event)
 
         const bool panelFramesVisible = view.showPanelFrames && isLayerVisible(activePage, "Panel frames");
         const bool dialogueVisible = view.showDialogue && isLayerVisible(activePage, "Dialogue");
-        const bool toneVisible = view.showTone && isLayerVisible(activePage, "Tone");
 
+        /* Canvas interactive overlays (panel labels, gutters, tail drag handles, object selection border) */
         for (int index = 0; index < activePage->panels.size(); ++index) {
             const PanelNode &panel = activePage->panels[index];
-            QRectF panelRect(
-                page.left() + panel.normalizedRect.left() * page.width(),
-                page.top() + panel.normalizedRect.top() * page.height(),
-                panel.normalizedRect.width() * page.width(),
-                panel.normalizedRect.height() * page.height());
-
-            if (toneVisible && (panel.tonePreset != "None" || !panel.toneStyleLibraryId.isEmpty())) {
-                drawTonePattern(painter, panelRect.adjusted(4.0, 4.0, -4.0, -4.0), panel, m_session->screentoneLibrary());
-            }
+            const QRectF panelRect = PageRenderer::panelRectInPage(page, panel);
 
             if (panelFramesVisible) {
-                QPen panelPen(index == selectedPanelIndex ? MangaTheme::PanelFrameSelected : MangaTheme::PanelFrameDefault, index == selectedPanelIndex ? 4 : 2);
-                painter.setPen(panelPen);
-                painter.setBrush(Qt::NoBrush);
-                painter.drawRect(panelRect);
+                if (index == selectedPanelIndex) {
+                    painter.save();
+                    painter.setPen(QPen(MangaTheme::PanelFrameSelected, 3));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawRect(panelRect);
+                    painter.restore();
+                }
 
+                const bool isSel = (index == selectedPanelIndex);
                 QFont labelFont = painter.font();
-                labelFont.setPointSize(8);
+                labelFont.setPointSizeF(7.5);
+                labelFont.setWeight(QFont::DemiBold);
                 labelFont.setCapitalization(QFont::AllUppercase);
                 painter.setFont(labelFont);
-                const QRectF labelRect = panelRect.adjusted(6.0, 4.0, -6.0, -4.0);
-                const QString labelText = panel.label;
-                QFontMetrics fm(labelFont);
-                const QRect textBounds = fm.boundingRect(labelText);
-                const QRectF bgRect(labelRect.left(), labelRect.top(), textBounds.width() + 8.0, textBounds.height() + 4.0);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(255, 255, 255, 180));
-                painter.drawRoundedRect(bgRect, 3.0, 3.0);
-                painter.setPen(index == selectedPanelIndex ? MangaTheme::PanelLabelSelected : MangaTheme::PanelLabelDefault);
-                painter.drawText(labelRect, Qt::AlignLeft | Qt::AlignTop, labelText);
+                QString labelText = QStringLiteral("P%1").arg(index + 1);
+                if (!panel.label.isEmpty() && panel.label != QStringLiteral("Panel %1").arg(index + 1)) {
+                    labelText = panel.label;
+                }
+                if (panel.scene3d.enabled) {
+                    labelText += (panel.scene3d.renderState == PanelRenderState::Baked)
+                        ? QStringLiteral(" · 3D BAKED")
+                        : QStringLiteral(" · 3D LIVE");
+                }
+                const QFontMetricsF fm(labelFont);
+                const qreal dotGap = panel.scene3d.enabled ? 10.0 : 0.0;
+                const qreal pillW = fm.horizontalAdvance(labelText) + 14.0 + dotGap;
+                const qreal pillH = fm.height() + 6.0;
+                const QRectF bgRect(panelRect.left() + 6.0, panelRect.top() + 5.0, pillW, pillH);
+                painter.setPen(QPen(isSel ? QColor(220, 61, 52, 235) : QColor(50, 58, 75, 210), isSel ? 1.3 : 1.0));
+                painter.setBrush(QColor(20, 23, 30, 224));
+                painter.drawRoundedRect(bgRect, pillH * 0.5, pillH * 0.5);
+                qreal textX = bgRect.left() + 7.0;
+                if (panel.scene3d.enabled) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(panel.scene3d.renderState == PanelRenderState::Baked
+                        ? QColor(72, 187, 120)
+                        : QColor(220, 61, 52));
+                    painter.drawEllipse(QPointF(textX + 2.5, bgRect.center().y()), 3.0, 3.0);
+                    textX += dotGap;
+                }
+                painter.setPen(isSel ? QColor(255, 226, 224) : QColor(223, 228, 238));
+                painter.drawText(QRectF(textX, bgRect.top(), bgRect.right() - textX - 5.0, bgRect.height()),
+                                 Qt::AlignLeft | Qt::AlignVCenter, labelText);
 
                 if (index > 0) {
                     const PanelNode &prev = activePage->panels[index - 1];
-                    QRectF prevRect(
-                        page.left() + prev.normalizedRect.left() * page.width(),
-                        page.top() + prev.normalizedRect.top() * page.height(),
-                        prev.normalizedRect.width() * page.width(),
-                        prev.normalizedRect.height() * page.height());
+                    const QRectF prevRect = PageRenderer::panelRectInPage(page, prev);
                     const qreal gutterLeft = qMax(prevRect.right(), panelRect.left());
                     const qreal gutterRight = qMin(prevRect.left(), panelRect.right());
                     const qreal gutterTop = qMax(prevRect.bottom(), panelRect.top());
                     const qreal gutterBottom = qMin(prevRect.top(), panelRect.bottom());
-                    const bool horizontalGutter = (gutterLeft < gutterRight);
-                    const bool verticalGutter = (gutterTop < gutterBottom);
                     painter.setPen(QPen(MangaTheme::GutterGuide, 1, Qt::DashLine));
                     painter.setBrush(Qt::NoBrush);
-                    if (horizontalGutter) {
+                    if (gutterLeft < gutterRight) {
                         const qreal midY = (gutterTop + gutterBottom) / 2.0;
                         painter.drawLine(QPointF(gutterLeft, midY), QPointF(gutterRight, midY));
                     }
-                    if (verticalGutter) {
+                    if (gutterTop < gutterBottom) {
                         const qreal midX = (gutterLeft + gutterRight) / 2.0;
                         painter.drawLine(QPointF(midX, gutterTop), QPointF(midX, gutterBottom));
                     }
                 }
             }
 
-            if (dialogueVisible) {
+            if (dialogueVisible && m_session != nullptr && m_session->activeTool() == StudioTool::Select) {
                 for (int balloonIndex = 0; balloonIndex < panel.balloons.size(); ++balloonIndex) {
                     const SpeechBalloonNode &balloon = panel.balloons[balloonIndex];
-                    const bool balloonSelected = index == selectedPanelIndex && balloonIndex == selectedBalloonIndex;
-                    QRectF balloonRect(
-                        page.left() + balloon.normalizedRect.left() * page.width(),
-                        page.top() + balloon.normalizedRect.top() * page.height(),
-                        balloon.normalizedRect.width() * page.width(),
-                        balloon.normalizedRect.height() * page.height());
-                    QPointF tailPoint(
-                        page.left() + balloon.tailAnchor.x() * page.width(),
-                        page.top() + balloon.tailAnchor.y() * page.height());
-                    QPointF tailStart(balloonRect.center().x(), balloonRect.bottom() - 2.0);
-
-                    const bool isVertical = balloon.styleName.contains("Vertical", Qt::CaseInsensitive);
-                    painter.setPen(QPen(balloonSelected ? MangaTheme::BalloonFrameSelected : MangaTheme::BalloonFrameDefault, balloonSelected ? 3 : 2));
-                    painter.setBrush(balloonSelected ? MangaTheme::BalloonFillSelected : MangaTheme::BalloonFillDefault);
-                    const int shapeIdx = balloon.shapeOverride >= 0 ? balloon.shapeOverride : static_cast<int>(BalloonShape::Rounded);
-                    const auto shape = static_cast<BalloonShape>(shapeIdx);
-                    switch (shape) {
-                    case BalloonShape::Rect:
-                    case BalloonShape::Caption:
-                        painter.drawRect(balloonRect);
-                        break;
-                    case BalloonShape::Oval:
-                    case BalloonShape::Whisper:
-                        painter.drawEllipse(balloonRect);
-                        break;
-                    case BalloonShape::Cloud:
-                        painter.drawPath(cloudBalloonPath(balloonRect));
-                        break;
-                    case BalloonShape::Jagged:
-                    case BalloonShape::Burst:
-                        painter.drawPolygon(sfxBurstPolygon(balloonRect));
-                        break;
-                    case BalloonShape::Spike:
-                    case BalloonShape::Spiked:
-                        painter.drawPolygon(spikedBalloonPolygon(balloonRect));
-                        break;
-                    case BalloonShape::Wavy:
-                        painter.drawPath(wavyBalloonPath(balloonRect));
-                        break;
-                    case BalloonShape::Heart:
-                        painter.drawPolygon(heartBalloonPolygon(balloonRect));
-                        break;
-                    default:
-                        painter.drawRoundedRect(balloonRect, 18.0, 18.0);
-                        break;
-                    }
-                    if (shape != BalloonShape::Caption && shape != BalloonShape::Whisper) {
-                        QPainterPath tailPath;
-                        QPointF tailBase(balloonRect.center().x(), balloonRect.bottom() - 3.0);
-                        QPointF tailTip = tailPoint;
-                        qreal dx = tailTip.x() - tailBase.x();
-                        qreal dy = tailTip.y() - tailBase.y();
-                        qreal len = qSqrt(dx * dx + dy * dy);
-                        if (len > 1.0) {
-                            QPointF perp(-dy / len, dx / len);
-                            tailPath.moveTo(tailBase + perp * 4.0);
-                            tailPath.lineTo(tailTip);
-                            tailPath.lineTo(tailBase - perp * 4.0);
-                            tailPath.closeSubpath();
-                            painter.setPen(Qt::NoPen);
-                            painter.setBrush(balloonSelected ? MangaTheme::BalloonFillSelected : MangaTheme::BalloonFillDefault);
-                            painter.drawPath(tailPath);
-                            painter.setPen(QPen(balloonSelected ? MangaTheme::BalloonFrameSelected : MangaTheme::BalloonFrameDefault, balloonSelected ? 3 : 2));
-                            painter.setBrush(Qt::NoBrush);
-                            painter.drawPath(tailPath);
-                        }
-                    }
-                    if (balloonSelected && balloonStyleHasTail(balloon.styleName) && m_session != nullptr && m_session->activeTool() == StudioTool::Select) {
+                    const bool balloonSelected = (index == selectedPanelIndex && balloonIndex == selectedBalloonIndex);
+                    if (balloonSelected && balloonStyleHasTail(balloon.styleName)) {
+                        const QPointF tailPoint(
+                            page.left() + balloon.tailAnchor.x() * page.width(),
+                            page.top() + balloon.tailAnchor.y() * page.height());
                         painter.setPen(QPen(MangaTheme::BalloonTailHandle, 2));
                         painter.setBrush(MangaTheme::HandleFill);
                         painter.drawEllipse(tailPoint, handleSize() * 0.55, handleSize() * 0.55);
-                    }
-
-                    QFont balloonFont = painter.font();
-                    balloonFont.setPointSize(9);
-                    balloonFont.setCapitalization(QFont::MixedCase);
-                    painter.setFont(balloonFont);
-                    painter.setPen(MangaTheme::BalloonText);
-                    const QRectF textRect = balloonRect.adjusted(10.0, 8.0, -10.0, -8.0);
-                    if (isVertical) {
-                        drawVerticalText(painter, textRect, balloon.text);
-                    } else if (balloon.rubyEnabled && !balloon.rubyText.isEmpty()) {
-                        drawRubyText(painter, textRect, balloon.text, balloon.rubyText);
-                    } else if (balloon.textOutlineWidth > 0.0) {
-                        const QColor outlineColor = balloon.textOutlineColor.isEmpty() ? QColor("#ffffff") : QColor(balloon.textOutlineColor);
-                        drawOutlinedText(painter, textRect, balloon.text, MangaTheme::BalloonText, balloon.textOutlineWidth, outlineColor);
-                    } else {
-                        painter.drawText(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-                    }
-                    /* Text overflow detection */
-                    if (!balloon.text.isEmpty()) {
-                        QFontMetrics fm(balloonFont);
-                        const QRect textBounds = fm.boundingRect(textRect.toRect(), Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-                        if (textBounds.height() > textRect.height() || textBounds.width() > textRect.width()) {
-                            painter.save();
-                            painter.setPen(QPen(QColor(255, 50, 50, 200), 2, Qt::DashLine));
-                            painter.setBrush(Qt::NoBrush);
-                            painter.drawRect(balloonRect.adjusted(2, 2, -2, -2));
-                            const QPointF warnPos(balloonRect.right() - 12, balloonRect.top() + 12);
-                            painter.setPen(QPen(QColor(255, 50, 50), 1));
-                            painter.setBrush(QColor(255, 50, 50));
-                            painter.drawEllipse(warnPos, 4, 4);
-                            painter.restore();
-                        }
                     }
                 }
             }
 
             for (int objectIndex = 0; objectIndex < panel.objects.size(); ++objectIndex) {
-                const SceneObjectNode &object = panel.objects[objectIndex];
-                if (!isLayerVisible(activePage, object.layerName)) {
-                    continue;
+                if (index == selectedPanelIndex && objectIndex == selectedObjectIndex) {
+                    const SceneObjectNode &object = panel.objects[objectIndex];
+                    const QRectF objectRect(
+                        page.left() + object.normalizedRect.left() * page.width(),
+                        page.top() + object.normalizedRect.top() * page.height(),
+                        object.normalizedRect.width() * page.width(),
+                        object.normalizedRect.height() * page.height());
+                    painter.setPen(QPen(MangaTheme::ObjectFrameSelected, 3));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawRoundedRect(objectRect, 8.0, 8.0);
                 }
-
-                const bool objectSelected = index == selectedPanelIndex && objectIndex == selectedObjectIndex;
-                QRectF objectRect(
-                    page.left() + object.normalizedRect.left() * page.width(),
-                    page.top() + object.normalizedRect.top() * page.height(),
-                    object.normalizedRect.width() * page.width(),
-                    object.normalizedRect.height() * page.height());
-
-                painter.setPen(QPen(objectSelected ? MangaTheme::ObjectFrameSelected : MangaTheme::ObjectFrameDefault, objectSelected ? 3 : 2));
-                painter.setBrush(objectSelected ? MangaTheme::ObjectFillSelected : objectFillColor(object.category));
-                painter.drawRoundedRect(objectRect, 8.0, 8.0);
-
-                QFont objectFont = painter.font();
-                objectFont.setPointSize(8);
-                objectFont.setCapitalization(QFont::AllUppercase);
-                painter.setFont(objectFont);
-                painter.setPen(MangaTheme::BalloonText);
-                painter.drawText(objectRect.adjusted(8.0, 6.0, -8.0, -6.0), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, object.sourceName);
             }
         }
+    }
+
+    if (activePage != nullptr && activePage->perspectiveRuler.enabled) {
+        const PerspectiveRulerConfig &pr = activePage->perspectiveRuler;
+        auto toPagePt = [&page](const QPointF &n) -> QPointF {
+            return QPointF(page.left() + n.x() * page.width(), page.top() + n.y() * page.height());
+        };
+        const qreal hy = page.top() + pr.horizonY * page.height();
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        /* Horizon Eye-Level Line */
+        QPen hPen(QColor(56, 189, 248, 210), 1.4, Qt::DashDotLine);
+        painter.setPen(hPen);
+        painter.drawLine(QPointF(page.left() - page.width() * 0.25, hy), QPointF(page.right() + page.width() * 0.25, hy));
+
+        auto drawVpFan = [&](const QPointF &vpNorm, const QColor &col, const QString &label) {
+            const QPointF vp = toPagePt(vpNorm);
+            QColor rayCol = col;
+            rayCol.setAlpha(68);
+            painter.setPen(QPen(rayCol, 1.0));
+            const int spokes = std::clamp(pr.gridDensity, 6, 20);
+            for (int k = 0; k < spokes; ++k) {
+                const qreal ang = (2.0 * M_PI * k) / spokes;
+                const qreal rayLen = std::hypot(page.width(), page.height()) * 1.4;
+                painter.drawLine(vp, QPointF(vp.x() + rayLen * std::cos(ang), vp.y() + rayLen * std::sin(ang)));
+            }
+            painter.setPen(QPen(QColor("#0f131b"), 1.6));
+            painter.setBrush(col);
+            painter.drawEllipse(vp, 7.0, 7.0);
+            QFont vf = painter.font();
+            vf.setPointSize(7);
+            vf.setBold(true);
+            painter.setFont(vf);
+            painter.setPen(col);
+            painter.drawText(QPointF(vp.x() + 10.0, vp.y() - 6.0), label);
+        };
+        drawVpFan(pr.vp1, QColor("#22d3ee"), QStringLiteral("VP1"));
+        if (pr.pointCount >= 2) {
+            drawVpFan(pr.vp2, QColor("#a855f7"), QStringLiteral("VP2"));
+        }
+        if (pr.pointCount == 3) {
+            drawVpFan(pr.vp3, QColor("#f59e0b"), QStringLiteral("VP3"));
+        }
+        painter.restore();
+    }
+
+    if (m_dragTarget == DragTarget::GradientDraft) {
+        const QPointF a(page.left() + m_gradStartNorm.x() * page.width(), page.top() + m_gradStartNorm.y() * page.height());
+        const QPointF b(page.left() + m_gradCurrentNorm.x() * page.width(), page.top() + m_gradCurrentNorm.y() * page.height());
+        painter.save();
+        painter.setPen(QPen(QColor("#dc3d34"), 2.0, Qt::DashLine));
+        painter.drawLine(a, b);
+        painter.setBrush(QColor("#dc3d34"));
+        painter.drawEllipse(a, 4.5, 4.5);
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(b, 4.5, 4.5);
+        painter.restore();
     }
 
     painter.restore();
@@ -1404,25 +1260,27 @@ void PageCanvas::paintEvent(QPaintEvent *event)
 
     if (view.showHeading) {
         const QString pageHeading = activePage != nullptr
-            ? QString("%1 - %2").arg(activePage->title, activePage->templateLabel)
-            : QStringLiteral("Page stage - 1/1200 in document units");
-        painter.drawText(QRectF(page.left(), 12.0, page.width(), 22.0), Qt::AlignCenter, pageHeading);
-
-        QFont bodyFont = painter.font();
-        bodyFont.setCapitalization(QFont::MixedCase);
-        bodyFont.setPointSize(12);
-        painter.setFont(bodyFont);
-        painter.setPen(MangaTheme::SubtitleText);
-        painter.drawText(QRectF(34.0, 36.0, 340.0, 80.0), Qt::AlignLeft | Qt::AlignTop, "Native manga page stage");
-
-        QString rightText = "Cast, materials, and polish stay docked around one permanent canvas.";
-        if (view.showCastLabels) {
-            if (const PanelNode *panel = m_session != nullptr ? m_session->activePanel() : nullptr) {
-                rightText = QString("%1\n%2").arg(panel->beat, panel->finishHint);
-            }
-        }
-
-        painter.drawText(QRectF(width() - 340.0, 36.0, 300.0, 120.0), Qt::AlignRight | Qt::AlignTop, rightText);
+            ? QString("%1  •  %2").arg(activePage->title, activePage->templateLabel)
+            : QStringLiteral("Crow Studio Stage");
+        const QPointF topPageWidget(
+            page.center().x() * m_zoom + m_panOffset.x(),
+            (page.top() - 22.0) * m_zoom + m_panOffset.y());
+        const qreal pillW = std::min(static_cast<qreal>(width()) - 24.0, 380.0);
+        const qreal pillX = std::clamp(topPageWidget.x() - pillW * 0.5, 12.0, std::max(12.0, width() - pillW - 12.0));
+        const qreal pillY = std::max(6.0, std::min(topPageWidget.y() - 22.0, 12.0));
+        const QRectF pillRect(pillX, pillY, pillW, 24.0);
+        painter.save();
+        painter.setPen(QPen(QColor("#2b3242"), 1.0));
+        painter.setBrush(QColor(20, 23, 30, 228));
+        painter.drawRoundedRect(pillRect, 12.0, 12.0);
+        painter.setPen(QColor("#e4e8f0"));
+        QFont pillFont = painter.font();
+        pillFont.setCapitalization(QFont::MixedCase);
+        pillFont.setPointSize(8);
+        pillFont.setBold(true);
+        painter.setFont(pillFont);
+        painter.drawText(pillRect, Qt::AlignCenter, pageHeading);
+        painter.restore();
     }
 
     if (m_session != nullptr && m_session->activeTool() == StudioTool::Select) {
@@ -1621,7 +1479,7 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
     }
 
     if (m_session->activeTool() == StudioTool::Fill) {
-        const QColor color = m_session->fillConfig().color;
+        const QColor color = m_session->strokeColor().isValid() ? m_session->strokeColor() : m_session->fillConfig().color;
         if (m_session->hasSelection()) {
             m_session->fillSelection(color);
         } else {
@@ -1629,6 +1487,37 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         }
         event->accept();
         return;
+    }
+    if (m_session->activeTool() == StudioTool::Gradient) {
+        const QPointF normalizedPoint = normalizedPagePoint(event->position());
+        const int pIdx = m_session->panelIndexAt(normalizedPoint);
+        if (pIdx >= 0) {
+            m_session->selectPanel(pIdx);
+            m_dragTarget = DragTarget::GradientDraft;
+            m_gradStartNorm = normalizedPoint;
+            m_gradCurrentNorm = normalizedPoint;
+            event->accept();
+            return;
+        }
+    }
+
+    {
+        int lIdx = -1;
+        int rIdx = -1;
+        QRectF lRect;
+        QRectF rRect;
+        if (computeSpreadLayout(lIdx, rIdx, lRect, rRect)) {
+            const int curIdx = m_session->activePageIndex();
+            const int partnerIdx = (curIdx == lIdx) ? rIdx : lIdx;
+            const QRectF &partnerRect = (curIdx == lIdx) ? rRect : lRect;
+            const QPointF layoutPt = toLayoutCoords(event->position());
+            if (partnerIdx >= 0 && partnerRect.contains(layoutPt)) {
+                m_session->selectPage(partnerIdx);
+                update();
+                event->accept();
+                return;
+            }
+        }
     }
 
     if (isStrokeToolActive()) {
@@ -1638,11 +1527,41 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
     }
 
     const QRectF page = pageRect();
+    const QPointF normalizedPoint = normalizedPagePoint(event->position());
+
+    if (m_session->activeTool() == StudioTool::Select) {
+        const PageNode *activePage = m_session->activePage();
+        if (activePage != nullptr && activePage->perspectiveRuler.enabled) {
+            const PerspectiveRulerConfig &pr = activePage->perspectiveRuler;
+            const QPointF layoutPt = toLayoutCoords(event->position());
+            auto hitVp = [&](const QPointF &vpNorm) -> bool {
+                const QPointF vpPt(page.left() + vpNorm.x() * page.width(), page.top() + vpNorm.y() * page.height());
+                return QLineF(layoutPt, vpPt).length() <= 14.0;
+            };
+            if (hitVp(pr.vp1)) {
+                m_session->captureUndoPoint();
+                m_dragTarget = DragTarget::PerspectiveVp1;
+                m_lastDragPoint = normalizedPoint;
+                return;
+            }
+            if (pr.pointCount >= 2 && hitVp(pr.vp2)) {
+                m_session->captureUndoPoint();
+                m_dragTarget = DragTarget::PerspectiveVp2;
+                m_lastDragPoint = normalizedPoint;
+                return;
+            }
+            if (pr.pointCount == 3 && hitVp(pr.vp3)) {
+                m_session->captureUndoPoint();
+                m_dragTarget = DragTarget::PerspectiveVp3;
+                m_lastDragPoint = normalizedPoint;
+                return;
+            }
+        }
+    }
+
     if (!page.adjusted(-handleSize(), -handleSize(), handleSize(), handleSize()).contains(event->position())) {
         return;
     }
-
-    const QPointF normalizedPoint = normalizedPagePoint(event->position());
 
     if (m_session->activeTool() == StudioTool::Select) {
         const ResizeHandle handle = resizeHandleAt(event->position());
@@ -1780,6 +1699,7 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
 
     if (m_panning) {
         m_panOffset = event->position() - m_panAnchor;
+        Q_EMIT viewportChanged();
         update();
         return;
     }
@@ -1816,6 +1736,10 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
         m_panelDraftCurrent = snapNormalizedPoint(currentNormalized);
         update();
         break;
+    case DragTarget::GradientDraft:
+        m_gradCurrentNorm = currentNormalized;
+        update();
+        break;
     case DragTarget::ResizePanel:
         m_session->resizeSelectedPanelTo(resizedRectFromDrag(currentNormalized));
         break;
@@ -1825,6 +1749,30 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
     case DragTarget::ResizeObject:
         m_session->resizeSelectedObjectTo(resizedRectFromDrag(currentNormalized));
         break;
+    case DragTarget::PerspectiveVp1:
+    case DragTarget::PerspectiveVp2:
+    case DragTarget::PerspectiveVp3: {
+        PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
+        const bool keepHorizonSync = !(event->modifiers() & Qt::ShiftModifier);
+        if (m_dragTarget == DragTarget::PerspectiveVp1) {
+            pr.vp1 = currentNormalized;
+            if (keepHorizonSync) {
+                pr.horizonY = currentNormalized.y();
+                pr.vp2.setY(pr.horizonY);
+            }
+        } else if (m_dragTarget == DragTarget::PerspectiveVp2) {
+            pr.vp2 = currentNormalized;
+            if (keepHorizonSync) {
+                pr.horizonY = currentNormalized.y();
+                pr.vp1.setY(pr.horizonY);
+            }
+        } else {
+            pr.vp3 = currentNormalized;
+        }
+        m_session->setActivePagePerspectiveRuler(pr, false);
+        update();
+        break;
+    }
     case DragTarget::None:
         break;
     }
@@ -1847,6 +1795,20 @@ void PageCanvas::mouseReleaseEvent(QMouseEvent *event)
     }
     if (m_dragTarget == DragTarget::Stroke) {
         endStroke();
+        event->accept();
+        return;
+    }
+    if (m_dragTarget == DragTarget::GradientDraft) {
+        const PanelNode *panel = m_session->activePanel();
+        if (panel && panel->normalizedRect.width() > 1e-4 && panel->normalizedRect.height() > 1e-4) {
+            const QRectF &pr = panel->normalizedRect;
+            const QPointF sLocal((m_gradStartNorm.x() - pr.left()) / pr.width(), (m_gradStartNorm.y() - pr.top()) / pr.height());
+            const QPointF eLocal((m_gradCurrentNorm.x() - pr.left()) / pr.width(), (m_gradCurrentNorm.y() - pr.top()) / pr.height());
+            const QColor gCol = m_session->strokeColor().isValid() ? m_session->strokeColor() : m_session->fillConfig().color;
+            m_session->addGradientToActivePanel(sLocal, eLocal, gCol);
+        }
+        m_dragTarget = DragTarget::None;
+        update();
         event->accept();
         return;
     }
@@ -1887,6 +1849,7 @@ void PageCanvas::wheelEvent(QWheelEvent *event)
     }
     delta /= 2.0;
     m_panOffset += delta;
+    Q_EMIT viewportChanged();
     update();
     event->accept();
 }
