@@ -1,4 +1,8 @@
 #include "PageCanvas.h"
+#include "core/color/ColorManager.h"
+#include "PageRenderer.h"
+
+#include <QScopeGuard>
 #include "PageRenderer.h"
 #include "Panel3DManager.h"
 
@@ -6,6 +10,7 @@
 #include "StudioSession.h"
 #include "core/profiling/StudioProfiler.h"
 #include "drawing/StrokeEngine.h"
+#include "drawing/StrokeGeometry.h"
 #include "library/ScreentoneLibrary.h"
 
 #include <QTabletEvent>
@@ -28,6 +33,8 @@
 #include <QPaintEvent>
 #include <QPen>
 #include <QRectF>
+#include <QTimer>
+#include <QtMath>
 
 namespace
 {
@@ -117,6 +124,17 @@ PageCanvas::PageCanvas(QWidget *parent)
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setAcceptDrops(true);
+
+    /* Wave 15A: Lightweight marching-ants animation timer (active only when a selection exists) */
+    auto *antsTimer = new QTimer(this);
+    antsTimer->setInterval(120);
+    connect(antsTimer, &QTimer::timeout, this, [this]() {
+        if (m_session && m_session->hasSelection()) {
+            m_marchingAntsOffset = std::fmod(m_marchingAntsOffset + 1.5, 12.0);
+            update();
+        }
+    });
+    antsTimer->start();
 }
 
 void PageCanvas::setSession(StudioSession *session)
@@ -135,8 +153,29 @@ void PageCanvas::setSession(StudioSession *session)
         connect(m_session, &StudioSession::documentChanged, this, [this]() {
             if (m_session != nullptr) {
                 invalidateStrokeCacheForPage(m_session->activePageIndex());
+                const PageNode *pg = m_session->activePage();
+                if (!pg
+                    || m_selectedStrokePanel < 0
+                    || m_selectedStrokePanel >= pg->panels.size()
+                    || m_selectedStrokeIndex < 0
+                    || m_selectedStrokeIndex >= pg->panels[m_selectedStrokePanel].strokes.size()) {
+                    m_selectedStrokePanel = -1;
+                    m_selectedStrokeIndex = -1;
+                }
+                if (!pg
+                    || m_hoveredStrokePanel < 0
+                    || m_hoveredStrokePanel >= pg->panels.size()
+                    || m_hoveredStrokeIndex < 0
+                    || m_hoveredStrokeIndex >= pg->panels[m_hoveredStrokePanel].strokes.size()) {
+                    m_hoveredStrokePanel = -1;
+                    m_hoveredStrokeIndex = -1;
+                }
             } else {
                 invalidateStrokeCache();
+                m_selectedStrokePanel = -1;
+                m_selectedStrokeIndex = -1;
+                m_hoveredStrokePanel = -1;
+                m_hoveredStrokeIndex = -1;
             }
             update();
         });
@@ -290,7 +329,8 @@ void PageCanvas::beginStrokeAt(const QPointF &canvasPoint, qreal pressure)
     if (m_session == nullptr || !isStrokeToolActive()) {
         return;
     }
-    if (!pageRect().adjusted(-handleSize(), -handleSize(), handleSize(), handleSize()).contains(canvasPoint)) {
+    const QRectF pageWidget = widgetFromLayoutTransform().map(pageRect()).boundingRect();
+    if (!pageWidget.adjusted(-handleSize(), -handleSize(), handleSize(), handleSize()).contains(canvasPoint)) {
         return;
     }
     const int panelIndex = m_session->panelIndexAt(normalizedPagePoint(canvasPoint));
@@ -298,12 +338,13 @@ void PageCanvas::beginStrokeAt(const QPointF &canvasPoint, qreal pressure)
         return;
     }
     m_session->selectPanel(panelIndex);
+
     QString toolName;
     QColor color;
     switch (m_session->activeTool()) {
     case StudioTool::Pencil:
         toolName = QStringLiteral("Pencil");
-        color = m_session->strokeColor().isValid() ? m_session->strokeColor() : MangaTheme::DefaultInk;
+        color = m_session->strokeColor().isValid() ? m_session->strokeColor() : QColor("#1a1410");
         break;
     case StudioTool::Ink:
         toolName = QStringLiteral("Ink");
@@ -316,17 +357,30 @@ void PageCanvas::beginStrokeAt(const QPointF &canvasPoint, qreal pressure)
     default:
         return;
     }
+    if (!m_dragGestureOpen) {
+        m_session->beginUndoGesture();
+        m_dragGestureOpen = true;
+    }
     m_session->captureUndoPoint();
     const qreal pressureCurve = m_session->activeBrushPreset().pressureCurve;
-    m_session->beginStroke(toolName, color, m_brushSize, QStringLiteral("Drawing"), pressureCurve);
+    m_session->beginStroke(toolName, color, m_brushSize, QString(), pressureCurve);
+
     m_inkStabilizer.reset();
+    m_inkStabilizer.configureFromSmoothing(m_session->activeBrushPreset().smoothing);
     m_strokeStepTimer.restart();
-    const QPointF rawStart = normalizedPagePoint(canvasPoint);
-    m_perspStrokeOriginNorm = rawStart;
+
+    const QPointF pageNormStart = normalizedPagePoint(canvasPoint);
+    m_perspStrokeOriginNorm = pageNormStart;
     m_perspLockedAxis = -1;
-    m_lastSmoothedPoint = m_inkStabilizer.filter(rawStart, 1.0 / 120.0);
+    const PanelNode *ap = m_session->activePanel();
+    const QRectF panelRectNorm = ap ? ap->normalizedRect : QRectF(0.0, 0.0, 1.0, 1.0);
+    const QPointF localStart = StrokeGeometry::pageNormToPanelLocal(pageNormStart, panelRectNorm);
+    m_lastSmoothedPoint = m_inkStabilizer.filter(pageNormStart, 1.0 / 120.0);
     m_hasSmoothedPoint = true;
-    m_session->appendStrokePoint(m_lastSmoothedPoint, pressure);
+    m_lastRawStrokeLocal = localStart;
+    m_lastRawStrokePressure = pressure;
+    m_hasLastRawStrokeLocal = true;
+    m_session->appendStrokePoint(localStart, pressure);
     m_dragTarget = DragTarget::Stroke;
     update();
 }
@@ -336,21 +390,27 @@ void PageCanvas::continueStrokeAt(const QPointF &canvasPoint, qreal pressure)
     if (m_dragTarget != DragTarget::Stroke || m_session == nullptr) {
         return;
     }
-    QPointF raw = normalizedPagePoint(canvasPoint);
+    QPointF pageNorm = normalizedPagePoint(canvasPoint);
     const PageNode *activePage = m_session->activePage();
     if (activePage != nullptr
         && activePage->perspectiveRuler.enabled
         && activePage->perspectiveRuler.snapStrokes
         && m_session->activeTool() != StudioTool::Eraser) {
-        raw = snapPointToPerspectiveRay(m_perspStrokeOriginNorm, raw, activePage->perspectiveRuler, &m_perspLockedAxis);
+        pageNorm = snapPointToPerspectiveRay(m_perspStrokeOriginNorm, pageNorm, activePage->perspectiveRuler, &m_perspLockedAxis);
     }
     const qreal dtSec = m_strokeStepTimer.isValid()
         ? qBound(0.002, static_cast<qreal>(m_strokeStepTimer.restart()) / 1000.0, 0.05)
         : (1.0 / 120.0);
-    const QPointF smoothed = m_inkStabilizer.filter(raw, dtSec);
-    m_lastSmoothedPoint = smoothed;
+    const QPointF filteredPageNorm = m_inkStabilizer.filter(pageNorm, dtSec);
+    const PanelNode *ap = m_session->activePanel();
+    const QRectF panelRectNorm = ap ? ap->normalizedRect : QRectF(0.0, 0.0, 1.0, 1.0);
+    const QPointF localSmoothed = StrokeGeometry::pageNormToPanelLocal(filteredPageNorm, panelRectNorm);
+    m_lastSmoothedPoint = filteredPageNorm;
     m_hasSmoothedPoint = true;
-    m_session->appendStrokePoint(smoothed, pressure);
+    m_lastRawStrokeLocal = StrokeGeometry::pageNormToPanelLocal(pageNorm, panelRectNorm);
+    m_lastRawStrokePressure = pressure;
+    m_hasLastRawStrokeLocal = true;
+    m_session->appendStrokePoint(localSmoothed, pressure);
     update();
 }
 
@@ -433,14 +493,38 @@ void PageCanvas::endStroke()
     if (m_dragTarget != DragTarget::Stroke) {
         return;
     }
-    m_session->endStroke();
+    const auto gestureScope = qScopeGuard([this]() { closeDragGesture(); });
+    Q_UNUSED(gestureScope);
+    if (m_session != nullptr && m_hasLastRawStrokeLocal) {
+        m_session->appendStrokePoint(m_lastRawStrokeLocal, m_lastRawStrokePressure);
+    }
+    m_hasLastRawStrokeLocal = false;
+    if (m_session != nullptr) {
+        m_session->endStroke();
+    }
     m_dragTarget = DragTarget::None;
     m_hasSmoothedPoint = false;
     update();
 }
 
+
+void PageCanvas::closeDragGesture()
+{
+    if (m_dragGestureOpen) {
+        if (m_session) {
+            m_session->endUndoGesture();
+        }
+        m_dragGestureOpen = false;
+    }
+}
+
 void PageCanvas::cancelStroke()
 {
+    if (m_dragTarget == DragTarget::Stroke) {
+        closeDragGesture();
+    }
+    m_hasLastRawStrokeLocal = false;
+
     if (m_dragTarget == DragTarget::Stroke && m_session != nullptr) {
         m_session->cancelStroke();
     }
@@ -484,13 +568,13 @@ void PageCanvas::hitTestStrokeAt(const QPointF &canvasPoint, int &outPanelIndex,
     for (int s = 0; s < panel.strokes.size(); ++s) {
         const StrokeNode &stroke = panel.strokes[s];
         if (stroke.points.size() == 1) {
-            if (QLineF(normalized, stroke.points.first().position).length() < bestDistance) {
-                bestDistance = QLineF(normalized, stroke.points.first().position).length();
+            if (QLineF(normalized, StrokeGeometry::panelLocalToPageNorm(stroke.points.first().position, panel.normalizedRect)).length() < bestDistance) {
+                bestDistance = QLineF(normalized, StrokeGeometry::panelLocalToPageNorm(stroke.points.first().position, panel.normalizedRect)).length();
                 bestStroke = s;
             }
         } else {
             for (int i = 0; i < stroke.points.size() - 1; ++i) {
-                const qreal d = distanceToSegment(normalized, stroke.points[i].position, stroke.points[i + 1].position);
+                const qreal d = distanceToSegment(normalized, StrokeGeometry::panelLocalToPageNorm(stroke.points[i].position, panel.normalizedRect), StrokeGeometry::panelLocalToPageNorm(stroke.points[i + 1].position, panel.normalizedRect));
                 if (d < bestDistance) {
                     bestDistance = d;
                     bestStroke = s;
@@ -534,10 +618,11 @@ void PageCanvas::drawStrokeSelectionOverlay(QPainter &painter) const
             return;
         }
         const StrokeNode &stroke = panel.strokes[strokeIndex];
-        const QRectF canvasRect = canvasRectForNormalizedRect(
-            stroke.normalizedRect.isValid() && !stroke.normalizedRect.isEmpty()
-                ? stroke.normalizedRect
-                : StrokeEngine::boundingBox(stroke).adjusted(-0.01, -0.01, 0.01, 0.01));
+        const QRectF localB = stroke.normalizedRect.isValid() && !stroke.normalizedRect.isEmpty()
+            ? stroke.normalizedRect
+            : StrokeEngine::boundingBox(stroke).adjusted(-0.01, -0.01, 0.01, 0.01);
+        const QRectF pageNormB = StrokeGeometry::panelBBoxToPageNorm(localB, panel.normalizedRect);
+        const QRectF canvasRect = widgetRectForPageNorm(pageNormB);
         QPen pen(color, width);
         pen.setStyle(style);
         painter.setPen(pen);
@@ -546,6 +631,183 @@ void PageCanvas::drawStrokeSelectionOverlay(QPainter &painter) const
     };
     drawOutline(m_hoveredStrokePanel, m_hoveredStrokeIndex, QColor(58, 160, 255, 200), 1, Qt::SolidLine);
     drawOutline(m_selectedStrokePanel, m_selectedStrokeIndex, QColor(255, 138, 58, 230), 2, Qt::DashLine);
+
+    /* Wave 15A: Interactive Bezier / Stroke control-point handles on the selected stroke */
+    if (m_selectedStrokePanel >= 0 && m_selectedStrokePanel < activePage->panels.size()) {
+        const PanelNode &panel = activePage->panels[m_selectedStrokePanel];
+        if (m_selectedStrokeIndex >= 0 && m_selectedStrokeIndex < panel.strokes.size()) {
+            const StrokeNode &st = panel.strokes[m_selectedStrokeIndex];
+            const int nPts = static_cast<int>(st.points.size());
+            const int step = std::max(1, nPts / 12);
+            painter.save();
+            for (int i = 0; i < nPts; i += step) {
+                const QPointF pNorm = StrokeGeometry::panelLocalToPageNorm(st.points[i].position, panel.normalizedRect);
+                const QPointF wPt = mapPageNormalizedToWidget(pNorm);
+                const bool isDragged = (m_dragTarget == DragTarget::StrokeNode && m_dragStrokeNodeIdx == i);
+                painter.setPen(QPen(QColor("#0f131b"), 1.5));
+                painter.setBrush(isDragged ? QColor("#e11d48") : QColor("#38bdf8"));
+                painter.drawEllipse(wPt, isDragged ? 5.5 : 4.2, isDragged ? 5.5 : 4.2);
+            }
+            if (nPts > 1 && ((nPts - 1) % step) != 0) {
+                const QPointF pNorm = StrokeGeometry::panelLocalToPageNorm(st.points.last().position, panel.normalizedRect);
+                const QPointF wPt = mapPageNormalizedToWidget(pNorm);
+                painter.setPen(QPen(QColor("#0f131b"), 1.5));
+                painter.setBrush(QColor("#38bdf8"));
+                painter.drawEllipse(wPt, 4.2, 4.2);
+            }
+            painter.restore();
+        }
+    }
+}
+
+int PageCanvas::hitTestSelectedStrokeNode(const QPointF &widgetPoint) const
+{
+    if (!m_session || m_selectedStrokePanel < 0 || m_selectedStrokeIndex < 0) return -1;
+    const PageNode *activePage = m_session->activePage();
+    if (!activePage || m_selectedStrokePanel >= activePage->panels.size()) return -1;
+    const PanelNode &panel = activePage->panels[m_selectedStrokePanel];
+    if (m_selectedStrokeIndex >= panel.strokes.size()) return -1;
+    const StrokeNode &st = panel.strokes[m_selectedStrokeIndex];
+    const int nPts = static_cast<int>(st.points.size());
+    const int step = std::max(1, nPts / 12);
+    int bestIdx = -1;
+    qreal bestDist = 11.0;
+    for (int i = 0; i < nPts; i += step) {
+        const QPointF wPt = mapPageNormalizedToWidget(StrokeGeometry::panelLocalToPageNorm(st.points[i].position, panel.normalizedRect));
+        const qreal d = QLineF(widgetPoint, wPt).length();
+        if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+        }
+    }
+    if (nPts > 1) {
+        const QPointF wPt = mapPageNormalizedToWidget(StrokeGeometry::panelLocalToPageNorm(st.points.last().position, panel.normalizedRect));
+        const qreal d = QLineF(widgetPoint, wPt).length();
+        if (d < bestDist) {
+            bestIdx = nPts - 1;
+        }
+    }
+    return bestIdx;
+}
+
+bool PageCanvas::beginFreeTransform()
+{
+    if (!m_session || !m_session->hasSelection()) return false;
+    const QRectF r = m_session->selectionState().normalizedRect.normalized();
+    if (r.width() < 1e-4 || r.height() < 1e-4) return false;
+    m_freeTransformActive = true;
+    m_ftBaseRectNorm = r;
+    m_ftScaleX = 1.0;
+    m_ftScaleY = 1.0;
+    m_ftRotDeg = 0.0;
+    m_ftTranslateNorm = QPointF(0.0, 0.0);
+    update();
+    return true;
+}
+
+bool PageCanvas::commitFreeTransform()
+{
+    if (!m_freeTransformActive || !m_session) return false;
+    const bool ok = m_session->applyFreeTransformToSelection(m_ftScaleX, m_ftScaleY, m_ftRotDeg, m_ftTranslateNorm);
+    m_freeTransformActive = false;
+    update();
+    return ok;
+}
+
+void PageCanvas::cancelFreeTransform()
+{
+    if (!m_freeTransformActive) return;
+    m_freeTransformActive = false;
+    update();
+}
+
+void PageCanvas::setShowRenderDiffOverlay(bool enabled)
+{
+    if (m_showRenderDiffOverlay != enabled) {
+        m_showRenderDiffOverlay = enabled;
+        update();
+    }
+}
+
+void PageCanvas::setUseBlend2DCanvas(bool enabled)
+{
+    if (m_useBlend2DCanvas != enabled) {
+        m_useBlend2DCanvas = enabled;
+        invalidateStrokeCache();
+        update();
+    }
+}
+
+bool PageCanvas::triggerMagicWandAt(const QPointF &widgetPoint, qreal tolerance)
+{
+    if (!m_session) return false;
+    const PageNode *pg = m_session->activePage();
+    if (!pg) return false;
+    const QPointF normPt = normalizedPagePoint(widgetPoint);
+    QImage rendered(512, 720, QImage::Format_RGBA8888);
+    rendered.fill(Qt::white);
+    QPainter p(&rendered);
+    PageRenderOptions ro;
+    ro.forExport = false;
+    ro.burnText = false;
+    ro.showGuidesAndMeta = false;
+    ro.panel3DManager = m_panel3DManager;
+    ro.blobsRootPath = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+    PageRenderer::renderPage(p, *pg, QRectF(0, 0, rendered.width(), rendered.height()), ro);
+    p.end();
+    const bool ok = m_session->magicWandSelectAt(rendered, normPt, tolerance);
+    update();
+    return ok;
+}
+
+void PageCanvas::drawFreeTransformOverlay(QPainter &painter) const
+{
+    if (!m_freeTransformActive) return;
+    const QPointF c = m_ftBaseRectNorm.center() + m_ftTranslateNorm;
+    const qreal hw = m_ftBaseRectNorm.width() * 0.5 * m_ftScaleX;
+    const qreal hh = m_ftBaseRectNorm.height() * 0.5 * m_ftScaleY;
+    const qreal rad = qDegreesToRadians(m_ftRotDeg);
+    const qreal cs = std::cos(rad), sn = std::sin(rad);
+    auto mapCorner = [&](qreal dx, qreal dy) -> QPointF {
+        const QPointF pn(c.x() + dx * cs - dy * sn, c.y() + dx * sn + dy * cs);
+        return mapPageNormalizedToWidget(pn);
+    };
+
+    const QPointF tl = mapCorner(-hw, -hh);
+    const QPointF tr = mapCorner( hw, -hh);
+    const QPointF br = mapCorner( hw,  hh);
+    const QPointF bl = mapCorner(-hw,  hh);
+    const QPointF topMid = (tl + tr) * 0.5;
+    const QPointF rotHandle = mapCorner(0.0, -hh - 0.045);
+
+    painter.save();
+    painter.setPen(QPen(QColor("#e11d48"), 2.0));
+    painter.setBrush(QColor(225, 29, 72, 24));
+    painter.drawPolygon(QPolygonF{tl, tr, br, bl});
+
+    /* Rotation lollipop handle */
+    painter.drawLine(topMid, rotHandle);
+    painter.setPen(QPen(QColor("#0f131b"), 1.5));
+    painter.setBrush(QColor("#f43f5e"));
+    painter.drawEllipse(rotHandle, 6.0, 6.0);
+
+    /* 8 scale corner & midpoint handles */
+    const QList<QPointF> handles = {tl, topMid, tr, (tr + br) * 0.5, br, (br + bl) * 0.5, bl, (bl + tl) * 0.5};
+    painter.setBrush(QColor("#ffffff"));
+    painter.setPen(QPen(QColor("#e11d48"), 1.6));
+    for (const QPointF &hp : handles) {
+        painter.drawRect(QRectF(hp.x() - 4.5, hp.y() - 4.5, 9.0, 9.0));
+    }
+
+    /* Live HUD badge */
+    const QString hud = QStringLiteral("Free Transform · S:%1%×%2% · R:%3° · Enter=Apply / Esc=Cancel")
+        .arg(qRound(m_ftScaleX * 100.0)).arg(qRound(m_ftScaleY * 100.0)).arg(m_ftRotDeg, 0, 'f', 1);
+    const QRectF hudR(tl.x(), tl.y() - 32.0, 340.0, 22.0);
+    painter.fillRect(hudR, QColor(15, 19, 27, 225));
+    painter.setPen(QColor("#f8fafc"));
+    painter.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::DemiBold));
+    painter.drawText(hudR.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, hud);
+    painter.restore();
 }
 
 void PageCanvas::setViewMode(CanvasViewMode mode)
@@ -603,9 +865,41 @@ QRectF PageCanvas::pageRect() const
 
 QPointF PageCanvas::toLayoutCoords(const QPointF &canvasPoint) const
 {
-    return QPointF(
-        (canvasPoint.x() - m_panOffset.x()) / m_zoom,
-        (canvasPoint.y() - m_panOffset.y()) / m_zoom);
+    return widgetFromLayoutTransform().inverted().map(canvasPoint);
+}
+
+QTransform PageCanvas::viewRotationFlipTransform() const
+{
+    QTransform t;
+    const QRectF r = pageRect();
+    if (!m_session || r.isEmpty()) {
+        return t;
+    }
+    const StudioViewState &v = m_session->document().view;
+    t.translate(r.center().x(), r.center().y());
+    t.rotate(v.canvasRotation);
+    t.scale(v.canvasFlippedH ? -1.0 : 1.0, v.canvasFlippedV ? -1.0 : 1.0);
+    t.translate(-r.center().x(), -r.center().y());
+    return t;
+}
+
+QTransform PageCanvas::widgetFromLayoutTransform() const
+{
+    QTransform t;
+    t.translate(m_panOffset.x(), m_panOffset.y());
+    t.scale(m_zoom, m_zoom);
+    return t * viewRotationFlipTransform();
+}
+
+QRectF PageCanvas::widgetRectForPageNorm(const QRectF &pageNormRect) const
+{
+    const QRectF page = pageRect();
+    const QRectF layoutRect(
+        page.left() + pageNormRect.left() * page.width(),
+        page.top() + pageNormRect.top() * page.height(),
+        pageNormRect.width() * page.width(),
+        pageNormRect.height() * page.height());
+    return widgetFromLayoutTransform().map(layoutRect).boundingRect();
 }
 
 QPointF PageCanvas::normalizedPagePoint(const QPointF &canvasPoint) const
@@ -615,6 +909,18 @@ QPointF PageCanvas::normalizedPagePoint(const QPointF &canvasPoint) const
     return QPointF(
         (layout.x() - page.left()) / page.width(),
         (layout.y() - page.top()) / page.height());
+}
+
+QPointF PageCanvas::mapWidgetToPageNormalized(const QPointF &widgetPoint) const
+{
+    return normalizedPagePoint(widgetPoint);
+}
+
+QPointF PageCanvas::mapPageNormalizedToWidget(const QPointF &pageNorm) const
+{
+    const QRectF page = pageRect();
+    const QPointF layoutPt(page.left() + pageNorm.x() * page.width(), page.top() + pageNorm.y() * page.height());
+    return widgetFromLayoutTransform().map(layoutPt);
 }
 
 QPointF PageCanvas::snapNormalizedPoint(const QPointF &normalizedPoint) const
@@ -638,11 +944,13 @@ void PageCanvas::setZoom(qreal zoom, const QPointF &anchorCanvasPos)
     if (qFuzzyCompare(newZoom, m_zoom)) {
         return;
     }
-    const QPointF anchorLayout = toLayoutCoords(anchorCanvasPos);
+    const QPointF viewLayoutPt(
+        (anchorCanvasPos.x() - m_panOffset.x()) / m_zoom,
+        (anchorCanvasPos.y() - m_panOffset.y()) / m_zoom);
     m_zoom = newZoom;
     m_panOffset = QPointF(
-        anchorCanvasPos.x() - anchorLayout.x() * m_zoom,
-        anchorCanvasPos.y() - anchorLayout.y() * m_zoom);
+        anchorCanvasPos.x() - viewLayoutPt.x() * m_zoom,
+        anchorCanvasPos.y() - viewLayoutPt.y() * m_zoom);
     Q_EMIT zoomChanged(m_zoom);
     Q_EMIT viewportChanged();
     update();
@@ -718,7 +1026,7 @@ PageCanvas::ResizeHandle PageCanvas::resizeHandleAt(const QPointF &canvasPoint) 
         return ResizeHandle::None;
     }
 
-    const QRectF selectedRect = canvasRectForNormalizedRect(selectedNormalizedRect());
+    const QRectF selectedRect = widgetRectForPageNorm(selectedNormalizedRect());
     if (!selectedRect.isValid() || selectedRect.isEmpty()) {
         return ResizeHandle::None;
     }
@@ -862,12 +1170,17 @@ void PageCanvas::paintEvent(QPaintEvent *event)
     }
 
     painter.save();
-    painter.translate(m_panOffset);
-    painter.scale(m_zoom, m_zoom);
+    painter.setTransform(widgetFromLayoutTransform());
 
     const QRectF page = pageRect();
-    const QRectF bleedRect = page.adjusted(-18.0, -18.0, 18.0, 18.0);
-    const QRectF safeRect = page.adjusted(20.0, 20.0, -20.0, -20.0);
+    const qreal bleedMm = m_session ? m_session->document().pageSpec.bleedMm : 3.0;
+    const qreal safeMm = m_session ? m_session->document().pageSpec.safeMarginMm : 5.0;
+    const qreal pageWmm = m_session ? qMax(1.0, m_session->document().pageSpec.trimWidthMm) : 127.0;
+    const qreal pxPerMmCanvas = page.width() / pageWmm;
+    const qreal bleedPx = qMax(6.0, bleedMm * pxPerMmCanvas);
+    const qreal safePx = qMax(8.0, safeMm * pxPerMmCanvas);
+    const QRectF bleedRect = page.adjusted(-bleedPx, -bleedPx, bleedPx, bleedPx);
+    const QRectF safeRect = page.adjusted(safePx, safePx, -safePx, -safePx);
 
     const StudioViewState view = m_session != nullptr ? m_session->document().view : StudioViewState{};
 
@@ -988,6 +1301,11 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                 partnerOpts.balloonStyleLibrary = m_session->balloonStyleLibrary();
                 partnerOpts.textStyleLibrary = m_session->textStyleLibrary();
                 partnerOpts.panel3DManager = m_panel3DManager;
+                partnerOpts.pageWidthMm = m_session->document().pageSpec.trimWidthMm;
+                partnerOpts.pageHeightMm = m_session->document().pageSpec.trimHeightMm;
+                partnerOpts.materialAssets = &m_session->document().materialAssets;
+                partnerOpts.blobsRootPath = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+                partnerOpts.useBlend2DCanvas = m_useBlend2DCanvas;
                 partnerOpts.forExport = false;
                 partnerOpts.burnText = true;
                 partnerOpts.showGuidesAndMeta = false;
@@ -1008,12 +1326,47 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         renderOpts.balloonStyleLibrary = m_session->balloonStyleLibrary();
         renderOpts.textStyleLibrary = m_session->textStyleLibrary();
         renderOpts.panel3DManager = m_panel3DManager;
+        renderOpts.pageWidthMm = m_session->document().pageSpec.trimWidthMm;
+        renderOpts.pageHeightMm = m_session->document().pageSpec.trimHeightMm;
+        renderOpts.materialAssets = &m_session->document().materialAssets;
+        renderOpts.blobsRootPath = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+        renderOpts.useBlend2DCanvas = m_useBlend2DCanvas;
         renderOpts.forExport = false;
         renderOpts.burnText = true;
         renderOpts.showGuidesAndMeta = true;
         renderOpts.activePanelIndex = selectedPanelIndex;
         renderOpts.activeBalloonIndex = selectedBalloonIndex;
-        PageRenderer::renderPage(painter, *activePage, page, renderOpts);
+        if (view.softProofCmyk) {
+            const int pw = qBound(64, qRound(page.width()), 2400);
+            const int ph = qBound(64, qRound(page.height()), 3200);
+            QImage pageBuf(pw, ph, QImage::Format_RGBA8888);
+            pageBuf.fill(Qt::white);
+            {
+                QPainter bp(&pageBuf);
+                bp.setRenderHint(QPainter::Antialiasing, true);
+                PageRenderer::renderPage(bp, *activePage, QRectF(0.0, 0.0, pw, ph), renderOpts);
+            }
+            const ColorManager::SoftProofResult proof = ColorManager::softProofToSrgb(
+                pageBuf,
+                view.softProofIccPath,
+                view.gamutWarning);
+            painter.drawImage(page, proof.image.isNull() ? pageBuf : proof.image);
+            painter.save();
+            const QString badge = view.gamutWarning
+                ? QStringLiteral("CMYK SOFT-PROOF + GAMUT (%1 px)").arg(proof.outOfGamutPixels)
+                : QStringLiteral("CMYK SOFT-PROOF");
+            QFont bf(QStringLiteral("Segoe UI"), 8, QFont::Bold);
+            painter.setFont(bf);
+            const QRectF pill(page.left() + 8.0, page.top() + 8.0, 220.0, 20.0);
+            painter.setBrush(QColor(22, 24, 30, 210));
+            painter.setPen(QPen(view.gamutWarning ? QColor(128, 255, 0) : QColor(220, 61, 52), 1.0));
+            painter.drawRoundedRect(pill, 4.0, 4.0);
+            painter.setPen(QColor(240, 244, 248));
+            painter.drawText(pill, Qt::AlignCenter, badge);
+            painter.restore();
+        } else {
+            PageRenderer::renderPage(painter, *activePage, page, renderOpts);
+        }
 
         /* Re-apply subtle page grid over white sheet when enabled */
         if (view.showGrid) {
@@ -1036,21 +1389,24 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                 const PanelNode &panel = activePage->panels[activePanel];
                 const QRectF panelCanvasRect = canvasRectForNormalizedRect(panel.normalizedRect);
                 const StrokeNode &inProgress = m_session->inProgressStroke();
+                painter.save();
+                painter.setClipPath(PageRenderer::panelClipPathInPage(page, panel));
                 if (inProgress.tool == QLatin1String("Eraser")) {
-                    const QSize needed(static_cast<int>(qMax(1.0, panelCanvasRect.width())),
-                                       static_cast<int>(qMax(1.0, panelCanvasRect.height())));
-                    if (m_eraserScratch.size() != needed) {
-                        m_eraserScratch = QImage(needed, QImage::Format_ARGB32_Premultiplied);
+                    QPen erPen(QColor(220, 61, 52, 210), qMax(1.5, inProgress.baseWidth * 0.6), Qt::DashLine, Qt::RoundCap);
+                    painter.setPen(erPen);
+                    painter.setBrush(Qt::NoBrush);
+                    QPainterPath ep;
+                    for (int i = 0; i < inProgress.points.size(); ++i) {
+                        const QPointF lp(
+                            panelCanvasRect.left() + inProgress.points[i].position.x() * panelCanvasRect.width(),
+                            panelCanvasRect.top() + inProgress.points[i].position.y() * panelCanvasRect.height());
+                        if (i == 0) ep.moveTo(lp); else ep.lineTo(lp);
                     }
-                    m_eraserScratch.fill(Qt::transparent);
-                    QPainter scratchPainter(&m_eraserScratch);
-                    scratchPainter.translate(-panelCanvasRect.left(), -panelCanvasRect.top());
-                    StrokeEngine::paintEraserTo(scratchPainter, inProgress, panelCanvasRect);
-                    scratchPainter.end();
-                    painter.drawImage(panelCanvasRect.topLeft(), m_eraserScratch);
+                    painter.drawPath(ep);
                 } else {
-                    StrokeEngine::paintTo(painter, inProgress, panelCanvasRect);
+                    StrokeEngine::paintTo(painter, inProgress, panelCanvasRect, pxPerMmCanvas);
                 }
+                painter.restore();
             }
         }
     }
@@ -1117,9 +1473,13 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                     labelText = panel.label;
                 }
                 if (panel.scene3d.enabled) {
-                    labelText += (panel.scene3d.renderState == PanelRenderState::Baked)
-                        ? QStringLiteral(" · 3D BAKED")
-                        : QStringLiteral(" · 3D LIVE");
+                    if (panel.scene3d.renderState == PanelRenderState::Baked) {
+                        labelText += Panel3DManager::isBakeStale(panel.scene3d)
+                            ? QStringLiteral(" · 3D BAKED (STALE)")
+                            : QStringLiteral(" · 3D BAKED");
+                    } else {
+                        labelText += QStringLiteral(" · 3D LIVE");
+                    }
                 }
                 const QFontMetricsF fm(labelFont);
                 const qreal dotGap = panel.scene3d.enabled ? 10.0 : 0.0;
@@ -1132,8 +1492,9 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                 qreal textX = bgRect.left() + 7.0;
                 if (panel.scene3d.enabled) {
                     painter.setPen(Qt::NoPen);
+                    const bool staleBake = Panel3DManager::isBakeStale(panel.scene3d);
                     painter.setBrush(panel.scene3d.renderState == PanelRenderState::Baked
-                        ? QColor(72, 187, 120)
+                        ? (staleBake ? QColor(234, 179, 8) : QColor(72, 187, 120))
                         : QColor(220, 61, 52));
                     painter.drawEllipse(QPointF(textX + 2.5, bgRect.center().y()), 3.0, 3.0);
                     textX += dotGap;
@@ -1262,9 +1623,7 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         const QString pageHeading = activePage != nullptr
             ? QString("%1  •  %2").arg(activePage->title, activePage->templateLabel)
             : QStringLiteral("Crow Studio Stage");
-        const QPointF topPageWidget(
-            page.center().x() * m_zoom + m_panOffset.x(),
-            (page.top() - 22.0) * m_zoom + m_panOffset.y());
+        const QPointF topPageWidget = widgetFromLayoutTransform().map(QPointF(page.center().x(), page.top() - 22.0));
         const qreal pillW = std::min(static_cast<qreal>(width()) - 24.0, 380.0);
         const qreal pillX = std::clamp(topPageWidget.x() - pillW * 0.5, 12.0, std::max(12.0, width() - pillW - 12.0));
         const qreal pillY = std::max(6.0, std::min(topPageWidget.y() - 22.0, 12.0));
@@ -1284,7 +1643,7 @@ void PageCanvas::paintEvent(QPaintEvent *event)
     }
 
     if (m_session != nullptr && m_session->activeTool() == StudioTool::Select) {
-        const QRectF selectedRect = canvasRectForNormalizedRect(selectedNormalizedRect());
+        const QRectF selectedRect = widgetRectForPageNorm(selectedNormalizedRect());
         if (selectedRect.isValid() && !selectedRect.isEmpty()) {
             drawResizeHandles(painter, selectedRect);
         }
@@ -1304,41 +1663,99 @@ void PageCanvas::paintEvent(QPaintEvent *event)
 
     if (m_session != nullptr) {
         const SelectionState sel = m_session->selectionState();
-        if (sel.active && !sel.normalizedPath.isEmpty()) {
+        if (sel.active && (!sel.normalizedPath.isEmpty() || !sel.normalizedRect.isEmpty())) {
             painter.save();
-            QPen selPen(QColor(0, 120, 255, 200), 1.5, Qt::DashLine);
-            painter.setPen(selPen);
-            painter.setBrush(QColor(0, 120, 255, 30));
-            if (sel.mode == SelectionMode::Rect) {
-                const QRectF selRect = canvasRectForNormalizedRect(sel.normalizedRect);
+            /* Wave 15A: Dual-pass animated marching-ants selection border + Magic Wand pixel tint */
+            if (sel.mode == SelectionMode::MagicWand && !sel.pixelMask.isNull()) {
+                QImage tint(sel.pixelMask.size(), QImage::Format_RGBA8888);
+                tint.fill(Qt::transparent);
+                for (int y = 0; y < sel.pixelMask.height(); ++y) {
+                    const uchar *sm = sel.pixelMask.constScanLine(y);
+                    uchar *dst = tint.scanLine(y);
+                    for (int x = 0; x < sel.pixelMask.width(); ++x) {
+                        if (sm[x] > 128) {
+                            dst[x * 4 + 0] = 56; dst[x * 4 + 1] = 189; dst[x * 4 + 2] = 248; dst[x * 4 + 3] = 72;
+                        }
+                    }
+                }
+                painter.drawImage(widgetRectForPageNorm(QRectF(0.0, 0.0, 1.0, 1.0)), tint);
+            }
+            QPen underPen(QColor(255, 255, 255, 230), 1.8, Qt::SolidLine);
+            QPen antsPen(QColor(24, 24, 32, 240), 1.8, Qt::CustomDashLine);
+            antsPen.setDashPattern({5.0, 5.0});
+            antsPen.setDashOffset(m_marchingAntsOffset);
+            if (sel.mode == SelectionMode::Rect || sel.mode == SelectionMode::MagicWand) {
+                const QRectF selRect = widgetRectForPageNorm(sel.normalizedRect);
+                painter.setBrush(QColor(56, 189, 248, 24));
+                painter.setPen(underPen);
+                painter.drawRect(selRect);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(antsPen);
                 painter.drawRect(selRect);
             } else {
                 QPainterPath path;
-                const QPointF first = QPointF(
+                const QPointF first = widgetFromLayoutTransform().map(QPointF(
                     page.left() + sel.normalizedPath.first().x() * page.width(),
-                    page.top() + sel.normalizedPath.first().y() * page.height());
+                    page.top() + sel.normalizedPath.first().y() * page.height()));
                 path.moveTo(first);
                 for (int i = 1; i < sel.normalizedPath.size(); ++i) {
-                    const QPointF p = QPointF(
+                    const QPointF p = widgetFromLayoutTransform().map(QPointF(
                         page.left() + sel.normalizedPath[i].x() * page.width(),
-                        page.top() + sel.normalizedPath[i].y() * page.height());
+                        page.top() + sel.normalizedPath[i].y() * page.height()));
                     path.lineTo(p);
                 }
                 if (sel.closed) {
                     path.closeSubpath();
                 }
+                painter.setBrush(QColor(56, 189, 248, 24));
+                painter.setPen(underPen);
+                painter.drawPath(path);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(antsPen);
                 painter.drawPath(path);
             }
             painter.restore();
         }
+        drawFreeTransformOverlay(painter);
+
+        /* Wave 15B (§22): Visual 3D Re-Render Diff Overlay atop active Baked panel */
+        if (m_showRenderDiffOverlay && m_panel3DManager) {
+            const PanelNode *ap = m_session->activePanel();
+            if (ap && ap->scene3d.enabled && ap->scene3d.renderState == PanelRenderState::Baked
+                && !ap->scene3d.bakedCompositeBlobPath.isEmpty()) {
+                const QImage oldBaked = m_panel3DManager->loadBlobImage(ap->scene3d.bakedCompositeBlobPath);
+                PanelScene3D liveProbe = ap->scene3d;
+                liveProbe.renderState = PanelRenderState::Live;
+                const QRectF pWidgetRect = widgetRectForPageNorm(ap->normalizedRect);
+                const int rw = std::clamp(qRound(pWidgetRect.width()), 128, 768);
+                const int rh = std::clamp(qRound(pWidgetRect.height()), 128, 768);
+                const Render3D::LtRenderOutput liveRes = m_panel3DManager->renderPanelScene(liveProbe, rw, rh, false);
+                if (!oldBaked.isNull() && liveRes.success && !liveRes.compositePreview.isNull()) {
+                    int diffPx = 0;
+                    const QImage diffImg = Panel3DManager::computeRenderDiffOverlay(oldBaked, liveRes.compositePreview, &diffPx);
+                    if (!diffImg.isNull()) {
+                        painter.save();
+                        painter.drawImage(pWidgetRect, diffImg);
+                        const QRectF badgeR(pWidgetRect.left() + 8.0, pWidgetRect.bottom() - 28.0, 290.0, 20.0);
+                        painter.fillRect(badgeR, QColor(15, 19, 27, 220));
+                        painter.setPen(QColor("#f8fafc"));
+                        painter.setFont(QFont(QStringLiteral("Segoe UI"), 8, QFont::DemiBold));
+                        painter.drawText(badgeR.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                            QStringLiteral("3D RE-RENDER DIFF · Cyan=Old · Magenta=New (%1 px)").arg(diffPx));
+                        painter.restore();
+                    }
+                }
+            }
+        }
     }
 
     if (m_dragTarget == DragTarget::PanelDraft) {
-        const QRectF draftRect(
+        const QRectF layoutDraft(
             page.left() + qMin(m_panelDraftStart.x(), m_panelDraftCurrent.x()) * page.width(),
             page.top() + qMin(m_panelDraftStart.y(), m_panelDraftCurrent.y()) * page.height(),
             qAbs(m_panelDraftCurrent.x() - m_panelDraftStart.x()) * page.width(),
             qAbs(m_panelDraftCurrent.y() - m_panelDraftStart.y()) * page.height());
+        const QRectF draftRect = widgetFromLayoutTransform().map(layoutDraft).boundingRect();
         QPen draftPen(MangaTheme::PanelFrameSelected, 2);
         draftPen.setStyle(Qt::DashLine);
         painter.setPen(draftPen);
@@ -1346,7 +1763,10 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         painter.drawRect(draftRect);
     }
 
+    painter.save();
+    painter.setTransform(widgetFromLayoutTransform());
     drawTemplateEditBanner(painter);
+    painter.restore();
 }
 
 void PageCanvas::keyPressEvent(QKeyEvent *event)
@@ -1391,6 +1811,24 @@ void PageCanvas::keyPressEvent(QKeyEvent *event)
         && (event->key() == Qt::Key_S || event->key() == Qt::Key_S)
         && (event->modifiers() & Qt::ControlModifier)) {
         Q_EMIT requestSaveAsCustom();
+        event->accept();
+        return;
+    }
+
+    if (m_freeTransformActive) {
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            commitFreeTransform();
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Escape) {
+            cancelFreeTransform();
+            event->accept();
+            return;
+        }
+    }
+    if ((event->modifiers() & Qt::ControlModifier) && event->key() == Qt::Key_T && m_session->hasSelection()) {
+        beginFreeTransform();
         event->accept();
         return;
     }
@@ -1469,21 +1907,82 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         return;
     }
 
+    /* Wave 15A: Free Transform interactive handle hit-testing */
+    if (m_freeTransformActive) {
+        const QPointF c = m_ftBaseRectNorm.center() + m_ftTranslateNorm;
+        const qreal hw = m_ftBaseRectNorm.width() * 0.5 * m_ftScaleX;
+        const qreal hh = m_ftBaseRectNorm.height() * 0.5 * m_ftScaleY;
+        const qreal rad = qDegreesToRadians(m_ftRotDeg);
+        const qreal cs = std::cos(rad), sn = std::sin(rad);
+        auto mapCorner = [&](qreal dx, qreal dy) {
+            return mapPageNormalizedToWidget(QPointF(c.x() + dx * cs - dy * sn, c.y() + dx * sn + dy * cs));
+        };
+        const QPointF rotH = mapCorner(0.0, -hh - 0.045);
+        m_ftDragStartNorm = normalizedPagePoint(event->position());
+        m_ftStartRotDeg = m_ftRotDeg;
+        m_ftStartScaleX = m_ftScaleX;
+        m_ftStartScaleY = m_ftScaleY;
+        m_lastDragPoint = m_ftDragStartNorm;
+        if (QLineF(event->position(), rotH).length() <= 14.0) {
+            m_dragTarget = DragTarget::FreeTransformRotate;
+            event->accept();
+            return;
+        }
+        for (const QPointF &ch : {mapCorner(-hw, -hh), mapCorner(hw, -hh), mapCorner(hw, hh), mapCorner(-hw, hh)}) {
+            if (QLineF(event->position(), ch).length() <= 13.0) {
+                m_dragTarget = DragTarget::FreeTransformScale;
+                event->accept();
+                return;
+            }
+        }
+        m_dragTarget = DragTarget::FreeTransformMove;
+        event->accept();
+        return;
+    }
+
+    /* Wave 15A: Selected stroke Bezier control-point drag hit-test */
+    if (m_session->activeTool() == StudioTool::Select && m_selectedStrokePanel >= 0 && m_selectedStrokeIndex >= 0) {
+        const int hitNode = hitTestSelectedStrokeNode(event->position());
+        if (hitNode >= 0) {
+            if (!m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
+            m_dragStrokeNodeIdx = hitNode;
+            m_dragTarget = DragTarget::StrokeNode;
+            m_lastDragPoint = normalizedPagePoint(event->position());
+            event->accept();
+            return;
+        }
+    }
+
     if (m_session->activeTool() == StudioTool::RectSelect || m_session->activeTool() == StudioTool::Lasso) {
+        if (m_session->activeTool() == StudioTool::RectSelect && (event->modifiers() & Qt::AltModifier)) {
+            m_selectionDragging = false;
+            triggerMagicWandAt(event->position(), 0.14);
+            event->accept();
+            return;
+        }
         const QPointF normalizedPoint = normalizedPagePoint(event->position());
         const SelectionMode mode = m_session->activeTool() == StudioTool::RectSelect
             ? SelectionMode::Rect : SelectionMode::Lasso;
+        m_selectionDragging = true;
         m_session->beginSelection(mode, normalizedPoint);
         event->accept();
         return;
     }
 
     if (m_session->activeTool() == StudioTool::Fill) {
+        const QPointF normPt = normalizedPagePoint(event->position());
         const QColor color = m_session->strokeColor().isValid() ? m_session->strokeColor() : m_session->fillConfig().color;
         if (m_session->hasSelection()) {
             m_session->fillSelection(color);
         } else {
-            m_session->fillActivePanel(color);
+            const int clickedPanel = m_session->panelIndexAt(normPt);
+            if (clickedPanel >= 0) {
+                m_session->selectPanel(clickedPanel);
+            }
+            m_session->smartFillActivePanelAt(normPt, color, m_panel3DManager);
         }
         event->accept();
         return;
@@ -1539,18 +2038,30 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
                 return QLineF(layoutPt, vpPt).length() <= 14.0;
             };
             if (hitVp(pr.vp1)) {
+                if (m_session && !m_dragGestureOpen) {
+                    m_session->beginUndoGesture();
+                    m_dragGestureOpen = true;
+                }
                 m_session->captureUndoPoint();
                 m_dragTarget = DragTarget::PerspectiveVp1;
                 m_lastDragPoint = normalizedPoint;
                 return;
             }
             if (pr.pointCount >= 2 && hitVp(pr.vp2)) {
+                if (m_session && !m_dragGestureOpen) {
+                    m_session->beginUndoGesture();
+                    m_dragGestureOpen = true;
+                }
                 m_session->captureUndoPoint();
                 m_dragTarget = DragTarget::PerspectiveVp2;
                 m_lastDragPoint = normalizedPoint;
                 return;
             }
             if (pr.pointCount == 3 && hitVp(pr.vp3)) {
+                if (m_session && !m_dragGestureOpen) {
+                    m_session->beginUndoGesture();
+                    m_dragGestureOpen = true;
+                }
                 m_session->captureUndoPoint();
                 m_dragTarget = DragTarget::PerspectiveVp3;
                 m_lastDragPoint = normalizedPoint;
@@ -1559,13 +2070,18 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         }
     }
 
-    if (!page.adjusted(-handleSize(), -handleSize(), handleSize(), handleSize()).contains(event->position())) {
+    const QRectF pageWidgetRect = widgetFromLayoutTransform().map(page).boundingRect();
+    if (!pageWidgetRect.adjusted(-handleSize(), -handleSize(), handleSize(), handleSize()).contains(event->position())) {
         return;
     }
 
     if (m_session->activeTool() == StudioTool::Select) {
         const ResizeHandle handle = resizeHandleAt(event->position());
         if (handle != ResizeHandle::None) {
+            if (m_session && !m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
             m_session->captureUndoPoint();
             m_resizeHandle = handle;
             m_resizeStartRect = selectedNormalizedRect();
@@ -1594,7 +2110,7 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         }
     }
 
-    if (!page.contains(event->position())) {
+    if (!pageWidgetRect.contains(event->position())) {
         return;
     }
 
@@ -1612,15 +2128,19 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
     const int balloonIndex = m_session->balloonIndexAt(panelIndex, normalizedPoint);
     const SpeechBalloonNode *activeBalloon = m_session->activeBalloon();
     if (m_session->activeTool() == StudioTool::Select && activeBalloon != nullptr) {
-        const QPointF tailPoint = QPointF(
+        const QPointF tailPoint = widgetFromLayoutTransform().map(QPointF(
             page.left() + activeBalloon->tailAnchor.x() * page.width(),
-            page.top() + activeBalloon->tailAnchor.y() * page.height());
+            page.top() + activeBalloon->tailAnchor.y() * page.height()));
         const QRectF tailHitRect(
             tailPoint.x() - handleSize(),
             tailPoint.y() - handleSize(),
             handleSize() * 2.0,
             handleSize() * 2.0);
         if (balloonStyleHasTail(activeBalloon->styleName) && tailHitRect.contains(event->position())) {
+            if (m_session && !m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
             m_session->captureUndoPoint();
             m_dragTarget = DragTarget::BalloonTail;
             m_lastDragPoint = normalizedPoint;
@@ -1638,11 +2158,30 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
 
     switch (m_session->activeTool()) {
     case StudioTool::Select:
+        if (m_session->hasSelection() && objectIndex < 0 && balloonIndex < 0
+            && m_session->selectionState().normalizedRect.normalized().contains(normalizedPoint)) {
+            if (!m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
+            m_session->captureUndoPoint();
+            m_dragTarget = DragTarget::RegionSelection;
+            m_lastDragPoint = normalizedPoint;
+            break;
+        }
         if (objectIndex >= 0) {
+            if (m_session && !m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
             m_session->captureUndoPoint();
             m_dragTarget = DragTarget::Object;
             m_lastDragPoint = normalizedPoint;
         } else if (balloonIndex >= 0) {
+            if (m_session && !m_dragGestureOpen) {
+                m_session->beginUndoGesture();
+                m_dragGestureOpen = true;
+            }
             m_session->captureUndoPoint();
             m_dragTarget = DragTarget::Balloon;
             m_lastDragPoint = normalizedPoint;
@@ -1689,7 +2228,7 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
     }
 
     if (m_session->activeTool() == StudioTool::RectSelect || m_session->activeTool() == StudioTool::Lasso) {
-        if (event->buttons() & Qt::LeftButton) {
+        if (m_selectionDragging && (event->buttons() & Qt::LeftButton)) {
             const QPointF normalizedPoint = normalizedPagePoint(event->position());
             m_session->updateSelection(normalizedPoint);
             update();
@@ -1732,6 +2271,9 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
     case DragTarget::Object:
         m_session->moveSelectedObjectBy(delta);
         break;
+    case DragTarget::RegionSelection:
+        m_session->moveSelection(delta);
+        break;
     case DragTarget::PanelDraft:
         m_panelDraftCurrent = snapNormalizedPoint(currentNormalized);
         update();
@@ -1773,6 +2315,38 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
         update();
         break;
     }
+    case DragTarget::StrokeNode: {
+        const PageNode *pg = m_session->activePage();
+        if (pg && m_selectedStrokePanel >= 0 && m_selectedStrokePanel < pg->panels.size()) {
+            const QRectF pr = pg->panels[m_selectedStrokePanel].normalizedRect;
+            const QPointF localPos = StrokeGeometry::pageNormToPanelLocal(currentNormalized, pr);
+            m_session->moveStrokeControlPoint(m_selectedStrokePanel, m_selectedStrokeIndex, m_dragStrokeNodeIdx, localPos);
+            update();
+        }
+        break;
+    }
+    case DragTarget::FreeTransformMove:
+        m_ftTranslateNorm += delta;
+        update();
+        break;
+    case DragTarget::FreeTransformScale: {
+        const QPointF c = m_ftBaseRectNorm.center() + m_ftTranslateNorm;
+        const qreal d0 = std::max(0.01, QLineF(c, m_ftDragStartNorm).length());
+        const qreal d1 = std::max(0.01, QLineF(c, currentNormalized).length());
+        const qreal ratio = qBound(0.15, d1 / d0, 5.0);
+        m_ftScaleX = qBound(0.15, m_ftStartScaleX * ratio, 5.0);
+        m_ftScaleY = qBound(0.15, m_ftStartScaleY * ratio, 5.0);
+        update();
+        break;
+    }
+    case DragTarget::FreeTransformRotate: {
+        const QPointF c = m_ftBaseRectNorm.center() + m_ftTranslateNorm;
+        const qreal a0 = std::atan2(m_ftDragStartNorm.y() - c.y(), m_ftDragStartNorm.x() - c.x());
+        const qreal a1 = std::atan2(currentNormalized.y() - c.y(), currentNormalized.x() - c.x());
+        m_ftRotDeg = m_ftStartRotDeg + qRadiansToDegrees(a1 - a0);
+        update();
+        break;
+    }
     case DragTarget::None:
         break;
     }
@@ -1782,6 +2356,8 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
 
 void PageCanvas::mouseReleaseEvent(QMouseEvent *event)
 {
+    const auto gestureScope = qScopeGuard([this]() { closeDragGesture(); });
+    Q_UNUSED(gestureScope);
     QWidget::mouseReleaseEvent(event);
     if (event->button() == Qt::MiddleButton && m_panning) {
         m_panning = false;
@@ -1789,7 +2365,10 @@ void PageCanvas::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     if (m_session != nullptr && (m_session->activeTool() == StudioTool::RectSelect || m_session->activeTool() == StudioTool::Lasso)) {
-        m_session->endSelection();
+        if (m_selectionDragging) {
+            m_selectionDragging = false;
+            m_session->endSelection();
+        }
         event->accept();
         return;
     }
@@ -1952,26 +2531,36 @@ void PageCanvas::updateCursor()
 
 QColor PageCanvas::sampleColorAt(const QPointF &canvasPoint) const
 {
-    const QRectF page = pageRect();
-    if (!page.contains(canvasPoint)) {
+    if (m_session == nullptr || m_session->activePage() == nullptr) {
         return QColor();
     }
-    if (m_session == nullptr) {
+    const QPointF pageNorm = normalizedPagePoint(canvasPoint);
+    if (pageNorm.x() < 0.0 || pageNorm.x() > 1.0 || pageNorm.y() < 0.0 || pageNorm.y() > 1.0) {
         return QColor();
     }
-    const int pageIndex = m_session->activePageIndex();
-    if (!m_strokeCacheByPage.contains(pageIndex)) {
-        return QColor();
+    const QRectF prLayout = pageRect();
+    const int rw = 800;
+    const int rh = qMax(100, qRound(800.0 * prLayout.height() / qMax(1.0, prLayout.width())));
+    QImage img(rw, rh, QImage::Format_ARGB32);
+    img.fill(Qt::white);
+    PageRenderOptions opts;
+    opts.view = &m_session->document().view;
+    opts.screentoneLibrary = m_session->screentoneLibrary();
+    opts.balloonStyleLibrary = m_session->balloonStyleLibrary();
+    opts.textStyleLibrary = m_session->textStyleLibrary();
+    opts.panel3DManager = m_panel3DManager;
+    opts.forExport = false;
+    opts.burnText = false;
+    opts.showGuidesAndMeta = false;
+    opts.pageWidthMm = m_session->document().pageSpec.trimWidthMm;
+    opts.pageHeightMm = m_session->document().pageSpec.trimHeightMm;
+    opts.materialAssets = &m_session->document().materialAssets;
+    opts.blobsRootPath = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+    {
+        QPainter p(&img);
+        PageRenderer::renderPage(p, *m_session->activePage(), QRectF(0, 0, rw, rh), opts);
     }
-    const QImage &cache = m_strokeCacheByPage.value(pageIndex);
-    if (cache.isNull()) {
-        return QColor();
-    }
-    const QPointF layout = toLayoutCoords(canvasPoint);
-    const int x = static_cast<int>(layout.x() - page.left());
-    const int y = static_cast<int>(layout.y() - page.top());
-    if (x < 0 || y < 0 || x >= cache.width() || y >= cache.height()) {
-        return QColor();
-    }
-    return cache.pixelColor(x, y);
+    const int px = qBound(0, qRound(pageNorm.x() * (rw - 1)), rw - 1);
+    const int py = qBound(0, qRound(pageNorm.y() * (rh - 1)), rh - 1);
+    return img.pixelColor(px, py);
 }

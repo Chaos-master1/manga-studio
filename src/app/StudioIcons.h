@@ -32,7 +32,11 @@ enum class StudioIconId
     PlayVrma,
     AddPage,
     DuplicatePage,
-    AiSpark
+    AiSpark,
+    RectSelect,
+    Lasso,
+    Fill,
+    Gradient
 };
 
 /* Crisp 2x HiDPI vector icon renderer using QPainterPath (no external SVG dependency). */

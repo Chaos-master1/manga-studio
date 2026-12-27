@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -50,6 +52,13 @@ void ensureCrowSchema(SQLite::Database &db)
         "snapshot_id TEXT PRIMARY KEY, "
         "created_at TEXT NOT NULL, "
         "payload_json TEXT NOT NULL);");
+    db.exec(
+        "CREATE TABLE IF NOT EXISTS assist_jobs ("
+        "job_id TEXT PRIMARY KEY, "
+        "state TEXT NOT NULL, "
+        "idempotency_key TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL, "
+        "job_json TEXT NOT NULL);");
 }
 
 void upsertMeta(SQLite::Database &db, const char *key, const QString &value)
@@ -59,6 +68,94 @@ void upsertMeta(SQLite::Database &db, const char *key, const QString &value)
     stmt.bind(2, value.toUtf8().constData());
     stmt.exec();
 }
+
+QString fileSha256Hex(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QString();
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    if (!h.addData(&f)) return QString();
+    return QString::fromLatin1(h.result().toHex());
+}
+
+void collectDocBlobRefs(const ProjectDocument &doc, QStringList &rawPathsOut)
+{
+    QSet<QString> seen;
+    for (const PageNode &pg : doc.pages) {
+        for (const LayerNode &ly : pg.layers) {
+            const QStringList lrefs = {ly.maskBlobId, ly.rasterImagePath};
+            for (const QString &r : lrefs) {
+                if (!r.trimmed().isEmpty() && !seen.contains(r)) {
+                    seen.insert(r);
+                    rawPathsOut.append(r);
+                }
+            }
+        }
+        for (const PanelNode &pn : pg.panels) {
+            const QStringList refs = {
+                pn.scene3d.bakedInkBlobPath,
+                pn.scene3d.bakedToneBlobPath,
+                pn.scene3d.bakedCompositeBlobPath
+            };
+            for (const QString &r : refs) {
+                if (!r.trimmed().isEmpty() && !seen.contains(r)) {
+                    seen.insert(r);
+                    rawPathsOut.append(r);
+                }
+            }
+        }
+    }
+}
+
+void copyReferencedBlobsPortable(const ProjectDocument &doc, const QString &srcBlobsDir, const QString &destBlobsDir)
+{
+    QDir().mkpath(destBlobsDir);
+    QStringList refs;
+    collectDocBlobRefs(doc, refs);
+    const bool hasSrcDir = !srcBlobsDir.trimmed().isEmpty();
+    for (const QString &r : refs) {
+        QStringList candidates;
+        if (hasSrcDir) {
+            candidates.append(QDir(srcBlobsDir).filePath(r));
+        }
+        candidates.append(r);
+        if (hasSrcDir) {
+            candidates.append(QDir(srcBlobsDir).filePath(QFileInfo(r).fileName()));
+        }
+        candidates.append(QDir(destBlobsDir).filePath(r));
+        candidates.append(QDir(destBlobsDir).filePath(QFileInfo(r).fileName()));
+
+        QString foundSrc;
+        for (const QString &cand : candidates) {
+            if (!cand.isEmpty() && QFileInfo::exists(cand) && QFileInfo(cand).isFile()) {
+                foundSrc = QFileInfo(cand).absoluteFilePath();
+                break;
+            }
+        }
+        if (foundSrc.isEmpty()) continue;
+        const QString destName = QFileInfo(r).fileName();
+        const QString destPath = QDir(destBlobsDir).filePath(destName);
+        if (QFileInfo(destPath).canonicalFilePath() == QFileInfo(foundSrc).canonicalFilePath()
+            && !QFileInfo(destPath).canonicalFilePath().isEmpty()) {
+            continue;
+        }
+        if (QFileInfo::exists(destPath) && fileSha256Hex(destPath) == fileSha256Hex(foundSrc)) {
+            continue;
+        }
+        QFile in(foundSrc);
+        if (!in.open(QIODevice::ReadOnly)) continue;
+        QSaveFile out(destPath);
+        if (out.open(QIODevice::WriteOnly)) {
+            const QByteArray data = in.readAll();
+            if (out.write(data) == data.size()) {
+                out.commit();
+            } else {
+                out.cancelWriting();
+            }
+        }
+    }
+}
+
 
 } // namespace
 
@@ -78,10 +175,14 @@ bool CrowProjectDb::saveProject(
     }
 
     try {
-        QFileInfo fi(crowDbPath);
-        QDir().mkpath(fi.absolutePath());
+        const QFileInfo fi(crowDbPath);
+        const QString projectDir = fi.absolutePath();
+        const QString destBlobsDir = QDir(projectDir).filePath(QStringLiteral("blobs"));
+        QDir().mkpath(destBlobsDir);
+        copyReferencedBlobsPortable(doc, blobsRootDir, destBlobsDir);
 
         SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        db.setBusyTimeout(5000);
         ensureCrowSchema(db);
 
         const QJsonObject docJson = serializeDocument(doc);
@@ -90,11 +191,12 @@ bool CrowProjectDb::saveProject(
 
         SQLite::Transaction tx(db);
 
-        upsertMeta(db, "schema_version", QStringLiteral("1"));
+        upsertMeta(db, "schema_version", QStringLiteral("2"));
         upsertMeta(db, "title", doc.title);
         upsertMeta(db, "active_page_index", QString::number(activePageIndex));
         upsertMeta(db, "active_panel_index", QString::number(activePanelIndex));
         upsertMeta(db, "saved_at", nowIso);
+        upsertMeta(db, "blobs_root", QStringLiteral("blobs"));
         upsertMeta(db, "document_json", QString::fromUtf8(compactDoc));
 
         db.exec("DELETE FROM pages;");
@@ -125,29 +227,40 @@ bool CrowProjectDb::saveProject(
             castStmt.exec();
         }
 
-        if (!blobsRootDir.trimmed().isEmpty() && QFileInfo::exists(blobsRootDir)) {
-            QDir blobDir(blobsRootDir);
-            const QFileInfoList blobFiles = blobDir.entryInfoList(
-                QStringList() << QStringLiteral("*.png"),
-                QDir::Files,
-                QDir::Name);
-            SQLite::Statement blobStmt(
-                db,
-                "INSERT OR REPLACE INTO blobs_manifest(blob_name, sha256, byte_size, mime_type, updated_at) "
-                "VALUES (?, ?, ?, 'image/png', ?);");
-            for (const QFileInfo &bf : blobFiles) {
-                QFile f(bf.absoluteFilePath());
-                QString hexSha;
-                if (f.open(QIODevice::ReadOnly)) {
-                    hexSha = QString::fromLatin1(QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex());
-                }
-                blobStmt.reset();
-                blobStmt.bind(1, bf.fileName().toUtf8().constData());
-                blobStmt.bind(2, hexSha.toUtf8().constData());
-                blobStmt.bind(3, static_cast<long long>(bf.size()));
-                blobStmt.bind(4, nowIso.toUtf8().constData());
-                blobStmt.exec();
-            }
+        db.exec("DELETE FROM blobs_manifest;");
+        QDir blobDir(destBlobsDir);
+        const QFileInfoList blobFiles = blobDir.entryInfoList(
+            QStringList() << QStringLiteral("*.png"), QDir::Files, QDir::Name);
+        SQLite::Statement blobStmt(
+            db,
+            "INSERT OR REPLACE INTO blobs_manifest(blob_name, sha256, byte_size, mime_type, updated_at) "
+            "VALUES (?, ?, ?, 'image/png', ?);");
+        for (const QFileInfo &bf : blobFiles) {
+            const QString hexSha = fileSha256Hex(bf.absoluteFilePath());
+            if (hexSha.isEmpty()) continue;
+            blobStmt.reset();
+            blobStmt.bind(1, bf.fileName().toUtf8().constData());
+            blobStmt.bind(2, hexSha.toUtf8().constData());
+            blobStmt.bind(3, static_cast<long long>(bf.size()));
+            blobStmt.bind(4, nowIso.toUtf8().constData());
+            blobStmt.exec();
+        }
+
+        db.exec("DELETE FROM assist_jobs;");
+        SQLite::Statement jobStmt(
+            db,
+            "INSERT OR REPLACE INTO assist_jobs(job_id, state, idempotency_key, updated_at, job_json) VALUES (?, ?, ?, ?, ?);");
+        for (const AssistJob &job : doc.assistJobs) {
+            jobStmt.reset();
+            jobStmt.bind(1, job.id.toUtf8().constData());
+            jobStmt.bind(2, assistJobStateName(job.state).toUtf8().constData());
+            jobStmt.bind(3, job.idempotencyKey.toUtf8().constData());
+            const QString uat = job.updatedAt.isValid() ? job.updatedAt.toString(Qt::ISODate) : nowIso;
+            jobStmt.bind(4, uat.toUtf8().constData());
+            QJsonObject jo{{"id", job.id}, {"state", assistJobStateName(job.state)}, {"idempotencyKey", job.idempotencyKey}};
+            const QByteArray jb = QJsonDocument(jo).toJson(QJsonDocument::Compact);
+            jobStmt.bind(5, jb.constData());
+            jobStmt.exec();
         }
 
         tx.commit();
@@ -174,6 +287,7 @@ bool CrowProjectDb::loadProject(
 
     try {
         SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READONLY);
+        db.setBusyTimeout(5000);
 
         auto readMeta = [&](const char *key) -> QString {
             SQLite::Statement q(db, "SELECT value FROM project_meta WHERE key = ?;");
@@ -217,6 +331,68 @@ bool CrowProjectDb::loadProject(
         const int panIdx = readMeta("active_panel_index").toInt();
         outState->activePanelIndex = (panCnt > 0) ? std::clamp(panIdx, 0, panCnt - 1) : 0;
 
+        const QString projectDir = QFileInfo(crowDbPath).absolutePath();
+        const QString localBlobsDir = QDir(projectDir).filePath(QStringLiteral("blobs"));
+        outState->missingOrCorruptBlobs.clear();
+        try {
+            SQLite::Statement bq(db, "SELECT blob_name, sha256 FROM blobs_manifest;");
+            while (bq.executeStep()) {
+                const QString bname = QString::fromUtf8(bq.getColumn(0).getText());
+                const QString expectedHex = QString::fromUtf8(bq.getColumn(1).getText()).toLower();
+                QString filePath = QDir(localBlobsDir).filePath(bname);
+                if (!QFileInfo::exists(filePath)) {
+                    filePath = QDir(projectDir).filePath(bname);
+                }
+                const QString actualHex = QFileInfo::exists(filePath) ? fileSha256Hex(filePath).toLower() : QString();
+                if (actualHex.isEmpty() || actualHex != expectedHex) {
+                    outState->missingOrCorruptBlobs.append(bname);
+                }
+            }
+        } catch (const std::exception &) {
+            /* Missing blobs_manifest table on older .crow files: non-fatal. */
+        }
+
+        /* Merge any durably persisted assist_jobs rows that may be newer than document_json after a crash. */
+        try {
+            SQLite::Statement jq(db, "SELECT job_id, state, idempotency_key, updated_at, job_json FROM assist_jobs;");
+            while (jq.executeStep()) {
+                const QString jid = QString::fromUtf8(jq.getColumn(0).getText());
+                if (jid.isEmpty()) continue;
+                bool exists = false;
+                for (const AssistJob &ej : outState->document.assistJobs) {
+                    if (ej.id == jid) { exists = true; break; }
+                }
+                if (exists) continue;
+                const QJsonDocument jdoc = QJsonDocument::fromJson(QByteArray(jq.getColumn(4).getText()));
+                if (!jdoc.isObject()) continue;
+                const QJsonObject jo = jdoc.object();
+                AssistJob rec;
+                rec.id = jid;
+                rec.name = jo.value(QStringLiteral("name")).toString(jid);
+                rec.taskType = jo.value(QStringLiteral("taskType")).toString();
+                rec.summary = jo.value(QStringLiteral("summary")).toString();
+                rec.idempotencyKey = QString::fromUtf8(jq.getColumn(2).getText());
+                rec.creditCostCents = jo.value(QStringLiteral("creditCostCents")).toInt(0);
+                rec.currency = jo.value(QStringLiteral("currency")).toString(QStringLiteral("USD"));
+                rec.reservation.confirmed = jo.value(QStringLiteral("reservationConfirmed")).toBool(false);
+                rec.reservation.refunded = jo.value(QStringLiteral("reservationRefunded")).toBool(false);
+                rec.offeredRevision.summary = jo.value(QStringLiteral("offeredOutput")).toString();
+                rec.lastError = jo.value(QStringLiteral("lastError")).toString();
+                rec.updatedAt = QDateTime::fromString(QString::fromUtf8(jq.getColumn(3).getText()), Qt::ISODate);
+                const QString stName = QString::fromUtf8(jq.getColumn(1).getText());
+                for (int si = 0; si <= static_cast<int>(AssistJobState::Reverted); ++si) {
+                    const auto st = static_cast<AssistJobState>(si);
+                    if (assistJobStateName(st) == stName) {
+                        rec.state = st;
+                        break;
+                    }
+                }
+                outState->document.assistJobs.append(std::move(rec));
+            }
+        } catch (const std::exception &) {
+            /* Missing assist_jobs table on legacy .crow files: non-fatal. */
+        }
+
         return true;
     } catch (const std::exception &ex) {
         if (errorOut) {
@@ -243,6 +419,7 @@ bool CrowProjectDb::saveSnapshot(
         QFileInfo fi(crowDbPath);
         QDir().mkpath(fi.absolutePath());
         SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        db.setBusyTimeout(5000);
         ensureCrowSchema(db);
 
         const QByteArray payload = QJsonDocument(serializeDocument(doc)).toJson(QJsonDocument::Compact);
@@ -302,6 +479,7 @@ QString CrowProjectDb::queryJournalMode(const QString &crowDbPath, QString *erro
 {
     try {
         SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READONLY);
+        db.setBusyTimeout(5000);
         SQLite::Statement q(db, "PRAGMA journal_mode;");
         if (q.executeStep()) {
             return QString::fromUtf8(q.getColumn(0).getText()).toLower();
@@ -312,5 +490,94 @@ QString CrowProjectDb::queryJournalMode(const QString &crowDbPath, QString *erro
             *errorOut = QString::fromUtf8(ex.what());
         }
         return {};
+    }
+}
+
+
+QString CrowProjectDb::assistJobStateInDb(const QString &crowDbPath, const QString &jobId)
+{
+    try {
+        if (!QFileInfo::exists(crowDbPath)) return QString();
+        SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READONLY);
+        db.setBusyTimeout(5000);
+        SQLite::Statement q(db, "SELECT state FROM assist_jobs WHERE job_id = ?;");
+        q.bind(1, jobId.toUtf8().constData());
+        if (q.executeStep()) {
+            return QString::fromUtf8(q.getColumn(0).getText());
+        }
+    } catch (const std::exception &) {
+    }
+    return QString();
+}
+
+int CrowProjectDb::assistJobCountInDb(const QString &crowDbPath)
+{
+    try {
+        if (!QFileInfo::exists(crowDbPath)) return 0;
+        SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READONLY);
+        db.setBusyTimeout(5000);
+        SQLite::Statement q(db, "SELECT COUNT(*) FROM assist_jobs;");
+        if (q.executeStep()) {
+            return q.getColumn(0).getInt();
+        }
+    } catch (const std::exception &) {
+    }
+    return 0;
+}
+
+bool CrowProjectDb::upsertAssistJob(const QString &crowDbPath, const AssistJob &job, QString *errorOut)
+{
+    if (crowDbPath.trimmed().isEmpty() || job.id.trimmed().isEmpty()) {
+        return false;
+    }
+    try {
+        const QFileInfo fi(crowDbPath);
+        if (!fi.absolutePath().isEmpty()) {
+            QDir().mkpath(fi.absolutePath());
+        }
+        SQLite::Database db(crowDbPath.toUtf8().toStdString(), SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        db.setBusyTimeout(5000);
+        db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+        db.exec(
+            "CREATE TABLE IF NOT EXISTS assist_jobs ("
+            "job_id TEXT PRIMARY KEY, "
+            "state TEXT NOT NULL, "
+            "idempotency_key TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL, "
+            "job_json TEXT NOT NULL);");
+        SQLite::Transaction tx(db);
+        SQLite::Statement stmt(
+            db,
+            "INSERT OR REPLACE INTO assist_jobs(job_id, state, idempotency_key, updated_at, job_json) "
+            "VALUES (?, ?, ?, ?, ?);");
+        const QString uat = job.updatedAt.isValid()
+            ? job.updatedAt.toString(Qt::ISODate)
+            : QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        QJsonObject jo{
+            {QStringLiteral("id"), job.id},
+            {QStringLiteral("name"), job.name},
+            {QStringLiteral("taskType"), job.taskType},
+            {QStringLiteral("summary"), job.summary},
+            {QStringLiteral("state"), assistJobStateName(job.state)},
+            {QStringLiteral("creditCostCents"), job.creditCostCents},
+            {QStringLiteral("currency"), job.currency},
+            {QStringLiteral("idempotencyKey"), job.idempotencyKey},
+            {QStringLiteral("reservationConfirmed"), job.reservation.confirmed},
+            {QStringLiteral("reservationRefunded"), job.reservation.refunded},
+            {QStringLiteral("offeredOutput"), job.offeredRevision.summary},
+            {QStringLiteral("lastError"), job.lastError}
+        };
+        const QByteArray jb = QJsonDocument(jo).toJson(QJsonDocument::Compact);
+        stmt.bind(1, job.id.toUtf8().constData());
+        stmt.bind(2, assistJobStateName(job.state).toUtf8().constData());
+        stmt.bind(3, job.idempotencyKey.toUtf8().constData());
+        stmt.bind(4, uat.toUtf8().constData());
+        stmt.bind(5, jb.constData());
+        stmt.exec();
+        tx.commit();
+        return true;
+    } catch (const std::exception &ex) {
+        if (errorOut) *errorOut = QString::fromUtf8(ex.what());
+        return false;
     }
 }

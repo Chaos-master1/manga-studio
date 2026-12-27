@@ -2,6 +2,7 @@
 
 #include "DocumentModel.h"
 
+#include <QPainter>
 #include <QPainterPath>
 
 class BalloonStyleLibrary;
@@ -34,6 +35,15 @@ struct PageRenderOptions
     int activePanelIndex = -1;
     int activeBalloonIndex = -1;
     unsigned int layerMask = PageLayerAll;
+    qreal pageWidthMm = 127.0;
+    qreal pageHeightMm = 182.0;
+    const QList<MaterialAsset> *materialAssets = nullptr;
+    QString blobsRootPath;
+    bool forceGrayscaleLt = false;
+    int pageNumber = 0; // 1-based page number when > 0
+    bool showPageNumbers = false;
+    QString runningHeader;
+    bool useBlend2DCanvas = true;
 };
 
 /* Unified Manga Page Renderer shared identically between PageCanvas (viewport)
@@ -54,7 +64,8 @@ public:
         QPainter &painter,
         const QRectF &rect,
         const PanelNode &panel,
-        const ScreentoneLibrary *library);
+        const ScreentoneLibrary *library,
+        qreal pagePxPerMm = 0.0);
 
     static void renderBalloon(
         QPainter &painter,
@@ -62,6 +73,13 @@ public:
         const QRectF &pageRect,
         const PageRenderOptions &options,
         bool isSelected = false);
+
+    static bool balloonTextOverflows(const SpeechBalloonNode &balloon, const QRectF &pageRect, const PageRenderOptions &options);
+    static QString balloonEffectiveFontFamily(const SpeechBalloonNode &balloon, const PageRenderOptions &options);
+
+    static QPainter::CompositionMode layerBlendCompositionMode(LayerBlendMode mode);
+    static const LayerNode *findLayerForItem(const PageNode &page, const QString &layerId, const QString &layerName);
+    static bool isLayerAndGroupVisible(const PageNode &page, const LayerNode *layer);
 
     /* W3C JLREQ Tategumi helper (Kinsoku Shori + Tate-chu-yoko grouping) exposed for deterministic layout tests. */
     static QStringList layoutVerticalColumnsForTest(const QString &text, int maxCellsPerColumn);

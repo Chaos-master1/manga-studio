@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ai/KalidoPoseSolver.h"
+#include "../ai/LocalStoryDirector.h"
 
 #include <QDockWidget>
 #include <QImage>
@@ -11,6 +12,8 @@ class Panel3DManager;
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QTabWidget;
 class QTextEdit;
@@ -44,8 +47,8 @@ private:
     qreal m_splitRatio = 0.50;
 };
 
-/* Unified 100% Local AI Studio Dock (DirectML ONNX + Ollama + ComfyUI/sd.cpp):
- * - Tab 1: Story Director (Zero-Drawing Script -> Full Staged 3D Manga Page)
+/* Unified AI Studio Dock (DirectML ONNX + Ollama + ComfyUI/sd.cpp + DPAPI BYOK):
+ * - Tab 1: §35 Reviewable Story Beat Workspace (Propose -> Edit/Reorder -> Explicit Accept)
  * - Tab 2: Photo-to-3D-Pose (MoveNet SinglePose Thunder + KalidoPoseSolver)
  * - Tab 3: Neural Colorize, 4x Anime Upscale & Diffusion Finish + Split Diff */
 class LocalAiDock : public QDockWidget
@@ -56,19 +59,55 @@ public:
 
     void setContext(StudioSession *session, Panel3DManager *manager);
     void refreshRuntimeStatus();
-    bool triggerGeneratePage();
+
+    /* §35 Reviewable Story Beat Workspace programmatic API (also exercised by GUI test G11) */
+    bool proposeBeatCards();
+    int pendingBeatCardCount() const { return static_cast<int>(m_pendingBeats.size()); }
+    QString pendingAssistJobId() const { return m_pendingBeatJobId; }
+    QList<CrowAi::StoryBeatCard> pendingBeatCards() const { return m_pendingBeats; }
+    bool editPendingBeatCard(
+        int index,
+        const QString &newBeat,
+        const QString &newDialogue,
+        const QString &newPose,
+        const QString &newCamera);
+    bool reorderPendingBeatCard(int fromIndex, int toIndex);
+    bool applySelectedBeatHintsToActivePanel(int index);
+    bool acceptProposedBeatCards();
+    void discardProposedBeatCards();
 
 private:
     void handleDownloadModels();
-    void handleGeneratePage();
+    void handleManageByokKeys();
+    void handleProposeBeats();
+    void handleEditSelectedBeat();
+    void handleMoveBeatUp();
+    void handleMoveBeatDown();
+    void handleApplyBeatHints();
+    void handleAcceptBeats();
+    void handleDiscardBeats();
+    void refreshBeatListUi();
+
     void handleLoadPosePhoto();
     void handlePoseFromActivePanel();
     void handleApplySolvedPose();
     void handleColorizePanel();
     void handleUpscalePanel();
     void handleSdFinishPanel();
+    void handleEstimateDepth();
+    void handleSmartCutout();
+    void handleCleanupInpaint();
+    void handleExportConditioningBundle();
+    void handlePhotoToBackdrop();
     void handleAcceptAiResult();
     void handleDiscardAiResult();
+    void handleGenerateAutonomousChapter();
+    void handleApplySurgicalDirective();
+    void handleAuditContinuity();
+    void handleAutoFixContinuity();
+    void handleRunVisualCritic();
+    void handleImportMangaPage();
+    void refreshWorldStateUi();
     QImage renderCurrentPanelImage(QImage *outCharMask = nullptr) const;
     void runPosePipeline(const QImage &photo);
 
@@ -78,14 +117,26 @@ private:
     QLabel *m_statusBanner = nullptr;
     QPushButton *m_refreshBtn = nullptr;
     QPushButton *m_downloadModelsBtn = nullptr;
+    QPushButton *m_byokKeysBtn = nullptr;
+    QPushButton *m_modelHubBtn = nullptr;
     QTabWidget *m_tabs = nullptr;
 
-    /* Tab 1: Story Director */
+    /* Tab 1: §35 Reviewable Story Beat Workspace */
     QTextEdit *m_scriptEdit = nullptr;
     QComboBox *m_llmModelCombo = nullptr;
     QComboBox *m_styleCombo = nullptr;
-    QPushButton *m_generatePageBtn = nullptr;
+    QPushButton *m_proposeBeatsBtn = nullptr;
+    QListWidget *m_beatList = nullptr;
+    QPushButton *m_beatUpBtn = nullptr;
+    QPushButton *m_beatDownBtn = nullptr;
+    QPushButton *m_beatEditBtn = nullptr;
+    QPushButton *m_beatApplyHintBtn = nullptr;
+    QPushButton *m_acceptBeatsBtn = nullptr;
+    QPushButton *m_discardBeatsBtn = nullptr;
     QLabel *m_directorFeedback = nullptr;
+    QList<CrowAi::StoryBeatCard> m_pendingBeats;
+    QString m_pendingBeatJobId;
+    QString m_pendingBeatBackend;
 
     /* Tab 2: Photo-to-3D-Pose */
     QLabel *m_poseOverlayLabel = nullptr;
@@ -97,6 +148,11 @@ private:
     QPushButton *m_colorizeBtn = nullptr;
     QPushButton *m_upscaleBtn = nullptr;
     QPushButton *m_sdFinishBtn = nullptr;
+    QPushButton *m_depthBtn = nullptr;
+    QPushButton *m_cutoutBtn = nullptr;
+    QPushButton *m_inpaintBtn = nullptr;
+    QPushButton *m_exportCondBtn = nullptr;
+    QPushButton *m_photoToBackdropBtn = nullptr;
     QCheckBox *m_protectCharCheck = nullptr;
     SplitCompareWidget *m_splitCompare = nullptr;
     QLabel *m_edgeIoULabel = nullptr;
@@ -105,4 +161,17 @@ private:
     QImage m_pendingBefore;
     QImage m_pendingAfter;
     QString m_pendingProvenanceTag;
+
+    /* Tab 4: Wave 24C — MangaMind World State & Autonomous Chapter */
+    QComboBox *m_worldChapterPresetCombo = nullptr;
+    QPushButton *m_worldGenerateChapterBtn = nullptr;
+    QLineEdit *m_worldDirectiveInput = nullptr;
+    QPushButton *m_worldApplyDirectiveBtn = nullptr;
+    QLabel *m_worldDirectiveStatusLabel = nullptr;
+    QLabel *m_worldStateSummaryLabel = nullptr;
+    QPushButton *m_worldAuditBtn = nullptr;
+    QPushButton *m_worldAutoFixBtn = nullptr;
+    QPushButton *m_worldVisualCriticBtn = nullptr;
+    QPushButton *m_worldImportMangaPageBtn = nullptr;
+    QCheckBox *m_worldOptInFeedbackCheck = nullptr;
 };

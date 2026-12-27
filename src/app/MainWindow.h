@@ -10,6 +10,7 @@
 #include "library/CastLibrary.h"
 
 #include <QMainWindow>
+#include <QPointer>
 #include <memory>
 
 class QAction;
@@ -29,6 +30,8 @@ class QStackedWidget;
 class QTextEdit;
 class QTimer;
 
+class QProgressBar;
+class ExportWorker;
 class PageCanvas;
 class LocalAiDock;
 class NavigatorDock;
@@ -52,6 +55,17 @@ public:
     void loadStarterShowcaseForDemo(const QString &optionalVrmPath = QString());
     void setViewModeForDemo(int modeIndex);
     void setSkipPersistOnCloseForDemo(bool skip) { m_skipPersistOnClose = skip; }
+    void setClosePromptEnabled(bool enabled) { m_promptOnCloseEnabled = enabled; }
+    bool saveProjectToCrow(const QString &crowPath, QString *errorOut = nullptr);
+    bool openProjectFromCrow(const QString &crowPath, QString *errorOut = nullptr);
+    QString activeCrowPath() const { return m_activeProjectCrowPath; }
+    bool isDirty() const { return m_isDirty; }
+
+    bool startAsyncExport(const QList<int> &pageIndices, const ExportProfile &profile, const QString &pdfDocumentPath = QString());
+    void cancelAsyncExport();
+    bool isAsyncExportRunning() const;
+    bool lastAsyncExportSucceeded() const { return m_lastAsyncExportSucceeded; }
+    QProgressBar *exportProgressBar() const { return m_exportProgressBar; }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -59,6 +73,8 @@ protected:
 
 private:
     void polishDockTabBars();
+    void shutdownAsyncExport();
+    void handleExportBatchFinished(bool allOk, int succeededCount, int totalCount);
     void buildMenus();
     void buildStatusBar();
     void buildCanvas();
@@ -154,6 +170,10 @@ private:
     QString m_projectRootPath;
     bool m_refreshingTextDock = false;
     bool m_skipPersistOnClose = false;
+    bool m_promptOnCloseEnabled = true;
+    bool m_isDirty = false;
+    bool m_initialDockLayoutApplied = false;
+    QString m_activeProjectCrowPath;
     StudioSession *m_session = nullptr;
     PageCanvas *m_canvas = nullptr;
     QStackedWidget *m_centerStack = nullptr;
@@ -165,6 +185,7 @@ private:
     ReferenceWindow *m_referenceWindow = nullptr;
     QAction *m_viewToggle3DStage = nullptr;
     QAction *m_viewToggleAiDock = nullptr;
+    QAction *m_viewToggleBlend2D = nullptr;
     QAction *m_viewSinglePageAction = nullptr;
     QAction *m_viewSpreadAction = nullptr;
     QAction *m_viewStoryboardAction = nullptr;
@@ -183,6 +204,13 @@ private:
     QListWidget *m_historyList = nullptr;
     QListWidget *m_snapshotsList = nullptr;
     QListWidget *m_queueList = nullptr;
+    QPointer<ExportWorker> m_exportWorker;
+    QProgressBar *m_exportProgressBar = nullptr;
+    QLabel *m_exportStatusLabel = nullptr;
+    QPushButton *m_exportCancelButton = nullptr;
+    QDockWidget *m_queueDock = nullptr;
+    QList<QAction *> m_asyncExportMenuActions;
+    bool m_lastAsyncExportSucceeded = false;
     QTextEdit *m_projectText = nullptr;
     QTextEdit *m_storyText = nullptr;
     QTextEdit *m_inspectorText = nullptr;
@@ -206,6 +234,8 @@ private:
     QAction *m_viewShowDialogue = nullptr;
     QAction *m_viewShowTone = nullptr;
     QAction *m_viewShowCastLabels = nullptr;
+    QAction *m_viewSoftProofCmyk = nullptr;
+    QAction *m_viewGamutWarning = nullptr;
     QAction *m_perspOffAction = nullptr;
     QAction *m_persp1PtAction = nullptr;
     QAction *m_persp2PtAction = nullptr;
@@ -275,6 +305,7 @@ private:
     TextStyleLibrary *m_textStyleLibrary = nullptr;
     QAction *m_newCharacterAction = nullptr;
     QAction *m_newCharacterFromLibraryAction = nullptr;
+    QAction *m_openCharacterForgeAction = nullptr;
     QAction *m_generatePoseBankAction = nullptr;
     QAction *m_openCharacterInspectorAction = nullptr;
     QAction *m_removeCharacterAction = nullptr;
@@ -338,11 +369,18 @@ private:
     QComboBox *m_layerBlendCombo = nullptr;
     QSlider *m_layerOpacitySlider = nullptr;
     QLabel *m_layerOpacityLabel = nullptr;
+    QPushButton *m_layerLockAlphaBtn = nullptr;
+    QPushButton *m_layerMaskBtn = nullptr;
+    QSlider *m_brushGrainSlider = nullptr;
+    QLabel *m_brushGrainLabel = nullptr;
+    QSlider *m_brushSmoothingSlider = nullptr;
+    QLabel *m_brushSmoothingLabel = nullptr;
     QLabel *m_brushInfoLabel = nullptr;
     QList<QPushButton *> m_brushPresetButtons;
     QList<QPushButton *> m_colorSwatchButtons;
     QDockWidget *m_pagesDock = nullptr;
     QDockWidget *m_inspectorDock = nullptr;
     QDockWidget *m_historyDock = nullptr;
+    QHash<int, QAction *> m_toolActions;
     int m_selectedLayerIndex = 0;
 };

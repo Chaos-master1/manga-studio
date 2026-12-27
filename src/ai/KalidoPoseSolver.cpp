@@ -261,4 +261,97 @@ QImage KalidoPoseSolver::drawSkeletonOverlay(
     return out;
 }
 
+WholeBodySolveResult KalidoPoseSolver::solveWholeBody133(
+    const WholeBody133Keypoints &wb,
+    float minConfidence)
+{
+    WholeBodySolveResult res;
+    res.boneRotations = solveVrmPoseFromKeypoints(wb.body, minConfidence);
+    res.solvedBodyBones = static_cast<int>(res.boneRotations.size());
+
+    /* 30-Finger VRM 1.0 Anatomical Curl Solver (matches PoseEngine::buildHandPoseRotations bone names) */
+    auto jointBendDeg = [&](const Keypoint2D &a, const Keypoint2D &b, const Keypoint2D &c) -> float {
+        if (!validKp(a, minConfidence) || !validKp(b, minConfidence) || !validKp(c, minConfidence)) {
+            return 0.0f;
+        }
+        const QVector2D v1 = dir2(a, b);
+        const QVector2D v2 = dir2(b, c);
+        const float dot = std::clamp(QVector2D::dotProduct(v1, v2), -1.0f, 1.0f);
+        return clampDeg(std::acos(dot) * kRadToDeg, -15.0f, 95.0f);
+    };
+
+    auto solveHand = [&](bool isLeft, const std::array<Keypoint2D, 21> &hand) {
+        const QString side = isLeft ? QStringLiteral("left") : QStringLiteral("right");
+        const float curlSign = isLeft ? -1.0f : 1.0f;
+        struct FingerMap { const char *name; int a; int b; int c; int d; };
+        static constexpr FingerMap kFingers[5] = {
+            {"Thumb",  1,  2,  3,  4},
+            {"Index",  5,  6,  7,  8},
+            {"Middle", 9, 10, 11, 12},
+            {"Ring",  13, 14, 15, 16},
+            {"Little",17, 18, 19, 20}
+        };
+        for (const FingerMap &f : kFingers) {
+            const float prox = wb.hasHands ? jointBendDeg(hand[0], hand[f.a], hand[f.b]) : 8.0f;
+            const float inter = wb.hasHands ? jointBendDeg(hand[f.a], hand[f.b], hand[f.c]) : 12.0f;
+            const float dist = wb.hasHands ? jointBendDeg(hand[f.b], hand[f.c], hand[f.d]) : 8.0f;
+            const QString prefix = side + QString::fromLatin1(f.name);
+            pushRot(res.boneRotations, prefix + QStringLiteral("Proximal"), 0.0f, 0.0f, clampDeg(prox, -12.0f, 88.0f) * curlSign);
+            pushRot(res.boneRotations, prefix + QStringLiteral("Intermediate"), 0.0f, 0.0f, clampDeg(inter, -8.0f, 92.0f) * curlSign);
+            pushRot(res.boneRotations, prefix + QStringLiteral("Distal"), 0.0f, 0.0f, clampDeg(dist, -6.0f, 75.0f) * curlSign);
+            res.solvedFingerBones += 3;
+        }
+    };
+    if (wb.hasHands) {
+        solveHand(true, wb.leftHand);
+        solveHand(false, wb.rightHand);
+    }
+
+    /* 68-Landmark Facial Expression Solver (EAR blink, MAR surprised, smile corner lift, brow furrow) */
+    auto faceValid = [&](std::initializer_list<int> idxs) -> bool {
+        for (int idx : idxs) {
+            if (!validKp(wb.face[static_cast<size_t>(idx)], minConfidence)) return false;
+        }
+        return true;
+    };
+    if (wb.hasFace && faceValid({21, 22, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 54, 62, 66})) {
+        auto dist2 = [](const Keypoint2D &a, const Keypoint2D &b) {
+            return std::hypot(b.x - a.x, b.y - a.y);
+        };
+        const float lEyeW = std::max(1e-4f, dist2(wb.face[36], wb.face[39]));
+        const float lEyeH = 0.5f * (dist2(wb.face[37], wb.face[41]) + dist2(wb.face[38], wb.face[40]));
+        const float rEyeW = std::max(1e-4f, dist2(wb.face[42], wb.face[45]));
+        const float rEyeH = 0.5f * (dist2(wb.face[43], wb.face[47]) + dist2(wb.face[44], wb.face[46]));
+        const float ear = 0.5f * ((lEyeH / lEyeW) + (rEyeH / rEyeW));
+
+        const float mouthW = std::max(1e-4f, dist2(wb.face[48], wb.face[54]));
+        const float mouthH = dist2(wb.face[62], wb.face[66]);
+        const float mar = mouthH / mouthW;
+
+        const float mouthCornerY = 0.5f * (wb.face[48].y + wb.face[54].y);
+        const float mouthCenterY = 0.5f * (wb.face[62].y + wb.face[66].y);
+        const float smileLift = (mouthCenterY - mouthCornerY) / mouthW; // positive = corners higher than center
+
+        const float browInnerY = 0.5f * (wb.face[21].y + wb.face[22].y);
+        const float eyeCenterY = 0.5f * (wb.face[37].y + wb.face[44].y);
+        const float browGap = (eyeCenterY - browInnerY) / std::max(1e-4f, lEyeW + rEyeW);
+
+        if (ear < 0.16f) {
+            res.detectedExpression = QStringLiteral("blink");
+            res.expressionWeight = std::clamp((0.24f - ear) / 0.14f, 0.45f, 1.0f);
+        } else if (mar > 0.42f) {
+            res.detectedExpression = QStringLiteral("surprised");
+            res.expressionWeight = std::clamp((mar - 0.30f) / 0.45f, 0.45f, 1.0f);
+        } else if (smileLift > 0.08f) {
+            res.detectedExpression = QStringLiteral("happy");
+            res.expressionWeight = std::clamp(smileLift / 0.22f, 0.45f, 1.0f);
+        } else if (browGap < 0.24f) {
+            res.detectedExpression = QStringLiteral("angry");
+            res.expressionWeight = std::clamp((0.36f - browGap) / 0.22f, 0.45f, 1.0f);
+        }
+    }
+
+    return res;
+}
+
 } // namespace CrowAi

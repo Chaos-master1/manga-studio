@@ -74,7 +74,10 @@ PanelTemplateDialog::PanelTemplateDialog(PanelTemplateLibrary *library, QWidget 
 
     auto *buttonBox = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     auto *applyButton = buttonBox->addButton(QStringLiteral("Apply"), QDialogButtonBox::AcceptRole);
+    applyButton->setObjectName(QStringLiteral("panelTemplateApplyBtn"));
     auto *customizeButton = buttonBox->addButton(QStringLiteral("Customize..."), QDialogButtonBox::ActionRole);
+    customizeButton->setObjectName(QStringLiteral("panelTemplateCustomizeBtn"));
+    applyButton->setEnabled(false);
     customizeButton->setEnabled(false);
     rootLayout->addWidget(buttonBox);
 
@@ -151,6 +154,8 @@ void PanelTemplateDialog::rebuildGrid()
         preview->setTemplate(entry, entry.id == m_selectedId);
         connect(preview, &PanelTemplatePreview::clicked, this, [this, entry]() {
             m_selectedId = entry.id;
+            if (auto *ab = findChild<QPushButton *>(QStringLiteral("panelTemplateApplyBtn"))) ab->setEnabled(true);
+            if (auto *cb = findChild<QPushButton *>(QStringLiteral("panelTemplateCustomizeBtn"))) cb->setEnabled(true);
             for (PanelTemplatePreview *other : m_previews) {
                 other->setSelected(other->templateEntry().id == m_selectedId);
             }

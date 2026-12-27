@@ -1,4 +1,5 @@
 #include "ExportPipeline.h"
+#include "core/color/ColorManager.h"
 #include "PageRenderer.h"
 #include "Panel3DManager.h"
 #include "PsdExporter.h"
@@ -8,9 +9,19 @@
 #include <QCoreApplication>
 #include <QThread>
 #include <memory>
+#include <cmath>
 #include "core/log/StudioLog.h"
+#include "core/units/PageGeometry.h"
+#include "io/TiffWriter.h"
+#include "io/PngMetadata.h"
+#include "io/PdfPageBoxPatch.h"
+#include "library/BalloonStyleLibrary.h"
+#include "library/TextStyleLibrary.h"
+#include "CrowCharProfile.h"
 
 #include <QDir>
+#include <QSet>
+#include <QFontDatabase>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -19,7 +30,17 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
-#include <QPrinter>
+#include <QPdfWriter>
+#include <QPdfOutputIntent>
+#include <QColorSpace>
+#include <QPageLayout>
+#include <QMarginsF>
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 ExportPipeline::ExportPipeline(StudioSession *session, QObject *parent)
     : QObject(parent)
@@ -68,7 +89,50 @@ void ExportPipeline::setScreentoneLibrary(const ScreentoneLibrary *library)
     m_screentoneLibrary = library;
 }
 
-ExportPreflightResult ExportPipeline::runPreflight() const
+void ExportPipeline::setBalloonStyleLibrary(const BalloonStyleLibrary *library)
+{
+    m_balloonStyleLibrary = library;
+}
+
+void ExportPipeline::setTextStyleLibrary(const TextStyleLibrary *library)
+{
+    m_textStyleLibrary = library;
+}
+
+void ExportPipeline::setProjectBlobsRoot(const QString &path)
+{
+    m_projectBlobsRoot = path;
+}
+
+void ExportPipeline::setCancelFlag(const std::atomic<bool> *flag)
+{
+    m_cancelFlag = flag;
+}
+
+QString ExportPipeline::outputFilePathFor(const ExportProfile &profile, int pageIndex)
+{
+    QString ext = QStringLiteral("png");
+    if (profile.format == ExportFormat::Tiff) ext = QStringLiteral("tiff");
+    else if (profile.format == ExportFormat::Pdf) ext = QStringLiteral("pdf");
+    else if (profile.format == ExportFormat::Psd) ext = QStringLiteral("psd");
+    else if (profile.format == ExportFormat::Jpeg) ext = QStringLiteral("jpg");
+    const QString dir = profile.outputDirectory.isEmpty() ? QDir::currentPath() : profile.outputDirectory;
+    if (profile.outputFileName.isEmpty()) {
+        const QString defaultFile = QStringLiteral("page_%1.%2").arg(pageIndex + 1, 3, 10, QChar('0')).arg(ext);
+        return QDir(dir).filePath(defaultFile);
+    }
+    const QFileInfo fi(profile.outputFileName);
+    const QString base = fi.isAbsolute() ? profile.outputFileName : QDir(dir).filePath(profile.outputFileName);
+    if (profile.exportAllPages && profile.format != ExportFormat::Pdf) {
+        const QFileInfo bfi(base);
+        const QString suffix = bfi.suffix().isEmpty() ? ext : bfi.suffix();
+        return QDir(bfi.absolutePath()).filePath(
+            QStringLiteral("%1_%2.%3").arg(bfi.completeBaseName()).arg(pageIndex + 1, 3, 10, QChar('0')).arg(suffix));
+    }
+    return base;
+}
+
+ExportPreflightResult ExportPipeline::runPreflight(const ExportProfile &profile) const
 {
     ExportPreflightResult result;
     if (!m_session && !m_hasSnapshot) {
@@ -80,32 +144,115 @@ ExportPreflightResult ExportPipeline::runPreflight() const
     const ProjectDocument &doc = document();
     result.totalPages = doc.pages.size();
 
+    PageRenderOptions measureOpts;
+    measureOpts.textStyleLibrary = m_textStyleLibrary
+        ? m_textStyleLibrary : (m_session ? m_session->textStyleLibrary() : nullptr);
+    measureOpts.balloonStyleLibrary = m_balloonStyleLibrary
+        ? m_balloonStyleLibrary : (m_session ? m_session->balloonStyleLibrary() : nullptr);
+    measureOpts.burnText = true;
+
+    const QSizeF canvasMm = PageGeometry::canvasSizeMm(doc.pageSpec);
+    const double aspectHOverW = canvasMm.width() > 0.0 ? canvasMm.height() / canvasMm.width() : 1.432;
+    const QRectF refPageRect(0.0, 0.0, 720.0, 720.0 * aspectHOverW);
+    const bool guiAvailable = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr;
+    QSet<QString> installedFamiliesLower;
+    if (guiAvailable) {
+        for (const QString &fam : QFontDatabase::families()) installedFamiliesLower.insert(fam.toLower());
+    }
+    QMap<QString, int> missingFontCounts;
+
+    int webtoonColor3DCount = 0;
+    int stylePackDivergedCount = 0;
+    int staleBakedCount = 0;
+    int lookUpdateAvailableCount = 0;
+    const StyleFormPack &sp = doc.styleFormPack;
     for (const PageNode &page : doc.pages) {
         for (const PanelNode &panel : page.panels) {
             if (panel.beat.isEmpty()) result.panelsWithNoBeats++;
             if (panel.dialogue.isEmpty() && panel.balloons.isEmpty()) result.panelsWithEmptyDialogue++;
             if (panel.objects.isEmpty() && panel.strokes.isEmpty() && panel.balloons.isEmpty()) result.panelsWithNoObjects++;
+            if (panel.scene3d.enabled && !panel.scene3d.bluePencilDraftMode && panel.scene3d.lt.styleMode == 2) {
+                ++webtoonColor3DCount;
+            }
+            if (panel.scene3d.enabled && Panel3DManager::isBakeStale(panel.scene3d)) {
+                ++staleBakedCount;
+            }
+            if (panel.scene3d.enabled) {
+                for (const Panel3DCharacter &ch : panel.scene3d.characters) {
+                    if (CrowCharProfile::hasNewerLookVersion(doc, ch)) ++lookUpdateAvailableCount;
+                }
+            }
+            if (panel.scene3d.enabled && sp.locked) {
+                const PanelLtSettings &lt = panel.scene3d.lt;
+                const bool diverged = panel.scene3d.overrideStylePack
+                    || lt.styleMode != sp.ltStyleMode
+                    || qAbs(lt.lineThickness - sp.lineThickness) > 0.02
+                    || qAbs(lt.screentoneDensity - sp.screentoneDensity) > 0.02
+                    || qAbs(lt.screentonePitchPx - sp.screentonePitchPx) > 0.05
+                    || qAbs(lt.screentoneAngleDeg - sp.screentoneAngleDeg) > 0.1
+                    || lt.toneBands != sp.toneBands;
+                if (diverged) ++stylePackDivergedCount;
+            }
             for (const SpeechBalloonNode &balloon : panel.balloons) {
                 if (balloon.text.isEmpty()) result.balloonsWithEmptyText++;
                 if (!balloon.text.isEmpty() && !canBurnText()) result.textNotBurned = true;
+                if (!balloon.text.trimmed().isEmpty() && PageRenderer::balloonTextOverflows(balloon, refPageRect, measureOpts)) {
+                    ++result.balloonsOverflowing;
+                }
+                if (guiAvailable && !balloon.text.trimmed().isEmpty()) {
+                    const QString fam = PageRenderer::balloonEffectiveFontFamily(balloon, measureOpts);
+                    if (!fam.trimmed().isEmpty() && !installedFamiliesLower.contains(fam.toLower())) {
+                        missingFontCounts[fam] = missingFontCounts.value(fam, 0) + 1;
+                    }
+                }
             }
         }
     }
 
     if (result.totalPages == 0) {
-        result.passed = false;
         result.errors.append(QStringLiteral("No pages to export."));
+    }
+    if (profile.dpi <= 0) {
+        result.errors.append(QStringLiteral("Export DPI must be a positive integer (got %1).").arg(profile.dpi));
     }
     if (result.panelsWithNoBeats > 0) {
         result.warnings.append(QStringLiteral("%1 panel(s) have no beat description.").arg(result.panelsWithNoBeats));
     }
+    if (result.panelsWithEmptyDialogue > 0) {
+        result.warnings.append(QStringLiteral("%1 panel(s) have no dialogue.").arg(result.panelsWithEmptyDialogue));
+    }
+    if (result.panelsWithNoObjects > 0) {
+        result.warnings.append(QStringLiteral("%1 panel(s) have no 2D objects, strokes, or balloons (3D-only panels may appear here).")
+            .arg(result.panelsWithNoObjects));
+    }
     if (result.balloonsWithEmptyText > 0) {
         result.warnings.append(QStringLiteral("%1 balloon(s) have empty text.").arg(result.balloonsWithEmptyText));
     }
+    if (result.balloonsOverflowing > 0) {
+        result.warnings.append(QStringLiteral("%1 balloon(s) have text overflow (text exceeds balloon interior).").arg(result.balloonsOverflowing));
+    }
+    for (auto it = missingFontCounts.cbegin(); it != missingFontCounts.cend(); ++it) {
+        result.warnings.append(QStringLiteral("Font family '%1' is not installed on this machine (%2 balloon(s)); Qt fallback will be used when burning text.")
+            .arg(it.key()).arg(it.value()));
+    }
+    if (profile.colorMode == ColorMode::Grayscale && webtoonColor3DCount > 0) {
+        result.warnings.append(QStringLiteral("%1 Webtoon-color 3D panel(s) converted to grayscale for monochrome print profile.").arg(webtoonColor3DCount));
+    }
+    if (stylePackDivergedCount > 0) {
+        result.warnings.append(QStringLiteral("%1 3D panel(s) diverge from locked StyleFormPack '%2' (explicit override or custom LT values).")
+            .arg(stylePackDivergedCount).arg(sp.name));
+    }
+    if (staleBakedCount > 0) {
+        result.warnings.append(QStringLiteral("%1 Baked 3D panel(s) have stale raster bakes (3D settings changed since last bake).").arg(staleBakedCount));
+    }
+    if (lookUpdateAvailableCount > 0) {
+        result.warnings.append(QStringLiteral("%1 3D character instance(s) have Update Look Available (newer Look version than pinned characterVersionTag).").arg(lookUpdateAvailableCount));
+    }
     if (result.textNotBurned) {
-        result.warnings.append(QStringLiteral("Text is not burned into images. Ensure fonts are installed on the target system."));
+        result.warnings.append(QStringLiteral("Balloon text will not be burned into pixels in this runtime (GUI font engine unavailable); run export from the Crow Studio application to burn text."));
     }
 
+    result.passed = result.errors.isEmpty();
     return result;
 }
 
@@ -114,12 +261,18 @@ QImage ExportPipeline::renderPage(int pageIndex, int widthPx, int heightPx) cons
     return renderPageContent(pageIndex, widthPx, heightPx);
 }
 
-QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightPx) const
+QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightPx, int dpi, bool forceGrayscaleLt) const
 {
+    const ProjectDocument &doc = document();
+    const QSizeF canvasMm = PageGeometry::canvasSizeMm(doc.pageSpec);
     QImage image(widthPx, heightPx, QImage::Format_ARGB32);
     image.fill(Qt::white);
 
-    const ProjectDocument &doc = document();
+    const qreal effDpi = dpi > 0 ? static_cast<qreal>(dpi)
+        : (canvasMm.width() > 0.0 ? (static_cast<qreal>(widthPx) * 25.4 / canvasMm.width()) : 96.0);
+    image.setDotsPerMeterX(static_cast<int>(std::lround(effDpi * 1000.0 / 25.4)));
+    image.setDotsPerMeterY(static_cast<int>(std::lround(effDpi * 1000.0 / 25.4)));
+
     if (pageIndex < 0 || pageIndex >= doc.pages.size()) {
         return image;
     }
@@ -133,19 +286,17 @@ QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightP
         }
     }
 
-    /* Direct3D 11 immediate device context is single-threaded: when running headless
-     * (without m_panel3DManager) or on a background ExportWorker thread, instantiate
-     * a thread-local Panel3DManager so hardware/WARP 3D LT panels export cleanly. */
-    std::unique_ptr<Panel3DManager> workerLocalMgr;
+    /* Reuse one warm Panel3DManager across all pages in this pipeline instance, and honor a
+     * caller-supplied worker manager even on worker threads. */
     Panel3DManager *activeMgr = m_panel3DManager;
-    const bool onMainThread = QCoreApplication::instance()
-        && (QThread::currentThread() == QCoreApplication::instance()->thread());
-    if (has3DPanels && (!activeMgr || !onMainThread)) {
-        workerLocalMgr = std::make_unique<Panel3DManager>();
-        if (activeMgr && !activeMgr->projectBlobsRoot().isEmpty()) {
-            workerLocalMgr->setProjectBlobsRoot(activeMgr->projectBlobsRoot());
+    if (has3DPanels && !activeMgr) {
+        if (!m_ownedRenderManager) {
+            m_ownedRenderManager = std::make_unique<Panel3DManager>();
         }
-        activeMgr = workerLocalMgr.get();
+        if (!m_projectBlobsRoot.isEmpty()) {
+            m_ownedRenderManager->setProjectBlobsRoot(m_projectBlobsRoot);
+        }
+        activeMgr = m_ownedRenderManager.get();
     }
 
     PageRenderOptions opts;
@@ -153,12 +304,24 @@ QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightP
     opts.screentoneLibrary = m_screentoneLibrary
         ? m_screentoneLibrary
         : (m_session ? m_session->screentoneLibrary() : nullptr);
-    opts.balloonStyleLibrary = m_session ? m_session->balloonStyleLibrary() : nullptr;
-    opts.textStyleLibrary = m_session ? m_session->textStyleLibrary() : nullptr;
+    opts.balloonStyleLibrary = m_balloonStyleLibrary
+        ? m_balloonStyleLibrary
+        : (m_session ? m_session->balloonStyleLibrary() : nullptr);
+    opts.textStyleLibrary = m_textStyleLibrary
+        ? m_textStyleLibrary
+        : (m_session ? m_session->textStyleLibrary() : nullptr);
     opts.panel3DManager = activeMgr;
+    opts.pageWidthMm = canvasMm.width();
+    opts.pageHeightMm = canvasMm.height();
+    opts.materialAssets = &doc.materialAssets;
     opts.forExport = true;
     opts.burnText = canBurnText();
     opts.showGuidesAndMeta = false;
+    opts.forceGrayscaleLt = forceGrayscaleLt;
+    opts.blobsRootPath = activeMgr ? activeMgr->projectBlobsRoot() : m_projectBlobsRoot;
+    opts.pageNumber = pageIndex + 1;
+    opts.showPageNumbers = doc.pageSpec.showPageNumbers;
+    opts.runningHeader = doc.pageSpec.runningHeader;
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -167,30 +330,37 @@ QImage ExportPipeline::renderPageContent(int pageIndex, int widthPx, int heightP
     return image;
 }
 
-void ExportPipeline::drawBleedSafeTrim(QImage &image, int pageIndex) const
+void ExportPipeline::drawCropMarksIfEnabled(QImage &image) const
 {
-    Q_UNUSED(pageIndex);
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    const ProjectDocument &doc = document();
+    const PageSpec &spec = doc.pageSpec;
+    if (!spec.showCropMarks || image.isNull()) {
+        return;
+    }
+    /* Black hairline crop marks outside trim corners (only when user explicitly enables them). */
+    const QSizeF canvasMm = PageGeometry::canvasSizeMm(spec);
+    const QRectF trimMm = PageGeometry::trimRectMm(spec);
+    const qreal pxPerMm = image.width() / qMax(1.0, canvasMm.width());
+    const qreal lenPx = qMax(6.0, 2.0 * pxPerMm);
+    const qreal gapPx = qMax(1.5, 0.4 * pxPerMm);
 
-    const int w = image.width();
-    const int h = image.height();
-    const qreal dpiScale = image.dotsPerMeterX() / 39.37;
-
-    const int bleedPx = static_cast<int>(5.0 / 25.4 * dpiScale);
-    const int safePx = static_cast<int>(5.0 / 25.4 * dpiScale);
-    const int trimPx = static_cast<int>(3.0 / 25.4 * dpiScale);
-
-    painter.setPen(QPen(QColor(255, 0, 0, 128), 1, Qt::DashLine));
-    painter.drawRect(trimPx, trimPx, w - 2 * trimPx, h - 2 * trimPx);
-
-    painter.setPen(QPen(QColor(0, 128, 255, 128), 1, Qt::DashLine));
-    painter.drawRect(safePx, safePx, w - 2 * safePx, h - 2 * safePx);
-
-    painter.setPen(QPen(QColor(0, 200, 0, 64), 1, Qt::DotLine));
-    painter.drawRect(bleedPx, bleedPx, w - 2 * bleedPx, h - 2 * bleedPx);
-
-    painter.end();
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(QPen(Qt::black, qMax(1.0, pxPerMm * 0.12)));
+    auto markCorner = [&](qreal x, qreal y, qreal sx, qreal sy) {
+        p.drawLine(QPointF(x, y + sy * gapPx), QPointF(x, y + sy * (gapPx + lenPx)));
+        p.drawLine(QPointF(x + sx * gapPx, y), QPointF(x + sx * (gapPx + lenPx), y));
+    };
+    const qreal xL = trimMm.left() * pxPerMm;
+    const qreal xR = trimMm.right() * pxPerMm;
+    const qreal yT = trimMm.top() * pxPerMm;
+    const qreal yB = trimMm.bottom() * pxPerMm;
+    markCorner(xL, yT, -1.0, -1.0);
+    markCorner(xR, yT, 1.0, -1.0);
+    markCorner(xL, yB, -1.0, 1.0);
+    markCorner(xR, yB, 1.0, 1.0);
+    Q_UNUSED(image);
+    Q_UNUSED(canvasMm);
 }
 
 bool ExportPipeline::exportPage(int pageIndex, const ExportProfile &profile, QString *errorMessage)
@@ -201,135 +371,110 @@ bool ExportPipeline::exportPage(int pageIndex, const ExportProfile &profile, QSt
         return false;
     }
 
-    const int widthPx = static_cast<int>(mangaWidthMm() * profile.dpi / 25.4);
-    const int heightPx = static_cast<int>(mangaHeightMm() * profile.dpi / 25.4);
+    const QSizeF canvasMm = PageGeometry::canvasSizeMm(doc.pageSpec);
+    const QSizeF pxSz = PageGeometry::canvasSizePx(doc.pageSpec, qMax(1, profile.dpi));
+    const int widthPx = static_cast<int>(pxSz.width());
+    const int heightPx = static_cast<int>(pxSz.height());
+    (void)canvasMm;
 
-    QDir outputDir(profile.outputDirectory);
-    if (!outputDir.exists()) {
-        outputDir.mkpath(QStringLiteral("."));
+    auto resolvePath = [&]() -> QString {
+        const QString p = outputFilePathFor(profile, pageIndex);
+        QDir().mkpath(QFileInfo(p).absolutePath());
+        return p;
+    };
+
+    if (profile.format == ExportFormat::Pdf) {
+        const QString filePath = resolvePath();
+        return exportPdfPages({pageIndex}, profile, filePath, errorMessage);
     }
 
-    const QString pageName = QString("page_%1").arg(pageIndex + 1, 3, 10, QChar('0'));
-    QString filePath;
-
     if (profile.format == ExportFormat::Psd) {
-        filePath = outputDir.filePath(pageName + QStringLiteral(".psd"));
+        const QString filePath = resolvePath();
         const PageNode &page = doc.pages[pageIndex];
         bool has3DPanels = false;
         for (const PanelNode &panel : page.panels) {
-            if (panel.scene3d.enabled) {
-                has3DPanels = true;
-                break;
-            }
+            if (panel.scene3d.enabled) { has3DPanels = true; break; }
         }
-        std::unique_ptr<Panel3DManager> workerLocalMgr;
         Panel3DManager *activeMgr = m_panel3DManager;
-        const bool onMainThread = QCoreApplication::instance()
-            && (QThread::currentThread() == QCoreApplication::instance()->thread());
-        if (has3DPanels && (!activeMgr || !onMainThread)) {
-            workerLocalMgr = std::make_unique<Panel3DManager>();
-            if (activeMgr && !activeMgr->projectBlobsRoot().isEmpty()) {
-                workerLocalMgr->setProjectBlobsRoot(activeMgr->projectBlobsRoot());
-            }
-            activeMgr = workerLocalMgr.get();
+        if (has3DPanels && !activeMgr) {
+            if (!m_ownedRenderManager) m_ownedRenderManager = std::make_unique<Panel3DManager>();
+            if (!m_projectBlobsRoot.isEmpty()) m_ownedRenderManager->setProjectBlobsRoot(m_projectBlobsRoot);
+            activeMgr = m_ownedRenderManager.get();
         }
         PageRenderOptions opts;
         opts.view = &doc.view;
-        opts.screentoneLibrary = m_screentoneLibrary
-            ? m_screentoneLibrary
-            : (m_session ? m_session->screentoneLibrary() : nullptr);
-        opts.balloonStyleLibrary = m_session ? m_session->balloonStyleLibrary() : nullptr;
-        opts.textStyleLibrary = m_session ? m_session->textStyleLibrary() : nullptr;
+        opts.screentoneLibrary = m_screentoneLibrary ? m_screentoneLibrary : (m_session ? m_session->screentoneLibrary() : nullptr);
+        opts.balloonStyleLibrary = m_balloonStyleLibrary ? m_balloonStyleLibrary : (m_session ? m_session->balloonStyleLibrary() : nullptr);
+        opts.textStyleLibrary = m_textStyleLibrary ? m_textStyleLibrary : (m_session ? m_session->textStyleLibrary() : nullptr);
         opts.panel3DManager = activeMgr;
+        opts.pageWidthMm = canvasMm.width();
+        opts.pageHeightMm = canvasMm.height();
+        opts.materialAssets = &doc.materialAssets;
         opts.forExport = true;
         opts.burnText = canBurnText();
         opts.showGuidesAndMeta = false;
+        opts.forceGrayscaleLt = (profile.colorMode == ColorMode::Grayscale);
+        opts.blobsRootPath = activeMgr ? activeMgr->projectBlobsRoot() : m_projectBlobsRoot;
+        opts.pageNumber = pageIndex + 1;
+        opts.showPageNumbers = doc.pageSpec.showPageNumbers;
+        opts.runningHeader = doc.pageSpec.runningHeader;
         return PsdExporter::exportLayeredPage(page, widthPx, heightPx, static_cast<double>(profile.dpi), opts, filePath, errorMessage);
     }
 
-    QImage image = renderPageContent(pageIndex, widthPx, heightPx);
+    QImage image = renderPageContent(pageIndex, widthPx, heightPx, profile.dpi, profile.colorMode == ColorMode::Grayscale);
     if (image.isNull()) {
         if (errorMessage) *errorMessage = QStringLiteral("Failed to render page %1.").arg(pageIndex + 1);
         return false;
     }
-
-    if (profile.trimMarginMm > 0 || profile.bleedMarginMm > 0 || profile.safeMarginMm > 0) {
-        drawBleedSafeTrim(image, pageIndex);
+    if (doc.pageSpec.showCropMarks) {
+        drawCropMarksIfEnabled(image);
     }
 
     if (profile.format == ExportFormat::Png) {
-        filePath = outputDir.filePath(pageName + QStringLiteral(".png"));
-        if (!image.save(filePath, "PNG") && !Render3D::WicImageCodec::savePng(image, filePath, errorMessage)) {
-            if (errorMessage && errorMessage->isEmpty()) {
-                *errorMessage = QStringLiteral("Failed to save PNG to %1.").arg(filePath);
-            }
-            return false;
-        }
-    } else if (profile.format == ExportFormat::Pdf) {
-        filePath = outputDir.filePath(pageName + QStringLiteral(".pdf"));
-        QImage exportImage = image;
+        const QString filePath = resolvePath();
+        QImage outImg = image;
         if (profile.colorMode == ColorMode::Grayscale) {
-            exportImage = convertToGrayscale(image);
+            outImg = convertToGrayscale(image).convertToFormat(QImage::Format_ARGB32);
         }
-        QPrinter printer(QPrinter::HighResolution);
-        printer.setOutputFormat(QPrinter::PdfFormat);
-        printer.setOutputFileName(filePath);
-        printer.setPageSize(QPageSize(QSizeF(mangaWidthMm(), mangaHeightMm()), QPageSize::Millimeter));
-        QPainter pdfPainter(&printer);
-        pdfPainter.drawImage(QRectF(0, 0, printer.width(), printer.height()), exportImage);
-        pdfPainter.end();
-    } else if (profile.format == ExportFormat::Tiff) {
-        filePath = outputDir.filePath(pageName + QStringLiteral(".tiff"));
-        QImage exportImage = image;
+        outImg.setDotsPerMeterX(image.dotsPerMeterX());
+        outImg.setDotsPerMeterY(image.dotsPerMeterY());
+        return PngMetadata::writePngWithDpi(outImg, filePath, profile.dpi, errorMessage);
+    }
+    if (profile.format == ExportFormat::Jpeg) {
+        const QString filePath = resolvePath();
+        QImage outImg = image;
         if (profile.colorMode == ColorMode::Grayscale) {
-            exportImage = convertToGrayscale(image);
-        } else if (profile.colorMode == ColorMode::Cmyk) {
-            exportImage = convertToCmyk(image);
+            outImg = convertToGrayscale(image).convertToFormat(QImage::Format_RGB32);
+        } else {
+            outImg = image.convertToFormat(QImage::Format_RGB32);
         }
-        if (!saveTiff(exportImage, filePath, profile.colorMode)) {
-            if (errorMessage) *errorMessage = QStringLiteral("Failed to save TIFF to %1.").arg(filePath);
-            return false;
-        }
+        return Render3D::WicImageCodec::saveJpeg(outImg, filePath, 92, errorMessage);
+    }
+    if (profile.format == ExportFormat::Tiff) {
+        const QString filePath = resolvePath();
+        const QByteArray iccBytes = !profile.colorProfile.trimmed().isEmpty()
+            ? ColorManager::loadIccProfileBytes(profile.colorProfile)
+            : QByteArray();
+        return TiffWriter::write(image, filePath, profile.colorMode, profile.dpi, errorMessage, iccBytes, profile.colorProfile);
     }
 
-    return true;
+    if (errorMessage) *errorMessage = QStringLiteral("Unsupported export format.");
+    return false;
 }
 
 QImage ExportPipeline::convertToCmyk(const QImage &rgbImage)
 {
     if (rgbImage.isNull()) return QImage();
-
-    QImage cmykImage(rgbImage.width(), rgbImage.height(), QImage::Format_ARGB32);
-    for (int y = 0; y < rgbImage.height(); ++y) {
-        const QRgb *rgbLine = reinterpret_cast<const QRgb *>(rgbImage.scanLine(y));
-        QRgb *cmykLine = reinterpret_cast<QRgb *>(cmykImage.scanLine(y));
-        for (int x = 0; x < rgbImage.width(); ++x) {
-            const QRgb rgb = rgbLine[x];
-            const qreal r = qRed(rgb) / 255.0;
-            const qreal g = qGreen(rgb) / 255.0;
-            const qreal b = qBlue(rgb) / 255.0;
-
-            qreal c = 1.0 - r;
-            qreal m = 1.0 - g;
-            qreal y_ = 1.0 - b;
-            qreal k = qMin(c, qMin(m, y_));
-
-            if (k < 1.0) {
-                c = (c - k) / (1.0 - k);
-                m = (m - k) / (1.0 - k);
-                y_ = (y_ - k) / (1.0 - k);
-            } else {
-                c = m = y_ = 0.0;
-            }
-
-            const int cByte = qRound(c * 255);
-            const int mByte = qRound(m * 255);
-            const int yByte = qRound(y_ * 255);
-            const int kByte = qRound(k * 255);
-            cmykLine[x] = qRgba(cByte, mByte, yByte, kByte);
+    const QImage cmyk8 = ColorManager::rgbToCmyk8888(rgbImage, QString(), ColorManager::RenderingIntent::RelativeColorimetric, true);
+    QImage packed(cmyk8.width(), cmyk8.height(), QImage::Format_ARGB32);
+    for (int y = 0; y < cmyk8.height(); ++y) {
+        const uchar *s = cmyk8.constScanLine(y);
+        QRgb *d = reinterpret_cast<QRgb *>(packed.scanLine(y));
+        for (int x = 0; x < cmyk8.width(); ++x) {
+            d[x] = qRgba(s[x * 4 + 0], s[x * 4 + 1], s[x * 4 + 2], s[x * 4 + 3]);
         }
     }
-    return cmykImage;
+    return packed;
 }
 
 QImage ExportPipeline::convertToGrayscale(const QImage &rgbImage)
@@ -338,101 +483,39 @@ QImage ExportPipeline::convertToGrayscale(const QImage &rgbImage)
     return rgbImage.convertToFormat(QImage::Format_Grayscale8);
 }
 
-bool ExportPipeline::saveTiff(const QImage &image, const QString &filePath, ColorMode colorMode)
+bool ExportPipeline::saveTiff(const QImage &image, const QString &filePath, ColorMode colorMode, int dpi)
 {
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-
-    /* Minimal TIFF writer: single IFD, no compression (uncompressed), stripped */
-    const int width = image.width();
-    const int height = image.height();
-    const int samplesPerPixel = (colorMode == ColorMode::Cmyk) ? 4 : 1;
-    const int bitsPerSample = 8;
-    const int bytesPerRow = width * samplesPerPixel;
-    const int stripSize = bytesPerRow * height;
-    const int photometric = (colorMode == ColorMode::Cmyk) ? 5 /* CMYK */ : 1 /* MinIsBlack */;
-
-    /* TIFF header */
-    QDataStream stream(&file);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    stream << quint8(0x49) << quint8(0x49); /* little-endian magic */
-    stream << quint16(42); /* TIFF magic */
-    stream << quint32(8); /* IFD offset */
-
-    /* IFD entries */
-    struct TiffEntry {
-        quint16 tag;
-        quint16 type;
-        quint32 count;
-        quint32 value;
-    };
-
-    const int numEntries = 10;
-    const int ifdSize = 2 + numEntries * 12 + 4;
-    const int dataOffset = 8 + ifdSize;
-
-    stream << quint16(numEntries);
-
-    auto writeEntry = [&](quint16 tag, quint16 type, quint32 count, quint32 value) {
-        stream << tag << type << count << value;
-    };
-
-    writeEntry(256, 3, 1, width);                /* ImageWidth */
-    writeEntry(257, 3, 1, height);             /* ImageLength */
-    writeEntry(258, 3, 1, bitsPerSample);      /* BitsPerSample */
-    writeEntry(259, 3, 1, 1);                   /* Compression = None */
-    writeEntry(262, 3, 1, photometric);         /* PhotometricInterpretation */
-    writeEntry(273, 4, 1, dataOffset);          /* StripOffsets */
-    writeEntry(277, 3, 1, samplesPerPixel);     /* SamplesPerPixel */
-    writeEntry(278, 4, 1, height);               /* RowsPerStrip */
-    writeEntry(279, 4, 1, stripSize);            /* StripByteCounts */
-    writeEntry(282, 5, 1, 8 + ifdSize - 8);     /* XResolution (placeholder) */
-
-    stream << quint32(0); /* next IFD offset = 0 */
-
-    /* Write resolution data (RATIONAL: 2x32-bit) */
-    stream << quint32(72) << quint32(1); /* 72 dpi */
-    stream << quint32(72) << quint32(1); /* 72 dpi */
-
-    /* Write pixel data */
-    for (int y = 0; y < height; ++y) {
-        const uchar *line = image.scanLine(y);
-        for (int x = 0; x < width; ++x) {
-            if (colorMode == ColorMode::Cmyk) {
-                const QRgb cmyk = reinterpret_cast<const QRgb *>(line)[x];
-                file.putChar(qRed(cmyk));
-                file.putChar(qGreen(cmyk));
-                file.putChar(qBlue(cmyk));
-                file.putChar(qAlpha(cmyk));
-            } else {
-                file.putChar(line[x]);
-            }
-        }
-    }
-
-    file.close();
-    return true;
+    return TiffWriter::write(image, filePath, colorMode, dpi > 0 ? dpi : 600, nullptr);
 }
 
 bool ExportPipeline::exportAllPages(const ExportProfile &profile, QString *errorMessage)
 {
     const ProjectDocument &doc = document();
-    QList<int> pagesToExport;
+    if (profile.format == ExportFormat::Pdf) {
+        const QString dir = profile.outputDirectory.isEmpty() ? QDir::currentPath() : profile.outputDirectory;
+        const QString pdfTarget = !profile.outputFileName.isEmpty()
+            ? (QFileInfo(profile.outputFileName).isAbsolute()
+                ? profile.outputFileName
+                : QDir(dir).filePath(profile.outputFileName))
+            : QDir(dir).filePath(QStringLiteral("chapter.pdf"));
+        QDir().mkpath(QFileInfo(pdfTarget).absolutePath());
+        return exportPdfDocument(profile, pdfTarget, errorMessage);
+    }
 
+    QList<int> pagesToExport;
     if (profile.exportAllPages) {
-        for (int i = 0; i < doc.pages.size(); ++i) {
-            pagesToExport.append(i);
-        }
+        for (int i = 0; i < doc.pages.size(); ++i) pagesToExport.append(i);
     } else {
         pagesToExport = profile.selectedPageIndices;
     }
 
     for (int i = 0; i < pagesToExport.size(); ++i) {
-        Q_EMIT exportProgress(i + 1, pagesToExport.size(),
-            QString("Page %1").arg(pagesToExport[i] + 1));
-
+        if (m_cancelFlag && m_cancelFlag->load()) {
+            if (errorMessage) *errorMessage = QStringLiteral("Export cancelled.");
+            Q_EMIT exportFinished(false, QString());
+            return false;
+        }
+        Q_EMIT exportProgress(i + 1, pagesToExport.size(), QString("Page %1").arg(pagesToExport[i] + 1));
         if (!exportPage(pagesToExport[i], profile, errorMessage)) {
             Q_EMIT exportFinished(false, QString());
             return false;
@@ -441,4 +524,184 @@ bool ExportPipeline::exportAllPages(const ExportProfile &profile, QString *error
 
     Q_EMIT exportFinished(true, profile.outputDirectory);
     return true;
+}
+
+
+namespace
+{
+QImage toCmyk8888ForPrint(const QImage &image, const QString &cmykProfilePath)
+{
+    return ColorManager::rgbToCmyk8888(image, cmykProfilePath, ColorManager::RenderingIntent::RelativeColorimetric, true);
+}
+}
+
+bool ExportPipeline::exportPdfPages(const QList<int> &pageIndices, const ExportProfile &profile, const QString &filePath, QString *errorMessage)
+{
+    if (pageIndices.isEmpty() || filePath.trimmed().isEmpty()) {
+        if (errorMessage) *errorMessage = QStringLiteral("No pages selected for PDF export.");
+        return false;
+    }
+    const ProjectDocument &doc = document();
+    const QSizeF canvasMm = PageGeometry::canvasSizeMm(doc.pageSpec);
+    const QSizeF pxSz = PageGeometry::canvasSizePx(doc.pageSpec, qMax(1, profile.dpi));
+    const int wPx = static_cast<int>(pxSz.width());
+    const int hPx = static_cast<int>(pxSz.height());
+
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    const QString workPath = filePath + QStringLiteral(".part");
+    QFile::remove(workPath);
+
+    QPdfWriter writer(workPath);
+    writer.setPdfVersion(QPdfWriter::PdfVersion_1_4); // avoids /UserUnit scaling ambiguity on page boxes
+    writer.setTitle(doc.title);
+    writer.setCreator(QStringLiteral("Crow Studio"));
+    const QPageSize pageSize(canvasMm, QPageSize::Millimeter, QString(), QPageSize::ExactMatch);
+    const QPageLayout layout(pageSize, QPageLayout::Portrait,
+                             QMarginsF(0.0, 0.0, 0.0, 0.0), QPageLayout::Millimeter,
+                             QMarginsF(0.0, 0.0, 0.0, 0.0));
+    writer.setPageLayout(layout);
+    if (!writer.pageLayout().isEquivalentTo(layout)) {
+        writer.setPageSize(pageSize);
+        writer.setPageMargins(QMarginsF(0.0, 0.0, 0.0, 0.0), QPageLayout::Millimeter);
+    }
+    writer.setResolution(qMax(72, profile.dpi));
+    writer.setColorModel(profile.colorMode == ColorMode::Cmyk
+        ? QPdfWriter::ColorModel::CMYK
+        : (profile.colorMode == ColorMode::Grayscale ? QPdfWriter::ColorModel::Grayscale : QPdfWriter::ColorModel::RGB));
+
+    QByteArray pdfIntentIcc;
+    QString pdfIntentDesc;
+    int pdfIntentChannels = (profile.colorMode == ColorMode::Cmyk) ? 4 : (profile.colorMode == ColorMode::Rgb ? 3 : 1);
+    {
+        QString iccPath = profile.colorProfile;
+        if (iccPath.trimmed().isEmpty() && profile.colorMode == ColorMode::Cmyk) {
+            iccPath = ColorManager::defaultCmykProfilePath();
+        }
+        pdfIntentIcc = !iccPath.trimmed().isEmpty()
+            ? ColorManager::loadIccProfileBytes(iccPath)
+            : QByteArray();
+        if (!pdfIntentIcc.isEmpty()) {
+            pdfIntentDesc = ColorManager::describeIccProfile(pdfIntentIcc);
+            if (pdfIntentDesc.isEmpty()) pdfIntentDesc = QFileInfo(iccPath).completeBaseName();
+        }
+    }
+
+    QPainter painter;
+    if (!painter.begin(&writer)) {
+        if (errorMessage) *errorMessage = QStringLiteral("Failed to initialize QPdfWriter painter for %1.").arg(filePath);
+        QFile::remove(workPath);
+        return false;
+    }
+
+    for (int i = 0; i < pageIndices.size(); ++i) {
+        if (m_cancelFlag && m_cancelFlag->load()) {
+            painter.end();
+            QFile::remove(workPath);
+            if (errorMessage) *errorMessage = QStringLiteral("PDF export cancelled.");
+            return false;
+        }
+        if (i > 0 && !writer.newPage()) {
+            painter.end();
+            QFile::remove(workPath);
+            if (errorMessage) *errorMessage = QStringLiteral("QPdfWriter newPage failed at page %1.").arg(i + 1);
+            return false;
+        }
+        const int pageIdx = pageIndices[i];
+        if (pageIdx < 0 || pageIdx >= doc.pages.size()) {
+            painter.end();
+            QFile::remove(workPath);
+            if (errorMessage) *errorMessage = QStringLiteral("Invalid page index in PDF export: %1").arg(pageIdx);
+            return false;
+        }
+
+        QImage img = renderPageContent(pageIdx, wPx, hPx, profile.dpi, profile.colorMode == ColorMode::Grayscale);
+        if (doc.pageSpec.showCropMarks) {
+            drawCropMarksIfEnabled(img);
+        }
+        QImage outImg = img;
+        if (profile.colorMode == ColorMode::Grayscale) {
+            outImg = convertToGrayscale(img);
+        } else if (profile.colorMode == ColorMode::Cmyk) {
+            outImg = toCmyk8888ForPrint(img, profile.colorProfile);
+        }
+        painter.save();
+        painter.setRenderHint(QPainter::LosslessImageRendering, true);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRect vp = painter.viewport();
+        painter.setViewport(vp);
+        painter.setWindow(QRect(0, 0, wPx, hPx));
+        painter.drawImage(QRectF(0.0, 0.0, static_cast<qreal>(wPx), static_cast<qreal>(hPx)), outImg);
+        painter.restore();
+
+        Q_EMIT exportProgress(i + 1, pageIndices.size(), QStringLiteral("Page %1").arg(pageIdx + 1));
+    }
+
+    const bool ended = painter.end();
+    if (!ended || !QFileInfo::exists(workPath) || QFileInfo(workPath).size() <= 128) {
+        if (errorMessage) *errorMessage = QStringLiteral("PDF writer failed to finalize %1.").arg(filePath);
+        QFile::remove(workPath);
+        return false;
+    }
+
+    /* Compute PDF boxes in points (bottom-left origin) */
+    const qreal ptPerMm = 72.0 / 25.4;
+    const QRectF mediaRect(0.0, 0.0, canvasMm.width() * ptPerMm, canvasMm.height() * ptPerMm);
+    const QRectF trimMmRect = PageGeometry::trimRectMm(doc.pageSpec);
+    const QRectF trimPtRect(
+        trimMmRect.left() * ptPerMm,
+        (canvasMm.height() - trimMmRect.top() - trimMmRect.height()) * ptPerMm,
+        trimMmRect.width() * ptPerMm,
+        trimMmRect.height() * ptPerMm);
+
+    QList<QRectF> mediaBoxes, trimBoxes, bleedBoxes;
+    for (int i = 0; i < pageIndices.size(); ++i) {
+        mediaBoxes.append(mediaRect);
+        trimBoxes.append(trimPtRect);
+        bleedBoxes.append(mediaRect);
+    }
+    if (!PdfPageBoxPatch::applyToFile(
+            workPath, mediaBoxes, trimBoxes, bleedBoxes,
+            doc.readingDirection == ReadingDirection::Rtl, errorMessage,
+            pdfIntentIcc, pdfIntentDesc, pdfIntentChannels)) {
+        QFile::remove(workPath);
+        return false;
+    }
+#ifdef Q_OS_WIN
+    const std::wstring wSrc = QDir::toNativeSeparators(workPath).toStdWString();
+    const std::wstring wDst = QDir::toNativeSeparators(filePath).toStdWString();
+    if (!MoveFileExW(wSrc.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (errorMessage) *errorMessage = QStringLiteral("Failed to atomically finalize PDF into place: %1").arg(filePath);
+        QFile::remove(workPath);
+        return false;
+    }
+#else
+    if (QFileInfo::exists(filePath) && !QFile::remove(filePath)) {
+        if (errorMessage) *errorMessage = QStringLiteral("Cannot replace existing PDF (file locked): %1").arg(filePath);
+        QFile::remove(workPath);
+        return false;
+    }
+    if (!QFile::rename(workPath, filePath)) {
+        if (errorMessage) *errorMessage = QStringLiteral("Failed to finalize PDF into place: %1").arg(filePath);
+        QFile::remove(workPath);
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool ExportPipeline::exportPdfDocument(const ExportProfile &profile, const QString &pdfFilePath, QString *errorMessage)
+{
+    const ProjectDocument &doc = document();
+    QList<int> indices;
+    if (profile.exportAllPages) {
+        for (int i = 0; i < doc.pages.size(); ++i) indices.append(i);
+    } else {
+        for (int idx : profile.selectedPageIndices) {
+            if (idx >= 0 && idx < doc.pages.size()) indices.append(idx);
+        }
+    }
+    QDir().mkpath(QFileInfo(pdfFilePath).absolutePath());
+    const bool ok = exportPdfPages(indices, profile, pdfFilePath, errorMessage);
+    Q_EMIT exportFinished(ok, ok ? pdfFilePath : QString());
+    return ok;
 }

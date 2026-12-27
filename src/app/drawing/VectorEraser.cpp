@@ -52,7 +52,7 @@ QRectF strokeBounds(const StrokeNode &s)
         minY = std::min(minY, p.y());
         maxY = std::max(maxY, p.y());
     }
-    const qreal pad = std::max<qreal>(0.002, s.baseWidth * 0.01);
+    const qreal pad = 0.005;
     return QRectF(minX - pad, minY - pad, (maxX - minX) + pad * 2.0, (maxY - minY) + pad * 2.0);
 }
 
@@ -222,6 +222,18 @@ VectorEraseResult VectorEraser::eraseAtIntersection(
     if (eraserPolys.empty()) {
         return result;
     }
+    QList<QVector<QPointF>> eraserBoundaryVerts;
+    for (const Clipper2Lib::Path64 &poly : eraserPolys) {
+        QVector<QPointF> vs;
+        for (const Clipper2Lib::Point64 &p64 : poly) {
+            vs.append(QPointF(static_cast<double>(p64.x) / kClipperScale,
+                              static_cast<double>(p64.y) / kClipperScale));
+        }
+        if (vs.size() >= 3) {
+            eraserBoundaryVerts.append(vs);
+        }
+    }
+
 
     std::vector<QRectF> allBounds(static_cast<size_t>(strokes.size()));
     for (int i = 0; i < strokes.size(); ++i) {
@@ -233,7 +245,7 @@ VectorEraseResult VectorEraser::eraseAtIntersection(
 
     for (int idx = 0; idx < strokes.size(); ++idx) {
         const StrokeNode &s = strokes[idx];
-        if (s.tool == QLatin1String("Eraser") || s.points.isEmpty()) {
+        if (s.tool == QLatin1String("Eraser") || s.tool == QLatin1String("Fill") || s.tool == QLatin1String("Gradient") || s.points.isEmpty()) {
             updated.append(s);
             continue;
         }
@@ -268,7 +280,7 @@ VectorEraseResult VectorEraser::eraseAtIntersection(
                 continue;
             }
             const StrokeNode &other = strokes[otherIdx];
-            if (other.tool == QLatin1String("Eraser") || other.points.size() < 2) {
+            if (other.tool == QLatin1String("Eraser") || other.tool == QLatin1String("Fill") || other.tool == QLatin1String("Gradient") || other.points.size() < 2) {
                 continue;
             }
             if (!sb.adjusted(-1e-3, -1e-3, 1e-3, 1e-3).intersects(allBounds[static_cast<size_t>(otherIdx)])) {
@@ -287,6 +299,28 @@ VectorEraseResult VectorEraser::eraseAtIntersection(
                     }
                 }
             }
+        }
+
+        /* On isolated uncrossed strokes (no intersection brackets in cutParams yet), cut at
+         * eraser boundary crossings so erasing a middle span leaves the outside pieces instead
+         * of deleting the entire line. On crossed lines, keep trim-to-intersection semantics. */
+        const bool isolatedStroke = (cutParams.size() <= 2);
+        if (isolatedStroke) {
+        for (int a = 0; a + 1 < nPts; ++a) {
+            const QPointF &sa0 = s.points[a].position;
+            const QPointF &sa1 = s.points[a + 1].position;
+            const double segLenA = cumLen[static_cast<size_t>(a + 1)] - cumLen[static_cast<size_t>(a)];
+            for (const QVector<QPointF> &verts : eraserBoundaryVerts) {
+                const int vn = static_cast<int>(verts.size());
+                for (int e = 0; e < vn; ++e) {
+                    double t = 0.0, sp = 0.0;
+                    if (segmentIntersectsSegment(sa0, sa1, verts[e], verts[(e + 1) % vn], t, sp)) {
+                        cutParams.push_back(std::clamp(
+                            cumLen[static_cast<size_t>(a)] + t * segLenA, 0.0, totalLen));
+                    }
+                }
+            }
+        }
         }
 
         std::sort(cutParams.begin(), cutParams.end());
@@ -311,7 +345,14 @@ VectorEraseResult VectorEraser::eraseAtIntersection(
                 continue;
             }
             QList<StrokePoint> slicePts = extractSlice(s.points, cumLen, u0, u1);
-            if (!polylineHitsPolys(slicePts, eraserPolys)) {
+            bool keepSlice = false;
+            if (isolatedStroke) {
+                const StrokePoint midPt = sampleAtArcLength(s.points, cumLen, 0.5 * (u0 + u1));
+                keepSlice = !pointInClipperPolys(midPt.position, eraserPolys);
+            } else {
+                keepSlice = !polylineHitsPolys(slicePts, eraserPolys);
+            }
+            if (keepSlice) {
                 StrokeNode piece = s;
                 piece.points = std::move(slicePts);
                 piece.normalizedRect = strokeBounds(piece);

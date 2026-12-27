@@ -26,10 +26,26 @@ namespace Render3D
 namespace
 {
 
+struct ScopedComInit
+{
+    bool shouldUninit = false;
+    ScopedComInit()
+    {
+        const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        shouldUninit = (coHr == S_OK || coHr == S_FALSE);
+    }
+    ~ScopedComInit()
+    {
+        if (shouldUninit) {
+            CoUninitialize();
+        }
+    }
+    ScopedComInit(const ScopedComInit &) = delete;
+    ScopedComInit &operator=(const ScopedComInit &) = delete;
+};
+
 bool createWicFactory(ComPtr<IWICImagingFactory> &outFactory)
 {
-    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    Q_UNUSED(coHr);
     const HRESULT hr = CoCreateInstance(
         CLSID_WICImagingFactory,
         nullptr,
@@ -84,6 +100,7 @@ bool encodeWicImage(
         QDir().mkpath(fi.absolutePath());
     }
 
+    ScopedComInit comScope;
     ComPtr<IWICImagingFactory> factory;
     if (!createWicFactory(factory)) {
         if (errorOut) *errorOut = QStringLiteral("Failed to initialize Windows WIC factory.");
@@ -136,7 +153,8 @@ bool encodeWicImage(
         return false;
     }
 
-    if (FAILED(frame->SetPixelFormat(&pixFmt))) {
+    const WICPixelFormatGUID requestedFmt = pixFmt;
+    if (FAILED(frame->SetPixelFormat(&pixFmt)) || !IsEqualGUID(pixFmt, requestedFmt)) {
         if (errorOut) *errorOut = QStringLiteral("WIC %1 SetPixelFormat failed.").arg(formatLabel);
         return false;
     }
@@ -165,6 +183,82 @@ bool WicImageCodec::savePng(const QImage &image, const QString &filePath, QStrin
     return encodeWicImage(bgra, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA, filePath, QStringLiteral("PNG"), -1, errorOut);
 }
 
+
+bool WicImageCodec::encodePng(const QImage &image, QByteArray *outBytes, QString *errorOut)
+{
+    if (!outBytes || image.isNull() || image.width() <= 0 || image.height() <= 0) {
+        if (errorOut) *errorOut = QStringLiteral("Cannot encode null or empty QImage.");
+        return false;
+    }
+    outBytes->clear();
+    const QImage bgra = image.convertToFormat(QImage::Format_ARGB32);
+
+    ScopedComInit comScope;
+    ComPtr<IWICImagingFactory> factory;
+    if (!createWicFactory(factory)) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to initialize Windows WIC factory.");
+        return false;
+    }
+
+    ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+        if (errorOut) *errorOut = QStringLiteral("CreateStreamOnHGlobal failed for PNG encode.");
+        return false;
+    }
+    ComPtr<IWICStream> wicStream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IPropertyBag2> props;
+
+    bool ok = SUCCEEDED(factory->CreateStream(&wicStream))
+        && SUCCEEDED(wicStream->InitializeFromIStream(stream.Get()))
+        && SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder))
+        && SUCCEEDED(encoder->Initialize(wicStream.Get(), WICBitmapEncoderNoCache))
+        && SUCCEEDED(encoder->CreateNewFrame(&frame, &props))
+        && SUCCEEDED(frame->Initialize(props.Get()));
+    if (!ok) {
+        if (errorOut) *errorOut = QStringLiteral("WIC in-memory PNG encoder initialization failed.");
+        return false;
+    }
+
+    const UINT w = static_cast<UINT>(bgra.width());
+    const UINT h = static_cast<UINT>(bgra.height());
+    const UINT stride = static_cast<UINT>(bgra.bytesPerLine());
+    const UINT bufferSize = stride * h;
+    GUID pixFmt = GUID_WICPixelFormat32bppBGRA;
+    const GUID reqFmt = pixFmt;
+    if (FAILED(frame->SetSize(w, h)) || FAILED(frame->SetPixelFormat(&pixFmt)) || !IsEqualGUID(pixFmt, reqFmt)
+        || FAILED(frame->WritePixels(h, stride, bufferSize, const_cast<BYTE *>(reinterpret_cast<const BYTE *>(bgra.constBits()))))
+        || FAILED(frame->Commit()) || FAILED(encoder->Commit())) {
+        if (errorOut) *errorOut = QStringLiteral("WIC in-memory PNG pixel write failed.");
+        return false;
+    }
+
+    STATSTG stat = {};
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME))) {
+        if (errorOut) *errorOut = QStringLiteral("Failed querying encoded PNG stream size.");
+        return false;
+    }
+    const ULONGLONG byteLen = stat.cbSize.QuadPart;
+    if (byteLen == 0 || byteLen > 512ULL * 1024ULL * 1024ULL) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid encoded PNG stream size.");
+        return false;
+    }
+    LARGE_INTEGER zero = {};
+    if (FAILED(stream->Seek(zero, STREAM_SEEK_SET, nullptr))) {
+        if (errorOut) *errorOut = QStringLiteral("Failed rewinding encoded PNG stream.");
+        return false;
+    }
+    outBytes->resize(static_cast<int>(byteLen));
+    ULONG readBytes = 0;
+    if (FAILED(stream->Read(outBytes->data(), static_cast<ULONG>(byteLen), &readBytes)) || readBytes != byteLen) {
+        outBytes->clear();
+        if (errorOut) *errorOut = QStringLiteral("Failed reading back encoded PNG bytes.");
+        return false;
+    }
+    return true;
+}
+
 bool WicImageCodec::saveJpeg(const QImage &image, const QString &filePath, int quality, QString *errorOut)
 {
     if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
@@ -181,6 +275,7 @@ QImage WicImageCodec::loadFromMemory(const QByteArray &bytes)
     if (bytes.isEmpty()) {
         return {};
     }
+    ScopedComInit comScope;
     ComPtr<IWICImagingFactory> factory;
     if (!createWicFactory(factory)) {
         return {};
@@ -227,6 +322,9 @@ QImage WicImageCodec::loadFromMemory(const QByteArray &bytes)
     }
 
     QImage out(static_cast<int>(w), static_cast<int>(h), QImage::Format_ARGB32);
+    if (out.isNull()) {
+        return {};
+    }
     const UINT stride = static_cast<UINT>(out.bytesPerLine());
     if (FAILED(conv->CopyPixels(nullptr, stride, stride * h, out.bits()))) {
         return {};

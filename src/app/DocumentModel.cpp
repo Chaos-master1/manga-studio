@@ -70,6 +70,43 @@ AssistJobState assistJobStateFromName(const QString &name, AssistJobState fallba
     return fallback;
 }
 
+QString layerBlendModeName(LayerBlendMode mode)
+{
+    switch (mode) {
+    case LayerBlendMode::Normal:     return QStringLiteral("Normal");
+    case LayerBlendMode::Multiply:   return QStringLiteral("Multiply");
+    case LayerBlendMode::Screen:     return QStringLiteral("Screen");
+    case LayerBlendMode::Overlay:    return QStringLiteral("Overlay");
+    case LayerBlendMode::Darken:     return QStringLiteral("Darken");
+    case LayerBlendMode::Lighten:    return QStringLiteral("Lighten");
+    case LayerBlendMode::ColorDodge: return QStringLiteral("ColorDodge");
+    case LayerBlendMode::ColorBurn:  return QStringLiteral("ColorBurn");
+    case LayerBlendMode::HardLight:  return QStringLiteral("HardLight");
+    case LayerBlendMode::SoftLight:  return QStringLiteral("SoftLight");
+    case LayerBlendMode::Difference: return QStringLiteral("Difference");
+    case LayerBlendMode::Exclusion:  return QStringLiteral("Exclusion");
+    }
+    return QStringLiteral("Normal");
+}
+
+LayerBlendMode layerBlendModeFromName(const QString &name, LayerBlendMode fallback)
+{
+    const QString n = name.trimmed().toLower().remove(QLatin1Char(' '));
+    if (n == QLatin1String("normal"))     return LayerBlendMode::Normal;
+    if (n == QLatin1String("multiply"))   return LayerBlendMode::Multiply;
+    if (n == QLatin1String("screen"))     return LayerBlendMode::Screen;
+    if (n == QLatin1String("overlay"))    return LayerBlendMode::Overlay;
+    if (n == QLatin1String("darken"))     return LayerBlendMode::Darken;
+    if (n == QLatin1String("lighten"))    return LayerBlendMode::Lighten;
+    if (n == QLatin1String("colordodge")) return LayerBlendMode::ColorDodge;
+    if (n == QLatin1String("colorburn"))  return LayerBlendMode::ColorBurn;
+    if (n == QLatin1String("hardlight"))  return LayerBlendMode::HardLight;
+    if (n == QLatin1String("softlight"))  return LayerBlendMode::SoftLight;
+    if (n == QLatin1String("difference")) return LayerBlendMode::Difference;
+    if (n == QLatin1String("exclusion"))  return LayerBlendMode::Exclusion;
+    return fallback;
+}
+
 ProjectDocument makeDefaultProjectDocument()
 {
     ProjectDocument document;
@@ -159,17 +196,17 @@ ProjectDocument makeDefaultProjectDocument()
         {"char-extra-001", "Hallway Extra", "Background extra", "Silent hallway extra with umbrella.", "manga extra, neutral, school uniform, holding umbrella", "low quality, distorted", CharacterApprovalState::Concept, 1, {}, {}, {}, {}, QDateTime::currentDateTime(), QDateTime::currentDateTime(), "Official library", "extra, background"}
     };
     document.materials = {
-        {"School hallway background", "Background", "Official library"},
-        {"Rain streak overlay", "Effect", "Official library"},
-        {"Sword carry bag", "Prop", "Generated and approved"},
-        {"Classroom desk cluster", "Background module", "Official library"},
-        {"Oval whisper balloon", "Balloon preset", "Official library"},
-        {"Vertical dialogue balloon", "Balloon preset", "Official library"},
-        {"Narration box", "Balloon preset", "Official library"},
-        {"Impact SFX burst", "SFX preset", "Official library"},
-        {"Standard grid", "Panel template", "Official library"},
-        {"Cinematic focus", "Panel template", "Official library"},
-        {"Action stack", "Panel template", "Official library"}
+        {"mat-bg-hallway", "School hallway background", "Background", "Official library"},
+        {"mat-fx-rain", "Rain streak overlay", "Effect", "Official library"},
+        {"mat-prop-swordbag", "Sword carry bag", "Prop", "Generated and approved"},
+        {"mat-mod-desks", "Classroom desk cluster", "Background module", "Official library"},
+        {"mat-bal-whisper", "Oval whisper balloon", "Balloon preset", "Official library"},
+        {"mat-bal-vertical", "Vertical dialogue balloon", "Balloon preset", "Official library"},
+        {"mat-bal-narration", "Narration box", "Balloon preset", "Official library"},
+        {"mat-sfx-impact", "Impact SFX burst", "SFX preset", "Official library"},
+        {"mat-tpl-grid", "Standard grid", "Panel template", "Official library"},
+        {"mat-tpl-focus", "Cinematic focus", "Panel template", "Official library"},
+        {"mat-tpl-action", "Action stack", "Panel template", "Official library"}
     };
     document.assistQueue = {
         {"Naturalize pose - Panel 5", "Ready to run", "Fix shoulder tension after the face crop is approved."},
@@ -186,12 +223,19 @@ ProjectDocument makeDefaultProjectDocument()
     };
 
     document.toolState.brushPresets = {
-        {"brush-pencil", "Pencil", "Pencil", 1.5, 0.3, 4.0, 0.8, 1.0, 0.0, 1.0, true, false, false, QColor("#1a1410")},
-        {"brush-ink", "Ink", "Ink", 2.5, 0.5, 8.0, 1.0, 1.0, 0.2, 1.5, true, false, false, QColor("#1a1410")},
-        {"brush-eraser", "Eraser", "Eraser", 5.0, 1.0, 15.0, 1.0, 1.0, 0.0, 0.8, false, false, false, QColor("#ffffff")},
-        {"brush-marker", "Marker", "Pencil", 4.0, 1.0, 10.0, 0.7, 0.8, 0.1, 0.7, true, true, false, QColor("#1a1410")},
-        {"brush-soft", "Soft Brush", "Pencil", 8.0, 2.0, 20.0, 0.4, 0.5, 0.3, 0.5, true, true, true, QColor("#1a1410")},
-        {"brush-detail", "Maru Pen", "Ink", 1.2, 0.25, 4.5, 1.0, 1.0, 0.25, 1.65, true, false, false, QColor("#111318")}
+        {"brush-pencil", "Pencil", "Pencil", 1.5, 0.3, 4.0, 0.8, 1.0, 0.0, 1.0, true, false, false, QColor("#1a1410"), 0.0, 0.35},
+        {"brush-ink", "Ink", "Ink", 2.5, 0.5, 8.0, 1.0, 1.0, 0.2, 1.5, true, false, false, QColor("#1a1410"), 0.0, 0.08},
+        {"brush-eraser", "Eraser", "Eraser", 5.0, 1.0, 15.0, 1.0, 1.0, 0.0, 0.8, false, false, false, QColor("#ffffff"), 0.0, 0.0},
+        {"brush-marker", "Marker", "Pencil", 4.0, 1.0, 10.0, 0.7, 0.8, 0.1, 0.7, true, true, false, QColor("#1a1410"), 0.0, 0.18},
+        {"brush-soft", "Soft Brush", "Pencil", 8.0, 2.0, 20.0, 0.4, 0.5, 0.3, 0.5, true, true, true, QColor("#1a1410"), 0.0, 0.22},
+        {"brush-detail", "Maru Pen", "Ink", 1.2, 0.25, 4.5, 1.0, 1.0, 0.25, 1.65, true, false, false, QColor("#111318"), 0.0, 0.04},
+        {"organic_sumie", "Organic Dry Brush (Sumi-e)", "Ink", 6.0, 1.5, 16.0, 0.92, 0.85, 0.15, 1.25, true, true, false, QColor("#0d0d0f"), 0.0, 0.45},
+        {"mypaint_gpen_ink", "MyPaint G-Pen", "Ink", 2.8, 0.4, 12.0, 1.0, 1.0, 0.22, 1.45, true, false, false, QColor("#0d0d10"), 0.0, 0.05},
+        {"mypaint_sumie_bristle", "MyPaint Sumi-e Bristle", "Ink", 8.0, 1.5, 24.0, 0.92, 0.90, 0.18, 1.25, true, true, false, QColor("#101014"), 0.0, 0.35},
+        {"mypaint_charcoal_sketch", "MyPaint Charcoal", "Pencil", 5.5, 1.2, 18.0, 0.65, 0.80, 0.10, 1.05, true, true, false, QColor("#2a2e38"), 0.0, 0.50},
+        {"mypaint_watercolor_wash", "MyPaint Watercolor Wash", "Pencil", 14.0, 3.0, 40.0, 0.48, 0.65, 0.25, 0.85, true, true, true, QColor("#36609e"), 0.0, 0.15},
+        {"mypaint_soft_airbrush", "MyPaint Soft Airbrush", "Pencil", 18.0, 4.0, 50.0, 0.35, 0.50, 0.25, 0.70, true, true, true, QColor("#1a1410"), 0.0, 0.05},
+        {"mypaint_smudge_blender", "MyPaint Smudge Blender", "Pencil", 12.0, 2.5, 36.0, 0.90, 0.85, 0.20, 0.90, true, false, true, QColor("#1a1410"), 0.0, 0.05}
     };
     document.toolState.activeBrushPresetIndex = 1;
 
@@ -269,7 +313,7 @@ ProjectDocument makeCrowStudioStarterDocument()
         Panel3DCharacter ch;
         ch.id = id;
         ch.displayName = name;
-        ch.vrmFilePath = QStringLiteral("builtin://mannequin");
+        ch.vrmFilePath = QStringLiteral("builtin://anime/shonen_hero");
         ch.posePreset = pose;
         ch.scale = 1.0;
         return ch;
@@ -283,8 +327,6 @@ ProjectDocument makeCrowStudioStarterDocument()
     p1.camera = QStringLiteral("Bust");
     p1.dialogue = QStringLiteral("Same character. Panel 1 or Panel 300.");
     p1.finishHint = QStringLiteral("Orbit camera or load your own .vrm in the 3D Stage Dock.");
-    p1.tonePreset = QStringLiteral("Dots");
-    p1.toneStyleLibraryId = QStringLiteral("light-dots-v1");
     p1.scene3d.enabled = true;
     p1.scene3d.renderState = PanelRenderState::Live;
     p1.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Hero Confident")));
@@ -300,7 +342,12 @@ ProjectDocument makeCrowStudioStarterDocument()
     p1.scene3d.camera.distance = 1.15;
     p1.scene3d.lt.styleMode = 0; // B&W Screentone
     p1.scene3d.lt.backdropMode = 1; // Manga Sky halftone sunset behind rooftop hero
-    SpeechBalloonNode b1{QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Same 3D cast.\nZero drift!"), QRectF(0.11, 0.08, 0.25, 0.13), QPointF(0.37, 0.19), QStringLiteral("Dialogue oval")};
+    p1.scene3d.lt.ssaa2x = true;
+    p1.scene3d.lt.enableStudioAo = true;
+    p1.scene3d.lt.enableAnimeNprV5 = true;
+    p1.scene3d.lt.enableDualQuatSkinning = true;
+    p1.scene3d.lt.inkWeightModulation = 0.70;
+    SpeechBalloonNode b1{QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Same 3D cast.\nZero drift!"), QRectF(0.09, 0.065, 0.21, 0.105), QPointF(0.37, 0.16), QStringLiteral("Dialogue oval")};
     b1.rubyEnabled = true;
     b1.rubyText = QStringLiteral("Kyokko / Studio");
     p1.balloons = { b1 };
@@ -308,25 +355,24 @@ ProjectDocument makeCrowStudioStarterDocument()
     PanelNode p2;
     p2.id = QStringLiteral("panel-2");
     p2.label = QStringLiteral("Panel 2");
-    p2.normalizedRect = QRectF(0.08, 0.36, 0.40, 0.56);
+    p2.normalizedRect = QRectF(0.08, 0.36, 0.415, 0.56);
+    p2.polygonCorners = {QPointF(0.08, 0.36), QPointF(0.495, 0.36), QPointF(0.455, 0.92), QPointF(0.08, 0.92)};
     p2.beat = QStringLiteral("Katana Draw action cut with low camera angle & focus lines.");
     p2.camera = QStringLiteral("Hero Low-Angle");
     p2.dialogue = QStringLiteral("Next move!");
     p2.finishHint = QStringLiteral("Try Blue Pencil Draft mode to hand-ink over 3D!");
-    p2.tonePreset = QStringLiteral("Lines");
-    p2.toneStyleLibraryId = QStringLiteral("focus-burst-v1");
     p2.scene3d.enabled = true;
     p2.scene3d.renderState = PanelRenderState::Live;
-    p2.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Katana Draw")));
-    Panel3DCharacter katanaProp;
+    Panel3DCharacter c2 = makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Katana Draw"));
+    c2.handPoseRight = QStringLiteral("Sword Grip");
+    p2.scene3d.characters.append(c2);
+    StagePropItem katanaProp;
     katanaProp.id = QStringLiteral("prop-katana");
-    katanaProp.displayName = QStringLiteral("Japanese Katana");
-    katanaProp.vrmFilePath = QStringLiteral("builtin://prop/katana");
-    katanaProp.posX = 0.24;
-    katanaProp.posY = 0.86;
-    katanaProp.posZ = 0.36;
-    katanaProp.yawDeg = -32.0;
-    p2.scene3d.characters.append(katanaProp);
+    katanaProp.propKey = QStringLiteral("katana");
+    katanaProp.characterId = QStringLiteral("char-lead-001");
+    katanaProp.socketBone = QStringLiteral("rightHand");
+    katanaProp.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
+    p2.scene3d.props.append(katanaProp);
     p2.scene3d.camera.preset = QStringLiteral("Hero Low-Angle");
     p2.scene3d.camera.yawDeg = -28.0;
     p2.scene3d.camera.pitchDeg = -8.0;
@@ -335,6 +381,11 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2.scene3d.lt.styleMode = 0; // B&W Screentone
     p2.scene3d.lt.speedlinesMode = 1; // Radial Focus
     p2.scene3d.lt.speedlinesStrength = 0.72;
+    p2.scene3d.lt.ssaa2x = true;
+    p2.scene3d.lt.enableStudioAo = true;
+    p2.scene3d.lt.enableAnimeNprV5 = true;
+    p2.scene3d.lt.enableDualQuatSkinning = true;
+    p2.scene3d.lt.inkWeightModulation = 0.70;
     p2.balloons = {
         {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("LIVE 3D!"), QRectF(0.10, 0.37, 0.17, 0.10), QPointF(0.24, 0.49), QStringLiteral("SFX burst")}
     };
@@ -352,24 +403,35 @@ ProjectDocument makeCrowStudioStarterDocument()
     PanelNode p3;
     p3.id = QStringLiteral("panel-3");
     p3.label = QStringLiteral("Panel 3");
-    p3.normalizedRect = QRectF(0.51, 0.36, 0.41, 0.56);
+    p3.normalizedRect = QRectF(0.475, 0.36, 0.445, 0.56);
+    p3.polygonCorners = {QPointF(0.515, 0.36), QPointF(0.92, 0.36), QPointF(0.92, 0.92), QPointF(0.475, 0.92)};
     p3.beat = QStringLiteral("Reaction guard in Webtoon Color mode.");
     p3.camera = QStringLiteral("Three-Quarter");
     p3.dialogue = QStringLiteral("Ready for export.");
     p3.finishHint = QStringLiteral("Switch between Screentone, Greyscale, and Webtoon Color anytime.");
     p3.scene3d.enabled = true;
     p3.scene3d.renderState = PanelRenderState::Live;
-    Panel3DCharacter c3 = makeMannequinChar(QStringLiteral("char-side-001"), QStringLiteral("Studio Witness"), QStringLiteral("Dramatic Guard"));
-    c3.posX = -0.10;
+    Panel3DCharacter c3;
+    c3.id = QStringLiteral("char-side-001");
+    c3.displayName = QStringLiteral("Studio Witness");
+    c3.vrmFilePath = QStringLiteral("builtin://anime/shojo_lead");
+    c3.posePreset = QStringLiteral("Victory Peace");
+    c3.scale = 1.0;
+    c3.posX = -0.22;
     p3.scene3d.characters.append(c3);
     p3.scene3d.camera.preset = QStringLiteral("Three-Quarter");
-    p3.scene3d.camera.yawDeg = 32.0;
+    p3.scene3d.camera.yawDeg = 24.0;
     p3.scene3d.camera.pitchDeg = 6.0;
-    p3.scene3d.camera.distance = 1.95;
+    p3.scene3d.camera.distance = 2.05;
     p3.scene3d.lt.styleMode = 2; // Webtoon Color showcase
     p3.scene3d.lt.backdropMode = 2; // Shojo Sakura Bloom
+    p3.scene3d.lt.ssaa2x = true;
+    p3.scene3d.lt.enableStudioAo = true;
+    p3.scene3d.lt.enableAnimeNprV5 = true;
+    p3.scene3d.lt.enableDualQuatSkinning = true;
+    p3.scene3d.lt.inkWeightModulation = 0.70;
     p3.balloons = {
-        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Print & Webtoon\nfrom one model."), QRectF(0.67, 0.38, 0.23, 0.14), QPointF(0.65, 0.55), QStringLiteral("Dialogue oval")}
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Print & Webtoon\nfrom one model."), QRectF(0.695, 0.37, 0.215, 0.108), QPointF(0.695, 0.50), QStringLiteral("Dialogue oval")}
     };
 
     starterPage.panels = {p1, p2, p3};
@@ -388,23 +450,40 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2a.normalizedRect = QRectF(0.08, 0.06, 0.84, 0.44);
     p2a.beat = QStringLiteral("Standoff beneath the Shrine Torii Gate.");
     p2a.camera = QStringLiteral("Wide Establishing");
-    p2a.tonePreset = QStringLiteral("Gradient");
-    p2a.toneStyleLibraryId = QStringLiteral("dramatic-gradient-v1");
     p2a.scene3d.enabled = true;
     p2a.scene3d.renderState = PanelRenderState::Live;
-    p2a.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Over Shoulder")));
-    Panel3DCharacter toriiProp;
+    Panel3DCharacter roninChar;
+    roninChar.id = QStringLiteral("char-ronin-001");
+    roninChar.displayName = QStringLiteral("Ronin");
+    roninChar.vrmFilePath = QStringLiteral("builtin://anime/ronin");
+    roninChar.posePreset = QStringLiteral("Katana Draw");
+    roninChar.handPoseRight = QStringLiteral("Sword Grip");
+    roninChar.yawDeg = 18.0;
+    roninChar.scale = 1.0;
+    p2a.scene3d.characters.append(roninChar);
+    StagePropItem roninKatana;
+    roninKatana.id = QStringLiteral("prop-ronin-katana");
+    roninKatana.propKey = QStringLiteral("katana");
+    roninKatana.characterId = QStringLiteral("char-ronin-001");
+    roninKatana.socketBone = QStringLiteral("rightHand");
+    roninKatana.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
+    StagePropItem toriiProp;
     toriiProp.id = QStringLiteral("prop-torii");
-    toriiProp.displayName = QStringLiteral("Shrine Torii Gate");
-    toriiProp.vrmFilePath = QStringLiteral("builtin://prop/torii_gate");
-    toriiProp.posZ = -0.85;
-    p2a.scene3d.characters.append(toriiProp);
+    toriiProp.propKey = QStringLiteral("torii_gate");
+    toriiProp.socketBone = QStringLiteral("floor");
+    toriiProp.worldPos = QVector3D(0.0f, 0.0f, -0.95f);
+    p2a.scene3d.props = {roninKatana, toriiProp};
     p2a.scene3d.camera.preset = QStringLiteral("Wide Establishing");
-    p2a.scene3d.camera.yawDeg = 18.0;
-    p2a.scene3d.camera.pitchDeg = 6.0;
-    p2a.scene3d.camera.distance = 3.2;
+    p2a.scene3d.camera.yawDeg = 16.0;
+    p2a.scene3d.camera.pitchDeg = 5.0;
+    p2a.scene3d.camera.distance = 2.65;
     p2a.scene3d.lt.styleMode = 1; // Greyscale Manga Wash
     p2a.scene3d.lt.backdropMode = 1; // Dusk wash behind Torii Gate
+    p2a.scene3d.lt.ssaa2x = true;
+    p2a.scene3d.lt.enableStudioAo = true;
+    p2a.scene3d.lt.enableAnimeNprV5 = true;
+    p2a.scene3d.lt.enableDualQuatSkinning = true;
+    p2a.scene3d.lt.inkWeightModulation = 0.70;
     p2a.balloons = {
         {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Step across the gate\nand show me."), QRectF(0.11, 0.09, 0.25, 0.14), QPointF(0.41, 0.22), QStringLiteral("Dialogue oval")}
     };
@@ -415,17 +494,23 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2b.normalizedRect = QRectF(0.08, 0.53, 0.84, 0.40);
     p2b.beat = QStringLiteral("Crisp pointing declaration.");
     p2b.camera = QStringLiteral("Close-Up");
-    p2b.tonePreset = QStringLiteral("Stars");
-    p2b.toneStyleLibraryId = QStringLiteral("shojo-sparkles-v1");
     p2b.scene3d.enabled = true;
     p2b.scene3d.renderState = PanelRenderState::Live;
-    p2b.scene3d.characters.append(makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Pointing Accuse")));
+    Panel3DCharacter p2bHero = makeMannequinChar(QStringLiteral("char-lead-001"), QStringLiteral("Studio Lead"), QStringLiteral("Pointing Accuse"));
+    p2bHero.expressionPreset = QStringLiteral("angry");
+    p2bHero.expressionWeight = 0.85;
+    p2b.scene3d.characters.append(p2bHero);
     p2b.scene3d.camera.preset = QStringLiteral("Close-Up");
     p2b.scene3d.camera.yawDeg = -16.0;
     p2b.scene3d.camera.pitchDeg = 3.0;
     p2b.scene3d.camera.distance = 1.05;
     p2b.scene3d.lt.styleMode = 2; // Webtoon Color
     p2b.scene3d.lt.backdropMode = 4; // Cyber Horizon
+    p2b.scene3d.lt.ssaa2x = true;
+    p2b.scene3d.lt.enableStudioAo = true;
+    p2b.scene3d.lt.enableAnimeNprV5 = true;
+    p2b.scene3d.lt.enableDualQuatSkinning = true;
+    p2b.scene3d.lt.inkWeightModulation = 0.70;
     {
         SceneObjectNode sfx;
         sfx.id = QStringLiteral("sfx-doom");
@@ -441,7 +526,7 @@ ProjectDocument makeCrowStudioStarterDocument()
 
     doc.pages = {starterPage, pageTwo};
     if (!doc.cast.isEmpty()) {
-        doc.cast[0].vrmFilePath = QStringLiteral("builtin://mannequin");
+        doc.cast[0].vrmFilePath = QStringLiteral("builtin://anime/shonen_hero");
     }
     return doc;
 }

@@ -34,4 +34,8 @@ public:
     static QString queryJournalMode(
         const QString &crowDbPath,
         QString *errorOut = nullptr);
+
+    static QString assistJobStateInDb(const QString &crowDbPath, const QString &jobId);
+    static int assistJobCountInDb(const QString &crowDbPath);
+    static bool upsertAssistJob(const QString &crowDbPath, const AssistJob &job, QString *errorOut = nullptr);
 };

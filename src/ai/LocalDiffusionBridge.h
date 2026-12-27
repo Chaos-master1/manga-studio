@@ -22,8 +22,16 @@ struct DiffusionFinishRequest
     QImage inkLayer;
     QImage compositeImage;
     QImage characterMask;
+    QImage depthMap;
+    QImage normalMap;
+    QImage instanceIdMap;
+    QImage openPoseMap;
+    QString stylePreset = QStringLiteral("Published Manga Ink");
     QString prompt = QStringLiteral("masterpiece, anime manga illustration, crisp ink lines, atmospheric lighting");
     QString checkpointPath;
+    QString controlNetPath;
+    QString ipAdapterPath;
+    QStringList regionalPrompts;
     bool protectCharacterMask = true;
     double strength = 0.55;
 };

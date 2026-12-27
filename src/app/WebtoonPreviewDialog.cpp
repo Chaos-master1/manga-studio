@@ -156,30 +156,9 @@ void WebtoonPreviewDialog::rebuildMobileStrip()
         return;
     }
     const ProjectDocument &doc = m_session->document();
-    const int pageGapMobile = 16;
-    const int pageHeightMobile = qRound(kMobileWidthPx * (364.0 / 257.0));
-    const int pageCount = std::max<int>(1, static_cast<int>(doc.pages.size()));
-    const int totalMobileH = pageCount * pageHeightMobile + (pageCount - 1) * pageGapMobile;
-
-    QImage strip(kMobileWidthPx, std::max(200, totalMobileH), QImage::Format_RGBA8888);
-    strip.fill(Qt::white);
 
     int wordCount = 0;
-    QPainter p(&strip);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    PageRenderOptions opts;
-    opts.panel3DManager = m_panel3DManager;
-    opts.screentoneLibrary = m_session->screentoneLibrary();
-    opts.balloonStyleLibrary = m_session->balloonStyleLibrary();
-    opts.textStyleLibrary = m_session->textStyleLibrary();
-    opts.forExport = true;
-    opts.burnText = true;
-    opts.showGuidesAndMeta = false;
-
-    int y = 0;
-    for (int i = 0; i < doc.pages.size(); ++i) {
-        const PageNode &pg = doc.pages[i];
-        PageRenderer::renderPage(p, pg, QRectF(0.0, y, kMobileWidthPx, pageHeightMobile), opts);
+    for (const PageNode &pg : doc.pages) {
         for (const PanelNode &pn : pg.panels) {
             for (const SpeechBalloonNode &bn : pn.balloons) {
                 if (!bn.text.trimmed().isEmpty()) {
@@ -187,19 +166,32 @@ void WebtoonPreviewDialog::rebuildMobileStrip()
                 }
             }
         }
-        y += pageHeightMobile + pageGapMobile;
     }
-    p.end();
 
-    m_mobileStrip = std::move(strip);
-    const double toExportScale = static_cast<double>(kWebtoonRefWidthPx) / static_cast<double>(kMobileWidthPx);
-    m_stitchedHeightPx = qRound(m_mobileStrip.height() * toExportScale);
-    m_sliceCount = std::max(1, static_cast<int>(std::ceil(static_cast<double>(m_stitchedHeightPx) / kMaxExportSliceHeightPx)));
+    /* Render the exact 800px reference strip so cut guides and slice counts match exported slices 1:1. */
+    const QImage strip800 = WebtoonExporter::renderReferenceStrip(
+        doc, m_panel3DManager,
+        m_session->screentoneLibrary(), m_session->balloonStyleLibrary(), m_session->textStyleLibrary(),
+        kWebtoonRefWidthPx, nullptr, nullptr, true);
 
-    const int cutMobileStep = std::max(120, qRound(kMaxExportSliceHeightPx / toExportScale));
+    m_sliceCutEndPositions800.clear();
     m_sliceCutYMobilePx.clear();
-    for (int cutY = cutMobileStep; cutY < m_mobileStrip.height(); cutY += cutMobileStep) {
-        m_sliceCutYMobilePx.append(cutY);
+    if (!strip800.isNull() && strip800.height() > 0) {
+        m_stitchedHeightPx = strip800.height();
+        m_sliceCutEndPositions800 = WebtoonExporter::planCutPositionsForStrip(strip800, kMaxExportSliceHeightPx);
+        m_sliceCount = m_sliceCutEndPositions800.size();
+        m_mobileStrip = strip800.scaledToWidth(kMobileWidthPx, Qt::SmoothTransformation)
+                            .convertToFormat(QImage::Format_RGBA8888);
+        const double scaleToMobile = static_cast<double>(m_mobileStrip.height()) / static_cast<double>(qMax(1, m_stitchedHeightPx));
+        for (int i = 0; i < m_sliceCutEndPositions800.size() - 1; ++i) {
+            const int cutMobileY = qBound(1, qRound(m_sliceCutEndPositions800[i] * scaleToMobile), m_mobileStrip.height() - 1);
+            m_sliceCutYMobilePx.append(cutMobileY);
+        }
+    } else {
+        m_stitchedHeightPx = 0;
+        m_sliceCount = 0;
+        m_mobileStrip = QImage(kMobileWidthPx, 552, QImage::Format_RGBA8888);
+        m_mobileStrip.fill(Qt::white);
     }
 
     /* Pacing read-time estimate: ~0.011s per 800px vertical scroll pixel + 0.28s per dialogue word */
@@ -292,7 +284,7 @@ void WebtoonPreviewDialog::exportSmartSlices()
         QMessageBox::information(
             this,
             QStringLiteral("Webtoon Export"),
-            QStringLiteral("Exported %1 smart-cut JPEG slice(s) (%2px height) to:\n%3")
+            QStringLiteral("Exported %1 smart-cut PNG slice(s) (%2px total height) to:\n%3")
                 .arg(res.sliceCount)
                 .arg(res.totalStitchedHeight)
                 .arg(outDir));

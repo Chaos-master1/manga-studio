@@ -4,12 +4,16 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 enum class TargetPlatform
 {
     WebtoonCanvas,
+    WebtoonContest,
+    Tapas,
     ShonenJumpPlus,
     KindleKdp,
+    Steam,
     GenericPrint
 };
 
@@ -31,16 +35,26 @@ struct CleanRoomCertificate
     int totalPanels = 0;
     int panelsWith3DStage = 0;
     int acceptedAiJobs = 0;
+    int artAiItems = 0;
+    int textAiItems = 0;
     int nonCleanAssets = 0;
+    QString kdpDisclosureCategory;
+    QString steamDisclosureText;
+    QStringList disclosureChecklist;
     QString documentSha256;
+    QString certificateSha256;
     QList<ComplianceFinding> findings;
 
     QString toJson() const;
     QString toMarkdown() const;
 };
 
-/* Audits a ProjectDocument for human-authored + local procedural/3D clean-room provenance
- * against platform submission rules and generates verifiable JSON/Markdown certificates. */
+/* §37 Platform AI Compliance & Clean-Room Provenance Auditor:
+ * Distinguishes generative art-AI vs text-AI provenance across pages, layers,
+ * 3D panels/props, materials, and accepted assist jobs; ignores rejected,
+ * cancelled, failed, and reverted jobs; generates platform-specific KDP/Steam/
+ * Tapas/WEBTOON disclosure checklists and cryptographically verifiable SHA-256
+ * Clean-Room Certificates. */
 class CompliancePreflight
 {
 public:
@@ -48,6 +62,11 @@ public:
     static CleanRoomCertificate auditDocument(
         const ProjectDocument &document,
         TargetPlatform platform = TargetPlatform::WebtoonCanvas);
+
+    static bool verifyCertificate(
+        const QString &certificateJsonText,
+        const ProjectDocument &document,
+        QString *reasonOut = nullptr);
 
     static bool exportCertificateJson(
         const CleanRoomCertificate &cert,

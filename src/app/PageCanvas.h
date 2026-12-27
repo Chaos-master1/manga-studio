@@ -9,6 +9,7 @@ class Panel3DManager;
 
 #include <QHash>
 #include <QImage>
+#include <QTransform>
 #include <QWidget>
 
 class QKeyEvent;
@@ -54,9 +55,26 @@ public:
     QPointF panOffset() const { return m_panOffset; }
     void setPanOffset(const QPointF &offset);
     QRectF visibleNormalizedPageRect() const;
+    QPointF mapWidgetToPageNormalized(const QPointF &widgetPoint) const;
+    QPointF mapPageNormalizedToWidget(const QPointF &pageNorm) const;
     qreal brushSize() const { return m_brushSize; }
     void setBrushSize(qreal size) { m_brushSize = qBound(0.5, size, 50.0); }
     QColor sampledColor() const { return m_sampledColor; }
+
+    /* Wave 15A: Interactive Free Transform overlay (Ctrl+T) & Magic Wand trigger */
+    bool beginFreeTransform();
+    bool commitFreeTransform();
+    void cancelFreeTransform();
+    bool isFreeTransformActive() const { return m_freeTransformActive; }
+    bool triggerMagicWandAt(const QPointF &widgetPoint, qreal tolerance = 0.14);
+
+    /* Wave 15B (§22): Visual 3D Re-Render Diff Overlay for Baked panels */
+    void setShowRenderDiffOverlay(bool enabled);
+    bool showRenderDiffOverlay() const { return m_showRenderDiffOverlay; }
+
+    /* Wave 42: Live Blend2D AVX2 JIT vector stroke canvas toggle */
+    void setUseBlend2DCanvas(bool enabled);
+    bool useBlend2DCanvas() const { return m_useBlend2DCanvas; }
 
     /* Magnetic 1/2/3-point perspective ray snap in normalized page coords (shared between live ink & tests). */
     static QPointF snapPointToPerspectiveRay(
@@ -101,15 +119,23 @@ private:
         ResizeBalloon,
         ResizeObject,
         Stroke,
+        RegionSelection,
         GradientDraft,
         PerspectiveVp1,
         PerspectiveVp2,
-        PerspectiveVp3
+        PerspectiveVp3,
+        StrokeNode,
+        FreeTransformMove,
+        FreeTransformScale,
+        FreeTransformRotate
     };
 
     QRectF pageRect() const;
     bool computeSpreadLayout(int &outLeftPageIdx, int &outRightPageIdx, QRectF &outLeftRect, QRectF &outRightRect) const;
     QPointF toLayoutCoords(const QPointF &canvasPoint) const;
+    QTransform viewRotationFlipTransform() const;
+    QTransform widgetFromLayoutTransform() const;
+    QRectF widgetRectForPageNorm(const QRectF &pageNormRect) const;
     QPointF normalizedPagePoint(const QPointF &canvasPoint) const;
     QPointF snapNormalizedPoint(const QPointF &normalizedPoint) const;
     QRectF canvasRectForNormalizedRect(const QRectF &normalizedRect) const;
@@ -146,6 +172,11 @@ private:
     QImage m_eraserScratch;
     QPointF m_lastSmoothedPoint;
     bool m_hasSmoothedPoint = false;
+    bool m_dragGestureOpen = false;
+    QPointF m_lastRawStrokeLocal;
+    qreal m_lastRawStrokePressure = 1.0;
+    bool m_hasLastRawStrokeLocal = false;
+    void closeDragGesture();
     QPointF m_perspStrokeOriginNorm;
     int m_perspLockedAxis = -1;
     QPointF m_gradStartNorm;
@@ -155,6 +186,7 @@ private:
     int m_hoveredStrokePanel = -1;
     int m_hoveredStrokeIndex = -1;
     int m_strokeSelectionPageIndex = -2;
+    bool m_selectionDragging = false;
     qreal m_zoom = 1.0;
     qreal m_brushSize = 2.0;
     QPointF m_panOffset = QPointF(0.0, 0.0);
@@ -162,8 +194,26 @@ private:
     QPointF m_panAnchor;
     QColor m_sampledColor = QColor("#1a1410");
     CursorManager m_cursorManager;
+    /* Wave 15A/15B interactive state */
+    qreal m_marchingAntsOffset = 0.0;
+    bool m_freeTransformActive = false;
+    QRectF m_ftBaseRectNorm;
+    qreal m_ftScaleX = 1.0;
+    qreal m_ftScaleY = 1.0;
+    qreal m_ftRotDeg = 0.0;
+    QPointF m_ftTranslateNorm;
+    QPointF m_ftDragStartNorm;
+    qreal m_ftStartRotDeg = 0.0;
+    qreal m_ftStartScaleX = 1.0;
+    qreal m_ftStartScaleY = 1.0;
+    int m_dragStrokeNodeIdx = -1;
+    bool m_showRenderDiffOverlay = false;
+    bool m_useBlend2DCanvas = true;
+
     void hitTestStrokeAt(const QPointF &canvasPoint, int &outPanelIndex, int &outStrokeIndex) const;
+    int hitTestSelectedStrokeNode(const QPointF &widgetPoint) const;
     void clearStrokeSelection();
     void drawStrokeSelectionOverlay(QPainter &painter) const;
+    void drawFreeTransformOverlay(QPainter &painter) const;
     static qreal distanceToSegment(const QPointF &p, const QPointF &a, const QPointF &b);
 };

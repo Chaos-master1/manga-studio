@@ -4,6 +4,16 @@
 #include "ReferenceWindow.h"
 
 #include "ExportPipeline.h"
+#include "PsdExporter.h"
+#include "io/BookPublisher.h"
+#include "io/CrowPackManager.h"
+#include "AnimaticDialog.h"
+#include "CharacterForgeDialog.h"
+#include "ModelManagerDialog.h"
+#include "../ai/MangaWorldEngine.h"
+#include "../render3d/AnimeCharacterBuilder.h"
+#include "core/threading/ExportWorker.h"
+#include <QProgressBar>
 #include "CompliancePreflight.h"
 #include "PageCanvas.h"
 #include "PageRenderer.h"
@@ -14,6 +24,7 @@
 #include "StudioTheme.h"
 #include "WebtoonExporter.h"
 #include "WebtoonPreviewDialog.h"
+#include "ReaderPreviewDialog.h"
 #include "Theme.h"
 #include "ProjectStore.h"
 #include "CrowProjectDb.h"
@@ -55,8 +66,10 @@
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QSettings>
 #include <QFileInfo>
 #include <QFontComboBox>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QHash>
 #include <QHBoxLayout>
@@ -98,18 +111,20 @@ QString makeInfoText(const QString &title, const QString &body)
 QString toolLabel(StudioTool tool)
 {
     switch (tool) {
-    case StudioTool::Select:
-        return "Select";
-    case StudioTool::Panel:
-        return "Panel";
-    case StudioTool::Balloon:
-        return "Balloon";
-    case StudioTool::Text:
-        return "Text";
-    case StudioTool::Tone:
-        return "Tone";
+    case StudioTool::Select:     return "Select";
+    case StudioTool::Panel:      return "Panel";
+    case StudioTool::Balloon:    return "Balloon";
+    case StudioTool::Text:       return "Text";
+    case StudioTool::Tone:       return "Tone";
+    case StudioTool::Pencil:     return "Pencil";
+    case StudioTool::Ink:        return "Ink";
+    case StudioTool::Eraser:     return "Eraser";
+    case StudioTool::Eyedropper: return "Eyedropper";
+    case StudioTool::Fill:       return "Fill";
+    case StudioTool::Gradient:   return "Gradient";
+    case StudioTool::Lasso:      return "Lasso";
+    case StudioTool::RectSelect: return "Rect Select";
     }
-
     return "Select";
 }
 
@@ -135,6 +150,21 @@ QString snapshotStateForFile(const QString &filePath)
         return QStringLiteral("missing");
     }
     return QStringLiteral("pinned %1").arg(info.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+}
+}
+
+
+namespace
+{
+int layerRowModelIndex(const QListWidget *list, int row, const StudioSession *session)
+{
+    if (!list || !session) return -1;
+    QListWidgetItem *it = list->item(row);
+    if (!it) return -1;
+    const int modelIdx = it->data(Qt::UserRole + 1).toInt();
+    const PageNode *pg = session->activePage();
+    if (!pg || modelIdx < 0 || modelIdx >= pg->layers.size()) return -1;
+    return modelIdx;
 }
 }
 
@@ -186,12 +216,16 @@ MainWindow::MainWindow(QWidget *parent)
     buildDockPanels();
     loadStudioProject();
     bindSession();
+    m_isDirty = false;
     refreshUi();
 
     setDockNestingEnabled(true);
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    shutdownAsyncExport();
+}
 
 void MainWindow::buildMenus()
 {
@@ -203,7 +237,20 @@ void MainWindow::buildMenus()
             m_session->loadCrowStudioStarterChapter();
         }
     });
-    fileMenu->addAction("Open Story...");
+    auto *openStoryAction = fileMenu->addAction("Open Story...");
+    connect(openStoryAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString filePath = QFileDialog::getOpenFileName(
+            this,
+            QStringLiteral("Open Crow Studio Story"),
+            m_projectRootPath,
+            QStringLiteral("Crow Studio Project (*.crow);;All Files (*.*)"));
+        if (filePath.isEmpty()) return;
+        QString err;
+        if (!openProjectFromCrow(filePath, &err)) {
+            QMessageBox::warning(this, QStringLiteral("Open Story"), err.isEmpty() ? QStringLiteral("Failed to open project file.") : err);
+        }
+    });
     fileMenu->addSeparator();
     auto *importVrmAction = fileMenu->addAction("Import 3D Character (.vrm / .glb)...");
     connect(importVrmAction, &QAction::triggered, this, [this]() {
@@ -233,19 +280,12 @@ void MainWindow::buildMenus()
         const QString dbPath = QFileDialog::getSaveFileName(
             this,
             QStringLiteral("Save Crow Studio Project"),
-            m_projectRootPath + QStringLiteral("/project.crow"),
+            m_activeProjectCrowPath.isEmpty() ? (m_projectRootPath + QStringLiteral("/project.crow")) : m_activeProjectCrowPath,
             QStringLiteral("Crow Studio Project (*.crow);;All Files (*.*)"));
         if (dbPath.isEmpty()) return;
         QString err;
-        if (CrowProjectDb::saveProject(
-                dbPath,
-                m_session->document(),
-                m_session->activePageIndex(),
-                m_session->activePanelIndex(),
-                m_projectStore.blobsRootPath(),
-                &err)) {
-            QMessageBox::information(this, QStringLiteral("Save Project"),
-                QStringLiteral("Saved Crow SQLite WAL project:\n%1").arg(dbPath));
+        if (saveProjectToCrow(dbPath, &err)) {
+            statusBar()->showMessage(QStringLiteral("Saved Crow Studio project: %1").arg(dbPath), 5000);
         } else {
             QMessageBox::warning(this, QStringLiteral("Save Project"), err);
         }
@@ -258,12 +298,8 @@ void MainWindow::buildMenus()
             m_projectRootPath,
             QStringLiteral("Crow Studio Project (*.crow);;All Files (*.*)"));
         if (dbPath.isEmpty()) return;
-        StudioBootstrapState state;
         QString err;
-        if (CrowProjectDb::loadProject(dbPath, &state, &err)) {
-            m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
-            refreshUi();
-        } else {
+        if (!openProjectFromCrow(dbPath, &err)) {
             QMessageBox::warning(this, QStringLiteral("Open Project"), err);
         }
     });
@@ -292,30 +328,119 @@ void MainWindow::buildMenus()
         asset.defaultRotation = 0.0;
         asset.defaultDepth = 0;
         asset.createdAt = QDateTime::currentDateTime();
-        m_session->mutableDocument().materialAssets.append(asset);
         MaterialCard card;
         card.id = asset.id;
         card.name = asset.name;
         card.category = asset.category;
         card.source = asset.source;
         card.createdAt = asset.createdAt;
-        m_session->mutableDocument().materials.append(card);
+        m_session->addMaterialToLibrary(asset, card);
         refreshMaterialsDock();
         QMessageBox::information(this, "Imported", QString("Material '%1' added to library.").arg(asset.name));
     });
+    auto *importPsdAction = fileMenu->addAction("Import Layered PSD (.psd)...");
+    connect(importPsdAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString filePath = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Import Layered PSD"), QString(), QStringLiteral("Photoshop Documents (*.psd)"));
+        if (filePath.isEmpty()) return;
+        PageNode importedPage;
+        importedPage.id = QStringLiteral("page-psd-%1").arg(QDateTime::currentMSecsSinceEpoch());
+        importedPage.title = QFileInfo(filePath).completeBaseName();
+        const QString blobsDir = QDir(m_projectRootPath).filePath(QStringLiteral("blobs"));
+        const PsdImportResult res = PsdExporter::importPsdToPage(filePath, blobsDir, importedPage);
+        if (!res.success) {
+            QMessageBox::warning(this, QStringLiteral("Import PSD Failed"), res.errorMessage);
+            return;
+        }
+        ProjectDocument doc = m_session->document();
+        doc.pages.append(importedPage);
+        const int newIdx = static_cast<int>(doc.pages.size()) - 1;
+        m_session->replaceDocument(doc, newIdx, 0);
+        QString summary = QStringLiteral("Imported %1 layer(s), %2 group(s), %3 mask(s) (%4x%5, %6-bit %7).")
+            .arg(res.importedLayerCount).arg(res.importedGroupCount).arg(res.importedMaskCount)
+            .arg(res.width).arg(res.height).arg(res.bitDepth).arg(res.colorModeName);
+        if (!res.report.isEmpty()) {
+            summary += QStringLiteral("\n\nImport notes:\n- ") + res.report.join(QStringLiteral("\n- "));
+        }
+        QMessageBox::information(this, QStringLiteral("PSD Imported"), summary);
+    });
     auto *exportPdfAction = fileMenu->addAction("Export Print PDF");
     auto *exportPngAction = fileMenu->addAction("Export PNG");
+    auto *exportJpegAction = fileMenu->addAction("Export JPEG Proof...");
+    auto *exportTiffAction = fileMenu->addAction("Export Print TIFF (600 DPI)...");
     auto *exportPsdAction = fileMenu->addAction("Export Multi-Layer PSD (.psd)");
+    auto *exportEpubAction = fileMenu->addAction("Export EPUB 3 (Fixed-Layout)...");
+    auto *exportBoothAction = fileMenu->addAction("Export Booth.pm Digital ZIP...");
+    auto *exportCrowPackAction = fileMenu->addAction("Export Signed .crowpack Asset Bundle...");
+    auto *installCrowPackAction = fileMenu->addAction("Install .crowpack Asset Bundle...");
+    connect(exportCrowPackAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString outPath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Export Signed .crowpack Asset Bundle"),
+            m_projectRootPath + QStringLiteral("/exports/studio_pack.crowpack"),
+            QStringLiteral("CrowPack Asset Bundle (*.crowpack)"));
+        if (outPath.isEmpty()) return;
+        CrowPackManifest m;
+        m.packId = QStringLiteral("crow-chapter-pack");
+        m.name = m_session->document().title + QStringLiteral(" Assets");
+        m.author = QStringLiteral("Crow Studio Creator");
+        m.version = QStringLiteral("1.0.0");
+        QMap<QString, QByteArray> payloads;
+        payloads.insert(QStringLiteral("project_metadata.json"),
+            QJsonDocument(serializeDocument(m_session->document())).toJson(QJsonDocument::Compact));
+        QString err;
+        if (CrowPackManager::createPack(outPath, m, payloads, QImage(), &err)) {
+            QMessageBox::information(this, QStringLiteral("CrowPack Created"),
+                QStringLiteral("Signed .crowpack saved to:\n%1").arg(outPath));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("CrowPack Export Failed"), err);
+        }
+    });
+    connect(installCrowPackAction, &QAction::triggered, this, [this]() {
+        const QString inPath = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Install Signed .crowpack Asset Bundle"),
+            m_projectRootPath, QStringLiteral("CrowPack Asset Bundle (*.crowpack)"));
+        if (inPath.isEmpty()) return;
+        const QString installRoot = QDir(m_projectRootPath).filePath(QStringLiteral("installed_packs"));
+        QStringList installed;
+        CrowPackManifest man;
+        QString err;
+        if (CrowPackManager::installPack(inPath, installRoot, &installed, &man, &err)) {
+            QMessageBox::information(this, QStringLiteral("CrowPack Installed"),
+                QStringLiteral("Verified SHA-256 & installed '%1' (%2 files).").arg(man.name).arg(installed.size()));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("CrowPack Verification Failed"), err);
+        }
+    });
     auto *exportWebtoonAction = fileMenu->addAction("Export Webtoon Strip (800px Slices)...");
     auto *webtoonSimAction = fileMenu->addAction("Webtoon Smartphone Pacing Simulator...");
     fileMenu->addSeparator();
     auto *compliancePreflightAction = fileMenu->addAction("Clean-Room AI Compliance Preflight...");
 
-    connect(exportPdfAction, &QAction::triggered, this, [this]() {
-        ExportPipeline pipeline(m_session);
-        pipeline.setPanel3DManager(m_panel3DManager.get());
-        pipeline.setScreentoneLibrary(m_screentoneLibrary);
-        const auto preflight = pipeline.runPreflight();
+    m_asyncExportMenuActions = {exportPdfAction, exportPngAction, exportJpegAction, exportTiffAction, exportPsdAction};
+
+    auto selectedExportIndices = [this]() {
+        QList<int> indices;
+        if (m_session) {
+            const int n = m_session->document().pages.size();
+            for (int i = 0; i < n; ++i) indices.append(i);
+        }
+        return indices;
+    };
+
+    connect(exportPdfAction, &QAction::triggered, this, [this, selectedExportIndices]() {
+        ExportProfile profile;
+        profile.name = "Print PDF";
+        profile.format = ExportFormat::Pdf;
+        profile.colorMode = ColorMode::Grayscale;
+        profile.dpi = 600;
+        profile.exportAllPages = true;
+        ExportPipeline preflightPipe(m_session);
+        preflightPipe.setScreentoneLibrary(m_screentoneLibrary);
+        preflightPipe.setBalloonStyleLibrary(m_balloonStyleLibrary);
+        preflightPipe.setTextStyleLibrary(m_textStyleLibrary);
+        const auto preflight = preflightPipe.runPreflight(profile);
         if (!preflight.passed) {
             QMessageBox::warning(this, "Export", preflight.errors.join("\n"));
             return;
@@ -323,23 +448,24 @@ void MainWindow::buildMenus()
         const QString outPath = QFileDialog::getSaveFileName(this, "Export Print PDF",
             m_projectRootPath + "/exports/page.pdf", "PDF Files (*.pdf)");
         if (outPath.isEmpty()) return;
+        profile.outputDirectory = QFileInfo(outPath).absolutePath();
+        profile.outputFileName = outPath;
+        if (!startAsyncExport(selectedExportIndices(), profile, outPath)) {
+            QMessageBox::warning(this, "Export", "An export is already running or no pages are available.");
+        }
+    });
+    connect(exportPngAction, &QAction::triggered, this, [this, selectedExportIndices]() {
         ExportProfile profile;
-        profile.name = "Print PDF";
-        profile.format = ExportFormat::Pdf;
+        profile.name = "PNG 600dpi";
+        profile.format = ExportFormat::Png;
+        profile.colorMode = ColorMode::Grayscale;
         profile.dpi = 600;
         profile.exportAllPages = true;
-        profile.outputDirectory = QFileInfo(outPath).absolutePath();
-        QString err;
-        if (pipeline.exportAllPages(profile, &err))
-            QMessageBox::information(this, "Export", "PDF export complete.");
-        else
-            QMessageBox::warning(this, "Export", "Export failed: " + err);
-    });
-    connect(exportPngAction, &QAction::triggered, this, [this]() {
-        ExportPipeline pipeline(m_session);
-        pipeline.setPanel3DManager(m_panel3DManager.get());
-        pipeline.setScreentoneLibrary(m_screentoneLibrary);
-        const auto preflight = pipeline.runPreflight();
+        ExportPipeline preflightPipe(m_session);
+        preflightPipe.setScreentoneLibrary(m_screentoneLibrary);
+        preflightPipe.setBalloonStyleLibrary(m_balloonStyleLibrary);
+        preflightPipe.setTextStyleLibrary(m_textStyleLibrary);
+        const auto preflight = preflightPipe.runPreflight(profile);
         if (!preflight.passed) {
             QMessageBox::warning(this, "Export", preflight.errors.join("\n"));
             return;
@@ -347,23 +473,51 @@ void MainWindow::buildMenus()
         const QString outDir = QFileDialog::getExistingDirectory(this, "Export PNG Folder",
             m_projectRootPath + "/exports");
         if (outDir.isEmpty()) return;
+        profile.outputDirectory = outDir;
+        if (!startAsyncExport(selectedExportIndices(), profile)) {
+            QMessageBox::warning(this, "Export", "An export is already running or no pages are available.");
+        }
+    });
+    connect(exportTiffAction, &QAction::triggered, this, [this, selectedExportIndices]() {
+        const QStringList modes{QStringLiteral("Grayscale (B&W Print)"), QStringLiteral("RGB"), QStringLiteral("CMYK")};
+        bool okMode = false;
+        const QString choice = QInputDialog::getItem(this, QStringLiteral("Export TIFF"), QStringLiteral("Color mode:"), modes, 0, false, &okMode);
+        if (!okMode) return;
+        const QString outDir = QFileDialog::getExistingDirectory(this, QStringLiteral("Export TIFF Folder"),
+            m_projectRootPath + QStringLiteral("/exports"));
+        if (outDir.isEmpty()) return;
         ExportProfile profile;
-        profile.name = "PNG 600dpi";
-        profile.format = ExportFormat::Png;
+        profile.name = QStringLiteral("Print TIFF 600");
+        profile.format = ExportFormat::Tiff;
         profile.dpi = 600;
+        profile.colorMode = (choice == modes[2]) ? ColorMode::Cmyk : ((choice == modes[1]) ? ColorMode::Rgb : ColorMode::Grayscale);
         profile.exportAllPages = true;
         profile.outputDirectory = outDir;
-        QString err;
-        if (pipeline.exportAllPages(profile, &err))
-            QMessageBox::information(this, "Export", "PNG export complete.");
-        else
-            QMessageBox::warning(this, "Export", "Export failed: " + err);
+        ExportPipeline preflightPipe(m_session);
+        preflightPipe.setScreentoneLibrary(m_screentoneLibrary);
+        preflightPipe.setBalloonStyleLibrary(m_balloonStyleLibrary);
+        preflightPipe.setTextStyleLibrary(m_textStyleLibrary);
+        const auto preflight = preflightPipe.runPreflight(profile);
+        if (!preflight.passed) {
+            QMessageBox::warning(this, "Export TIFF", preflight.errors.join("\n"));
+            return;
+        }
+        if (!startAsyncExport(selectedExportIndices(), profile)) {
+            QMessageBox::warning(this, QStringLiteral("Export TIFF"), QStringLiteral("An export is already running."));
+        }
     });
-    connect(exportPsdAction, &QAction::triggered, this, [this]() {
-        ExportPipeline pipeline(m_session);
-        pipeline.setPanel3DManager(m_panel3DManager.get());
-        pipeline.setScreentoneLibrary(m_screentoneLibrary);
-        const auto preflight = pipeline.runPreflight();
+    connect(exportPsdAction, &QAction::triggered, this, [this, selectedExportIndices]() {
+        ExportProfile profile;
+        profile.name = "Multi-Layer PSD 600dpi";
+        profile.format = ExportFormat::Psd;
+        profile.colorMode = ColorMode::Rgb;
+        profile.dpi = 600;
+        profile.exportAllPages = true;
+        ExportPipeline preflightPipe(m_session);
+        preflightPipe.setScreentoneLibrary(m_screentoneLibrary);
+        preflightPipe.setBalloonStyleLibrary(m_balloonStyleLibrary);
+        preflightPipe.setTextStyleLibrary(m_textStyleLibrary);
+        const auto preflight = preflightPipe.runPreflight(profile);
         if (!preflight.passed) {
             QMessageBox::warning(this, "Export PSD", preflight.errors.join("\n"));
             return;
@@ -371,17 +525,71 @@ void MainWindow::buildMenus()
         const QString outDir = QFileDialog::getExistingDirectory(this, "Export Multi-Layer PSD Folder",
             m_projectRootPath + "/exports");
         if (outDir.isEmpty()) return;
-        ExportProfile profile;
-        profile.name = "Multi-Layer PSD 600dpi";
-        profile.format = ExportFormat::Psd;
-        profile.dpi = 600;
-        profile.exportAllPages = true;
         profile.outputDirectory = outDir;
-        QString err;
-        if (pipeline.exportAllPages(profile, &err))
-            QMessageBox::information(this, "Export PSD", "Layered PSD export complete.");
-        else
-            QMessageBox::warning(this, "Export PSD", "Export failed: " + err);
+        if (!startAsyncExport(selectedExportIndices(), profile)) {
+            QMessageBox::warning(this, "Export PSD", "An export is already running or no pages are available.");
+        }
+    });
+    connect(exportJpegAction, &QAction::triggered, this, [this, selectedExportIndices]() {
+        ExportProfile profile;
+        profile.name = QStringLiteral("JPEG Proof 300dpi");
+        profile.format = ExportFormat::Jpeg;
+        profile.colorMode = ColorMode::Rgb;
+        profile.dpi = 300;
+        profile.exportAllPages = true;
+        const QString outDir = QFileDialog::getExistingDirectory(this, QStringLiteral("Export JPEG Proof Folder"),
+            m_projectRootPath + QStringLiteral("/exports/jpeg"));
+        if (outDir.isEmpty()) return;
+        profile.outputDirectory = outDir;
+        if (!startAsyncExport(selectedExportIndices(), profile)) {
+            QMessageBox::warning(this, QStringLiteral("Export JPEG"), QStringLiteral("An export is already running or no pages are available."));
+        }
+    });
+    connect(exportEpubAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString outPath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Export Fixed-Layout EPUB 3"),
+            m_projectRootPath + QStringLiteral("/exports/chapter.epub"),
+            QStringLiteral("EPUB 3 eBook (*.epub)"));
+        if (outPath.isEmpty()) return;
+        BookPublishOptions opts;
+        opts.dpi = 200;
+        opts.panel3DManager = m_panel3DManager.get();
+        opts.screentoneLibrary = m_screentoneLibrary;
+        opts.balloonStyleLibrary = m_balloonStyleLibrary;
+        opts.textStyleLibrary = m_textStyleLibrary;
+        opts.blobsRootPath = QDir(m_projectRootPath).filePath(QStringLiteral("blobs"));
+        const BookPublishResult res = BookPublisher::exportEpub3(m_session->document(), outPath, opts);
+        if (res.success) {
+            QMessageBox::information(this, QStringLiteral("EPUB 3 Export"),
+                QStringLiteral("Exported %1-page Fixed-Layout EPUB 3 to:\n%2").arg(res.pageCount).arg(res.outputPath));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("EPUB 3 Export"), res.errorMessage);
+        }
+    });
+    connect(exportBoothAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString outPath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Export Booth.pm Digital ZIP"),
+            m_projectRootPath + QStringLiteral("/exports/chapter_booth.zip"),
+            QStringLiteral("ZIP Package (*.zip)"));
+        if (outPath.isEmpty()) return;
+        BookPublishOptions opts;
+        opts.dpi = 200;
+        opts.includeCleanRoomCert = true;
+        opts.panel3DManager = m_panel3DManager.get();
+        opts.screentoneLibrary = m_screentoneLibrary;
+        opts.balloonStyleLibrary = m_balloonStyleLibrary;
+        opts.textStyleLibrary = m_textStyleLibrary;
+        opts.blobsRootPath = QDir(m_projectRootPath).filePath(QStringLiteral("blobs"));
+        const BookPublishResult res = BookPublisher::exportBoothZip(m_session->document(), outPath, opts);
+        if (res.success) {
+            QMessageBox::information(this, QStringLiteral("Booth.pm Export"),
+                QStringLiteral("Exported %1-page Booth.pm ZIP (with cover, pages, README, and Clean-Room certificate) to:\n%2")
+                    .arg(res.pageCount).arg(res.outputPath));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Booth.pm Export"), res.errorMessage);
+        }
     });
     connect(exportWebtoonAction, &QAction::triggered, this, [this]() {
         if (!m_session) return;
@@ -395,7 +603,7 @@ void MainWindow::buildMenus()
             QMessageBox::information(
                 this,
                 QStringLiteral("Webtoon Export"),
-                QStringLiteral("Exported %1 smart-cut JPEG slice(s) (800px wide, %2px total height) to:\n%3")
+                QStringLiteral("Exported %1 smart-cut PNG slice(s) (800px wide, %2px total height) to:\n%3")
                     .arg(res.sliceCount)
                     .arg(res.totalStitchedHeight)
                     .arg(outDir));
@@ -410,11 +618,24 @@ void MainWindow::buildMenus()
     });
     connect(compliancePreflightAction, &QAction::triggered, this, [this]() {
         if (!m_session) return;
-        const CleanRoomCertificate cert = CompliancePreflight::auditDocument(
-            m_session->document(),
-            m_session->readingDirection() == ReadingDirection::VerticalScroll
-                ? TargetPlatform::WebtoonCanvas
-                : TargetPlatform::ShonenJumpPlus);
+        const QStringList platforms{
+            QStringLiteral("WEBTOON Canvas"),
+            QStringLiteral("WEBTOON Contest (Strict No-AI)"),
+            QStringLiteral("Tapas (Strict No-AI Art)"),
+            QStringLiteral("Shonen Jump+ / Manga Plus"),
+            QStringLiteral("Amazon Kindle / KDP"),
+            QStringLiteral("Steam Store (Visual Novel / Comic)"),
+            QStringLiteral("Print B4 / Commercial Press")
+        };
+        const int defIdx = (m_session->readingDirection() == ReadingDirection::VerticalScroll) ? 0 : 3;
+        bool okChoice = false;
+        const QString picked = QInputDialog::getItem(
+            this, QStringLiteral("Target Submission Platform"),
+            QStringLiteral("Audit provenance & disclosure requirements for:"), platforms, defIdx, false, &okChoice);
+        if (!okChoice) return;
+        const int pIdx = qMax(0, platforms.indexOf(picked));
+        const TargetPlatform target = static_cast<TargetPlatform>(pIdx);
+        const CleanRoomCertificate cert = CompliancePreflight::auditDocument(m_session->document(), target);
         const QMessageBox::StandardButton choice = QMessageBox::question(
             this,
             QStringLiteral("Clean-Room AI Compliance Preflight"),
@@ -450,8 +671,95 @@ void MainWindow::buildMenus()
     m_redoAction = editMenu->addAction("Redo");
     m_redoAction->setShortcut(QKeySequence::Redo);
     editMenu->addSeparator();
+    auto *cutAction = editMenu->addAction("Cut");
+    cutAction->setShortcut(QKeySequence::Cut);
+    auto *copyAction = editMenu->addAction("Copy");
+    copyAction->setShortcut(QKeySequence::Copy);
+    auto *pasteAction = editMenu->addAction("Paste");
+    pasteAction->setShortcut(QKeySequence::Paste);
+    auto *duplicateAction = editMenu->addAction("Duplicate Selection");
+    duplicateAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
+    connect(duplicateAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->duplicateSelection();
+    });
+    auto *freeTransformAction = editMenu->addAction("Free Transform Selection");
+    freeTransformAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
+    connect(freeTransformAction, &QAction::triggered, this, [this]() {
+        if (!m_session || !m_session->hasSelection()) return;
+        if (m_canvas && m_canvas->beginFreeTransform()) {
+            m_canvas->setFocus();
+            return;
+        }
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Free Transform Selection"));
+        auto *lay = new QFormLayout(&dlg);
+        auto *sx = new QDoubleSpinBox(&dlg); sx->setRange(0.1, 5.0); sx->setSingleStep(0.1); sx->setValue(1.0);
+        auto *sy = new QDoubleSpinBox(&dlg); sy->setRange(0.1, 5.0); sy->setSingleStep(0.1); sy->setValue(1.0);
+        auto *rot = new QDoubleSpinBox(&dlg); rot->setRange(-360.0, 360.0); rot->setSingleStep(5.0); rot->setValue(0.0);
+        lay->addRow(QStringLiteral("Scale X:"), sx);
+        lay->addRow(QStringLiteral("Scale Y:"), sy);
+        lay->addRow(QStringLiteral("Rotate (deg):"), rot);
+        auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        lay->addRow(btns);
+        connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (dlg.exec() == QDialog::Accepted) {
+            m_session->applyFreeTransformToSelection(sx->value(), sy->value(), rot->value());
+        }
+    });
+    auto *magicWandAction = editMenu->addAction("Magic Wand Select (Panel Center)");
+    magicWandAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_W));
+    connect(magicWandAction, &QAction::triggered, this, [this]() {
+        if (m_canvas && m_session) {
+            const PanelNode *pn = m_session->activePanel();
+            const QPointF pt = pn ? m_canvas->mapPageNormalizedToWidget(pn->normalizedRect.center()) : m_canvas->rect().center();
+            m_canvas->triggerMagicWandAt(pt, 0.14);
+        }
+    });
+    editMenu->addSeparator();
     auto *deleteSelectionAction = editMenu->addAction("Delete Selection");
     deleteSelectionAction->setShortcut(QKeySequence(Qt::Key_Delete));
+    editMenu->addSeparator();
+    auto *findReplaceAction = editMenu->addAction("Find && Replace Dialogue...");
+    findReplaceAction->setShortcuts({QKeySequence::Find, QKeySequence(Qt::CTRL | Qt::Key_H)});
+    connect(findReplaceAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Find & Replace (All Pages)"));
+        auto *lay = new QFormLayout(&dlg);
+        auto *findEdit = new QLineEdit(&dlg);
+        auto *replEdit = new QLineEdit(&dlg);
+        auto *caseChk = new QCheckBox(QStringLiteral("Case sensitive"), &dlg);
+        auto *statusLbl = new QLabel(QStringLiteral("Enter dialogue or SFX text to search across all pages."), &dlg);
+        lay->addRow(QStringLiteral("Find:"), findEdit);
+        lay->addRow(QStringLiteral("Replace with:"), replEdit);
+        lay->addRow(QString(), caseChk);
+        lay->addRow(statusLbl);
+        auto *btnRow = new QHBoxLayout();
+        auto *countBtn = new QPushButton(QStringLiteral("Count"), &dlg);
+        auto *replNextBtn = new QPushButton(QStringLiteral("Replace Next"), &dlg);
+        auto *replAllBtn = new QPushButton(QStringLiteral("Replace All"), &dlg);
+        auto *closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        btnRow->addWidget(countBtn);
+        btnRow->addWidget(replNextBtn);
+        btnRow->addWidget(replAllBtn);
+        btnRow->addWidget(closeBtn);
+        lay->addRow(btnRow);
+        connect(countBtn, &QPushButton::clicked, &dlg, [&]() {
+            const int n = m_session->countTextMatches(findEdit->text(), caseChk->isChecked());
+            statusLbl->setText(QStringLiteral("Found %1 match(es) across chapter.").arg(n));
+        });
+        connect(replNextBtn, &QPushButton::clicked, &dlg, [&]() {
+            const int n = m_session->findReplaceText(findEdit->text(), replEdit->text(), caseChk->isChecked(), false);
+            statusLbl->setText(n > 0 ? QStringLiteral("Replaced 1 occurrence.") : QStringLiteral("No matches found."));
+        });
+        connect(replAllBtn, &QPushButton::clicked, &dlg, [&]() {
+            const int n = m_session->findReplaceText(findEdit->text(), replEdit->text(), caseChk->isChecked(), true);
+            statusLbl->setText(QStringLiteral("Replaced %1 occurrence(s) across chapter.").arg(n));
+        });
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dlg.exec();
+    });
     editMenu->addSeparator();
     auto *bringForwardAction = editMenu->addAction("Bring Forward");
     bringForwardAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketRight));
@@ -482,6 +790,27 @@ void MainWindow::buildMenus()
     m_saveAsCustomAction = pageMenu->addAction("Save Current Layout as Custom...");
 
     auto *castMenu = menuBar()->addMenu("&Cast");
+    m_openCharacterForgeAction = castMenu->addAction("Character Forge...");
+    m_openCharacterForgeAction->setObjectName(QStringLiteral("openCharacterForgeAction"));
+    m_openCharacterForgeAction->setShortcut(QKeySequence("Ctrl+Alt+C"));
+    connect(m_openCharacterForgeAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        PanelScene3D curScene = m_session->activePanel3DScene();
+        const QString existingUri = (!curScene.characters.isEmpty()) ? curScene.characters[0].vrmFilePath : QString();
+        const auto initParams = Render3D::AnimeCharacterBuilder::isAnimeBuiltinUri(existingUri)
+            ? Render3D::AnimeCharacterBuilder::fromUri(existingUri)
+            : Render3D::AnimeCharacterBuilder::presetParams(QStringLiteral("seinen_detective"));
+        CharacterForgeDialog dlg(m_panel3DManager.get(), initParams, this);
+        if (dlg.exec() != QDialog::Accepted) return;
+        const QString uri = dlg.resultUri();
+        if (!curScene.enabled || curScene.characters.isEmpty()) {
+            m_session->enable3DOnActivePanel(uri);
+        } else {
+            curScene.characters[0].vrmFilePath = uri;
+            curScene.characters[0].displayName = QStringLiteral("Anime (%1)").arg(dlg.resultParams().presetName);
+            m_session->updateActivePanel3DScene(curScene, true);
+        }
+    });
     m_newCharacterAction = castMenu->addAction("New Character...");
     m_newCharacterAction->setShortcut(QKeySequence("Ctrl+Shift+N"));
     connect(m_newCharacterAction, &QAction::triggered, this, &MainWindow::newCharacterFromDialog);
@@ -515,7 +844,8 @@ void MainWindow::buildMenus()
     connect(m_saveTextStyleAsCustomAction, &QAction::triggered, this, &MainWindow::saveActiveTextStyleAsCustom);
 
     auto *materialsMenu = menuBar()->addMenu("&Materials");
-    materialsMenu->addAction("Import Material...");
+    auto *matImportAction = materialsMenu->addAction("Import Material...");
+    connect(matImportAction, &QAction::triggered, importMaterialAction, &QAction::trigger);
     materialsMenu->addAction("Generate Missing Asset");
     materialsMenu->addSeparator();
     m_applyScreentoneAction = materialsMenu->addAction("Apply Screentone...");
@@ -529,7 +859,7 @@ void MainWindow::buildMenus()
     connect(m_saveScreentoneAsCustomAction, &QAction::triggered, this, &MainWindow::saveActiveToneAsCustom);
     materialsMenu->addSeparator();
     m_addSfxMaterialAction = materialsMenu->addAction("Add SFX from Library...");
-    m_addSfxMaterialAction->setShortcut(QKeySequence("Ctrl+Shift+S"));
+    m_addSfxMaterialAction->setShortcut(QKeySequence("Ctrl+Alt+S"));
     connect(m_addSfxMaterialAction, &QAction::triggered, this, &MainWindow::showAddSfxDialog);
     m_applySfxMaterialAction = materialsMenu->addAction("Apply SFX to Armed Material...");
     connect(m_applySfxMaterialAction, &QAction::triggered, this, &MainWindow::showApplySfxDialog);
@@ -554,6 +884,43 @@ void MainWindow::buildMenus()
         QMessageBox::information(this, "Parse Story Scene",
             "Story scene parsing will analyze the active page's dialogue and composition\n"
             "to suggest panel splits and balloon placement.");
+    });
+    auto *genChapterAction = assistMenu->addAction("Generate Autonomous Manga Chapter (Crow Noir)");
+    genChapterAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G));
+    connect(genChapterAction, &QAction::triggered, this, [this]() {
+        CrowAi::ChapterGenerationSpec spec;
+        spec.genrePreset = QStringLiteral("crow_noir");
+        spec.targetPages = 4;
+        spec.enableJapaneseVerticalText = true;
+        spec.enableSsaa2x = true;
+        m_session->loadAutonomousChapter(spec);
+        refreshUi();
+    });
+    auto *auditContinuityAction = assistMenu->addAction("Audit Chapter Continuity (World State)");
+    connect(auditContinuityAction, &QAction::triggered, this, [this]() {
+        const CrowAi::ContinuityReport rep = m_session->auditChapterContinuity();
+        if (rep.passed) {
+            QMessageBox::information(this, "Continuity Audit",
+                QStringLiteral("PASS: %1 pages and %2 panels verified with 0 continuity errors.")
+                    .arg(rep.pagesScanned).arg(rep.panelsScanned));
+        } else {
+            const auto ans = QMessageBox::question(this, "Continuity Audit",
+                QStringLiteral("Detected %1 continuity issue(s).\nFirst: %2\n\nAuto-fix all repairable issues now?")
+                    .arg(rep.issues.size()).arg(rep.issues.first().description),
+                QMessageBox::Yes | QMessageBox::No);
+            if (ans == QMessageBox::Yes) {
+                const int fixed = m_session->autoFixChapterContinuity();
+                refreshUi();
+                QMessageBox::information(this, "Continuity Auto-Fix",
+                    QStringLiteral("Repaired %1 continuity issue(s).").arg(fixed));
+            }
+        }
+    });
+    auto *modelHubAction = assistMenu->addAction("Local AI && ONNX Model Hub...");
+    modelHubAction->setObjectName(QStringLiteral("actionModelManagerHub"));
+    connect(modelHubAction, &QAction::triggered, this, [this]() {
+        ModelManagerDialog dlg(this);
+        dlg.exec();
     });
 
     auto *windowMenu = menuBar()->addMenu("&Window");
@@ -581,6 +948,13 @@ void MainWindow::buildMenus()
     m_viewShowDialogue = viewMenu->addAction("Show Dialogue");
     m_viewShowTone = viewMenu->addAction("Show Tone");
     m_viewShowCastLabels = viewMenu->addAction("Show Cast Labels");
+    viewMenu->addSeparator();
+    m_viewSoftProofCmyk = viewMenu->addAction("CMYK Soft-Proof (ICC)");
+    m_viewSoftProofCmyk->setCheckable(true);
+    m_viewGamutWarning = viewMenu->addAction("CMYK Gamut Warning");
+    m_viewGamutWarning->setCheckable(true);
+    connect(m_viewSoftProofCmyk, &QAction::toggled, m_session, &StudioSession::setSoftProofCmyk);
+    connect(m_viewGamutWarning, &QAction::toggled, m_session, &StudioSession::setGamutWarning);
     auto *perspMenu = viewMenu->addMenu("Perspective Rulers");
     auto *perspGroup = new QActionGroup(this);
     perspGroup->setExclusive(true);
@@ -594,6 +968,12 @@ void MainWindow::buildMenus()
         perspGroup->addAction(pa);
     }
     perspMenu->addSeparator();
+    auto *syncPersp3dAction = perspMenu->addAction("Sync Ruler to Active 3D Camera");
+    connect(syncPersp3dAction, &QAction::triggered, this, [this]() {
+        if (m_session && m_panel3DManager) {
+            m_session->syncPerspectiveRulerTo3DCamera(m_panel3DManager.get());
+        }
+    });
     m_perspSnapAction = perspMenu->addAction("Snap Pencil / Ink Strokes");
     m_perspSnapAction->setCheckable(true);
     m_perspSnapAction->setChecked(true);
@@ -650,6 +1030,20 @@ void MainWindow::buildMenus()
     auto *viewPhoneSimAction = viewMenu->addAction("Webtoon Smartphone Pacing Simulator...");
     viewPhoneSimAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_4));
     connect(viewPhoneSimAction, &QAction::triggered, webtoonSimAction, &QAction::trigger);
+    auto *readerPreviewAction = viewMenu->addAction("Reader Preview (RTL/LTR Spread & Scroll)...");
+    readerPreviewAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V));
+    connect(readerPreviewAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString blobsDir = QDir(m_projectRootPath).filePath(QStringLiteral("blobs"));
+        ReaderPreviewDialog dlg(m_session, m_panel3DManager.get(), blobsDir, this);
+        dlg.exec();
+    });
+    auto *animaticAction = viewMenu->addAction("2.5D Animatic Motion-Comic Timeline...");
+    connect(animaticAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        AnimaticDialog dlg(m_session->document(), m_panel3DManager.get(), this);
+        dlg.exec();
+    });
 
     connect(m_viewSinglePageAction, &QAction::triggered, this, [this]() {
         if (m_canvas) m_canvas->setViewMode(PageCanvas::CanvasViewMode::SinglePage);
@@ -670,6 +1064,15 @@ void MainWindow::buildMenus()
     m_viewToggleAiDock = viewMenu->addAction("Show Local AI Studio Dock");
     m_viewToggleAiDock->setCheckable(true);
     m_viewToggleAiDock->setChecked(true);
+    m_viewToggleBlend2D = viewMenu->addAction("Blend2D AVX2 JIT Canvas");
+    m_viewToggleBlend2D->setObjectName(QStringLiteral("actionToggleBlend2D"));
+    m_viewToggleBlend2D->setCheckable(true);
+    m_viewToggleBlend2D->setChecked(true);
+    connect(m_viewToggleBlend2D, &QAction::toggled, this, [this](bool checked) {
+        if (m_canvas) {
+            m_canvas->setUseBlend2DCanvas(checked);
+        }
+    });
     auto *dirMenu = viewMenu->addMenu("Reading Direction");
     m_readingDirRtlAction = dirMenu->addAction("RTL (Manga)");
     m_readingDirLtrAction = dirMenu->addAction("LTR (Comic)");
@@ -808,21 +1211,21 @@ void MainWindow::buildMenus()
     pencilToolAction->setToolTip(QStringLiteral("Blue / Graphite Pencil (6)"));
     pencilToolAction->setCheckable(true);
     pencilToolAction->setShortcut(QKeySequence("6"));
-    pencilToolAction->setShortcutContext(Qt::ApplicationShortcut);
+    pencilToolAction->setShortcutContext(Qt::WindowShortcut);
     toolGroup->addAction(pencilToolAction);
 
     auto *inkToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::InkPen, 22), QStringLiteral("Ink"));
     inkToolAction->setToolTip(QStringLiteral("Japanese G-Pen Ink (7)"));
     inkToolAction->setCheckable(true);
     inkToolAction->setShortcut(QKeySequence("7"));
-    inkToolAction->setShortcutContext(Qt::ApplicationShortcut);
+    inkToolAction->setShortcutContext(Qt::WindowShortcut);
     toolGroup->addAction(inkToolAction);
 
     auto *eraserToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Eraser, 22), QStringLiteral("Eraser"));
     eraserToolAction->setToolTip(QStringLiteral("Eraser / Vector Trim (8)"));
     eraserToolAction->setCheckable(true);
     eraserToolAction->setShortcut(QKeySequence("8"));
-    eraserToolAction->setShortcutContext(Qt::ApplicationShortcut);
+    eraserToolAction->setShortcutContext(Qt::WindowShortcut);
     toolGroup->addAction(eraserToolAction);
 
     auto *vectorTrimAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::VectorTrim, 22), QStringLiteral("Vector Trim"));
@@ -839,8 +1242,55 @@ void MainWindow::buildMenus()
     eyedropperToolAction->setToolTip(QStringLiteral("Color / Tone Eyedropper (9)"));
     eyedropperToolAction->setCheckable(true);
     eyedropperToolAction->setShortcut(QKeySequence("9"));
-    eyedropperToolAction->setShortcutContext(Qt::ApplicationShortcut);
+    eyedropperToolAction->setShortcutContext(Qt::WindowShortcut);
     toolGroup->addAction(eyedropperToolAction);
+
+    auto *rectSelectToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::RectSelect, 22), QStringLiteral("Rect Select"));
+    rectSelectToolAction->setObjectName(QStringLiteral("toolRectSelectAction"));
+    rectSelectToolAction->setToolTip(QStringLiteral("Rectangular Marquee (M) · Alt+Click = Magic Wand"));
+    rectSelectToolAction->setCheckable(true);
+    rectSelectToolAction->setShortcut(QKeySequence("M"));
+    rectSelectToolAction->setShortcutContext(Qt::WindowShortcut);
+    toolGroup->addAction(rectSelectToolAction);
+
+    auto *lassoToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Lasso, 22), QStringLiteral("Lasso"));
+    lassoToolAction->setObjectName(QStringLiteral("toolLassoAction"));
+    lassoToolAction->setToolTip(QStringLiteral("Freehand Lasso Selection (L)"));
+    lassoToolAction->setCheckable(true);
+    lassoToolAction->setShortcut(QKeySequence("L"));
+    lassoToolAction->setShortcutContext(Qt::WindowShortcut);
+    toolGroup->addAction(lassoToolAction);
+
+    auto *fillToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Fill, 22), QStringLiteral("Fill"));
+    fillToolAction->setObjectName(QStringLiteral("toolFillAction"));
+    fillToolAction->setToolTip(QStringLiteral("Paint Bucket Fill (G)"));
+    fillToolAction->setCheckable(true);
+    fillToolAction->setShortcut(QKeySequence("G"));
+    fillToolAction->setShortcutContext(Qt::WindowShortcut);
+    toolGroup->addAction(fillToolAction);
+
+    auto *gradientToolAction = mainToolbar->addAction(StudioIcons::icon(StudioIconId::Gradient, 22), QStringLiteral("Gradient"));
+    gradientToolAction->setObjectName(QStringLiteral("toolGradientAction"));
+    gradientToolAction->setToolTip(QStringLiteral("Manga Gradient Fill (Shift+G)"));
+    gradientToolAction->setCheckable(true);
+    gradientToolAction->setShortcut(QKeySequence("Shift+G"));
+    gradientToolAction->setShortcutContext(Qt::WindowShortcut);
+    toolGroup->addAction(gradientToolAction);
+
+    m_toolActions.clear();
+    m_toolActions.insert(static_cast<int>(StudioTool::Select), selectToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Panel), panelToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Balloon), balloonToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Text), textToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Tone), toneToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Pencil), pencilToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Ink), inkToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Eraser), eraserToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Eyedropper), eyedropperToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::RectSelect), rectSelectToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Lasso), lassoToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Fill), fillToolAction);
+    m_toolActions.insert(static_cast<int>(StudioTool::Gradient), gradientToolAction);
 
     connect(newStoryAction, &QAction::triggered, m_session, &StudioSession::resetToDefaultStory);
     connect(m_saveAction, &QAction::triggered, this, &MainWindow::persistStudioProject);
@@ -850,7 +1300,32 @@ void MainWindow::buildMenus()
     connect(addPageAction, &QAction::triggered, m_session, &StudioSession::addPage);
     connect(duplicatePageAction, &QAction::triggered, m_session, &StudioSession::duplicateActivePage);
     connect(splitPanelAction, &QAction::triggered, m_session, &StudioSession::splitActivePanel);
-    connect(deleteSelectionAction, &QAction::triggered, m_session, &StudioSession::deleteSelection);
+    connect(deleteSelectionAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        if (m_session->hasSelection()) m_session->deleteSelectedRegion(); else m_session->deleteSelection();
+    });
+    connect(cutAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        QString err;
+        if (!m_session->cutSelectionToClipboard(&err)) {
+            statusBar()->showMessage(err, 3000);
+        }
+    });
+    connect(copyAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        QString err;
+        if (!m_session->copySelectionToClipboard(&err)) {
+            statusBar()->showMessage(err, 3000);
+        } else {
+            statusBar()->showMessage(QStringLiteral("Selection copied"), 2000);
+        }
+    });
+    connect(pasteAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const int n = m_session->pasteFromClipboard();
+        statusBar()->showMessage(n > 0 ? QStringLiteral("Pasted %1 item(s)").arg(n) : QStringLiteral("Clipboard has no Crow Studio items"), 2500);
+        if (n > 0 && m_canvas) m_canvas->update();
+    });
     connect(bringForwardAction, &QAction::triggered, m_session, &StudioSession::bringSelectedObjectForward);
     connect(sendBackwardAction, &QAction::triggered, m_session, &StudioSession::sendSelectedObjectBackward);
     connect(selectToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Select); });
@@ -862,6 +1337,10 @@ void MainWindow::buildMenus()
     connect(inkToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Ink); });
     connect(eraserToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Eraser); });
     connect(eyedropperToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Eyedropper); });
+    connect(rectSelectToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::RectSelect); });
+    connect(lassoToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Lasso); });
+    connect(fillToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Fill); });
+    connect(gradientToolAction, &QAction::triggered, this, [this]() { m_session->setActiveTool(StudioTool::Gradient); });
 }
 
 void MainWindow::buildStatusBar()
@@ -880,7 +1359,8 @@ void MainWindow::buildStatusBar()
     m_brushSizeSpin->setValue(2.0);
     m_brushSizeSpin->setSingleStep(0.5);
     m_brushSizeSpin->setDecimals(1);
-    m_brushSizeSpin->setMinimumWidth(98);
+    m_brushSizeSpin->setMinimumWidth(108);
+    m_brushSizeSpin->setStyleSheet(QStringLiteral("QDoubleSpinBox { padding: 2px 6px; }"));
     m_brushSizeSpin->setSuffix("px");
     statusBar()->addPermanentWidget(m_brushSizeSpin);
     connect(m_brushSizeSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -895,6 +1375,13 @@ void MainWindow::buildCanvas()
     m_canvas->setSession(m_session);
     m_canvas->setPanel3DManager(m_panel3DManager.get());
     connect(m_canvas, &PageCanvas::zoomChanged, this, &MainWindow::handleZoomChanged);
+    connect(m_canvas, &PageCanvas::eyedropperPickedColor, this, [this](const QColor &c) {
+        if (!m_session || !c.isValid()) return;
+        m_session->setStrokeColor(c);
+        refreshBrushesDock();
+        if (m_canvas) m_canvas->update();
+        statusBar()->showMessage(QStringLiteral("Sampled color %1").arg(c.name(QColor::HexRgb).toUpper()), 2500);
+    });
     connect(m_canvas, &PageCanvas::brushSizeChanged, this, [this](qreal size) {
         if (m_brushSizeSpin) m_brushSizeSpin->setValue(size);
     });
@@ -1558,7 +2045,7 @@ void MainWindow::buildDockPanels()
     charReopenRow->addWidget(m_characterReapproveButton);
     charLayout->addLayout(charReopenRow);
 
-    m_characterGeneratePoseBankButton = new QPushButton(QStringLiteral("Generate Pose Bank (stub)"), m_characterEditorWidget);
+    m_characterGeneratePoseBankButton = new QPushButton(QStringLiteral("Generate 3D Pose Sheet (6 Poses)"), m_characterEditorWidget);
     charLayout->addWidget(m_characterGeneratePoseBankButton);
 
     auto *charRevertRow = new QHBoxLayout;
@@ -1666,28 +2153,16 @@ void MainWindow::buildDockPanels()
     inspectorLayout->addWidget(m_objectEditorWidget);
 
     connect(m_objectDepthSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        if (!m_session) return;
-        SceneObjectNode *obj = m_session->mutableActiveObject();
-        if (!obj) return;
-        obj->depth = static_cast<int>(v);
+        if (m_session) m_session->setActiveObjectDepth(static_cast<int>(v));
     });
     connect(m_objectRotationSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        if (!m_session) return;
-        SceneObjectNode *obj = m_session->mutableActiveObject();
-        if (!obj) return;
-        obj->rotation = v;
+        if (m_session) m_session->setActiveObjectRotation(v);
     });
     connect(m_objectScaleSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        if (!m_session) return;
-        SceneObjectNode *obj = m_session->mutableActiveObject();
-        if (!obj) return;
-        obj->scale = v;
+        if (m_session) m_session->setActiveObjectScale(v);
     });
     connect(m_objectOpacitySpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        if (!m_session) return;
-        SceneObjectNode *obj = m_session->mutableActiveObject();
-        if (!obj) return;
-        obj->opacity = v;
+        if (m_session) m_session->setActiveObjectOpacity(v);
     });
     connect(m_objectDeleteButton, &QPushButton::clicked, this, [this]() {
         if (!m_session) return;
@@ -1747,33 +2222,94 @@ void MainWindow::buildDockPanels()
         if (!m_session || !m_layersList) return;
         const PageNode *page = m_session->activePage();
         const int row = m_layersList->currentRow();
-        if (page && row >= 0 && row < page->layers.size()) {
-            m_session->setLayerLocked(row, !page->layers[row].locked);
+        const int modelIdx = layerRowModelIndex(m_layersList, row, m_session);
+        if (page && modelIdx >= 0) {
+            m_session->setLayerLocked(modelIdx, !page->layers[modelIdx].locked);
         }
     });
     layerBtnRow->addWidget(addLayerBtn);
     layerBtnRow->addWidget(lockLayerBtn);
     layersLayout->addLayout(layerBtnRow);
 
+    auto *layerBtnRow2 = new QHBoxLayout();
+    layerBtnRow2->setSpacing(6);
+    auto *clipLayerBtn = new QPushButton(QStringLiteral("Clip To Below"), layersContainer);
+    connect(clipLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session || !m_layersList || !m_session->activePage()) return;
+        const int modelIdx = layerRowModelIndex(m_layersList, m_layersList->currentRow(), m_session);
+        if (modelIdx >= 0) {
+            m_session->setLayerClipped(modelIdx, !m_session->activePage()->layers[modelIdx].clipped);
+        }
+    });
+    auto *groupLayerBtn = new QPushButton(QStringLiteral("+ Group"), layersContainer);
+    connect(groupLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session || !m_session->activePage()) return;
+        const int n = static_cast<int>(m_session->activePage()->layerGroups.size()) + 1;
+        m_session->addLayerGroup(QStringLiteral("Group %1").arg(n));
+    });
+    layerBtnRow2->addWidget(clipLayerBtn, 1);
+    layerBtnRow2->addWidget(groupLayerBtn, 1);
+    layersLayout->addLayout(layerBtnRow2);
+
+    auto *layerBtnRow3 = new QHBoxLayout();
+    layerBtnRow3->setSpacing(6);
+    m_layerLockAlphaBtn = new QPushButton(QStringLiteral("Lock Alpha"), layersContainer);
+    m_layerLockAlphaBtn->setObjectName(QStringLiteral("lockAlphaLayerBtn"));
+    m_layerLockAlphaBtn->setCheckable(true);
+    connect(m_layerLockAlphaBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session || !m_layersList || !m_session->activePage()) return;
+        const int modelIdx = layerRowModelIndex(m_layersList, m_layersList->currentRow(), m_session);
+        if (modelIdx >= 0) {
+            const bool next = !m_session->activePage()->layers[modelIdx].lockTransparency;
+            m_session->setLayerLockTransparency(modelIdx, next);
+            syncLayerControlsFromSelection();
+        }
+    });
+    m_layerMaskBtn = new QPushButton(QStringLiteral("Apply Mask"), layersContainer);
+    m_layerMaskBtn->setObjectName(QStringLiteral("layerMaskBtn"));
+    connect(m_layerMaskBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session || !m_layersList || !m_session->activePage()) return;
+        const int modelIdx = layerRowModelIndex(m_layersList, m_layersList->currentRow(), m_session);
+        if (modelIdx >= 0) {
+            const QString blobsDir = m_projectRootPath + QStringLiteral("/blobs");
+            QDir().mkpath(blobsDir);
+            m_session->paintLayerMaskStroke(modelIdx, blobsDir, QPointF(0.25, 0.25), QPointF(0.75, 0.75), 0.30, true);
+            refreshLayersDock();
+        }
+    });
+    layerBtnRow3->addWidget(m_layerLockAlphaBtn, 1);
+    layerBtnRow3->addWidget(m_layerMaskBtn, 1);
+    layersLayout->addLayout(layerBtnRow3);
+
     connect(m_layersList, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0) {
-            m_selectedLayerIndex = row;
+        const int modelIdx = layerRowModelIndex(m_layersList, row, m_session);
+        if (modelIdx >= 0 && m_session) {
+            m_selectedLayerIndex = modelIdx;
+            m_session->setStrokeLayerName(m_session->activePage()->layers[modelIdx].name);
         }
         syncLayerControlsFromSelection();
+    });
+    connect(m_layerOpacitySlider, &QSlider::sliderPressed, this, [this]() {
+        if (m_session) m_session->beginUndoGesture();
+    });
+    connect(m_layerOpacitySlider, &QSlider::sliderReleased, this, [this]() {
+        if (m_session) m_session->endUndoGesture();
     });
     connect(m_layerOpacitySlider, &QSlider::valueChanged, this, [this](int val) {
         if (m_layerOpacityLabel) {
             m_layerOpacityLabel->setText(QStringLiteral("%1%").arg(val));
         }
         if (!m_session || !m_layersList) return;
-        const int row = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
-        m_session->setLayerOpacity(row, static_cast<qreal>(val) / 100.0);
+        const int row = m_layersList->currentRow();
+        const int modelIdx = layerRowModelIndex(m_layersList, row, m_session);
+        if (modelIdx >= 0) m_session->setLayerOpacity(modelIdx, static_cast<qreal>(val) / 100.0);
     });
     connect(m_layerBlendCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
         if (!m_session || !m_layersList || !m_layerBlendCombo) return;
-        const int row = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
+        const int row = m_layersList->currentRow();
+        const int modelIdx = layerRowModelIndex(m_layersList, row, m_session);
         const auto mode = static_cast<LayerBlendMode>(m_layerBlendCombo->currentData().toInt());
-        m_session->setLayerBlendMode(row, mode);
+        if (modelIdx >= 0) m_session->setLayerBlendMode(modelIdx, mode);
     });
 
     layersDock->setWidget(layersContainer);
@@ -1842,6 +2378,48 @@ void MainWindow::buildDockPanels()
     }
     brushesLayout->addLayout(presetGrid);
 
+    auto *myPaintTitle = new QLabel(QStringLiteral("MYPAINT NATURAL MEDIA (libmypaint)"), brushesContainer);
+    myPaintTitle->setStyleSheet(QStringLiteral("font-size: 7.5pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.4px; margin-top: 4px;"));
+    brushesLayout->addWidget(myPaintTitle);
+
+    auto *mpGrid = new QGridLayout();
+    mpGrid->setSpacing(6);
+    const BrushUiSpec mpSpecs[] = {
+        {7,  "MP G-Pen",      "libmypaint tapered G-Pen ink"},
+        {8,  "MP Sumi-e",     "libmypaint elliptical bristle sumi-e"},
+        {9,  "MP Charcoal",   "libmypaint grainy charcoal sketch"},
+        {10, "MP Watercolor", "libmypaint wet pigment wash"},
+        {11, "MP Airbrush",   "libmypaint soft feathered airbrush"},
+        {12, "MP Smudge",     "libmypaint real canvas-sampling pigment smudge"}
+    };
+    for (int i = 0; i < 6; ++i) {
+        const auto &spec = mpSpecs[i];
+        auto *btn = new QPushButton(QString::fromUtf8(spec.label), brushesContainer);
+        btn->setObjectName(QStringLiteral("mypaintPresetBtn_%1").arg(i));
+        btn->setProperty("presetIdx", spec.presetIdx);
+        btn->setCheckable(true);
+        btn->setMinimumHeight(28);
+        btn->setToolTip(QString::fromUtf8(spec.tip));
+        connect(btn, &QPushButton::clicked, this, [this, btn]() {
+            if (!m_session) return;
+            const int idx = btn->property("presetIdx").toInt();
+            m_session->setActiveBrushPresetIndex(idx);
+            const BrushPreset preset = m_session->activeBrushPreset();
+            m_session->setActiveTool(preset.tool == QLatin1String("Ink") ? StudioTool::Ink : StudioTool::Pencil);
+            if (m_canvas) {
+                m_canvas->setBrushSize(preset.baseWidth);
+            }
+            if (m_brushSizeSpin) {
+                QSignalBlocker block(m_brushSizeSpin);
+                m_brushSizeSpin->setValue(preset.baseWidth);
+            }
+            refreshBrushesDock();
+        });
+        mpGrid->addWidget(btn, i / 2, i % 2);
+        m_brushPresetButtons.append(btn);
+    }
+    brushesLayout->addLayout(mpGrid);
+
     auto *paletteTitle = new QLabel(QStringLiteral("MANGA & WEBTOON INK PALETTE"), brushesContainer);
     paletteTitle->setStyleSheet(QStringLiteral("font-size: 8pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.5px;"));
     brushesLayout->addWidget(paletteTitle);
@@ -1880,6 +2458,55 @@ void MainWindow::buildDockPanels()
     }
     brushesLayout->addLayout(swatchGrid);
 
+    auto *dynamicsTitle = new QLabel(QStringLiteral("STROKE DYNAMICS & STABILIZER"), brushesContainer);
+    dynamicsTitle->setStyleSheet(QStringLiteral("font-size: 8pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.5px;"));
+    brushesLayout->addWidget(dynamicsTitle);
+
+    auto *grainRow = new QHBoxLayout();
+    grainRow->addWidget(new QLabel(QStringLiteral("Analog Grain:"), brushesContainer));
+    m_brushGrainSlider = new QSlider(Qt::Horizontal, brushesContainer);
+    m_brushGrainSlider->setObjectName(QStringLiteral("brushGrainSlider"));
+    m_brushGrainSlider->setRange(0, 100);
+    m_brushGrainSlider->setValue(8);
+    m_brushGrainLabel = new QLabel(QStringLiteral("8%"), brushesContainer);
+    m_brushGrainLabel->setMinimumWidth(34);
+    m_brushGrainLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    grainRow->addWidget(m_brushGrainSlider, 1);
+    grainRow->addWidget(m_brushGrainLabel);
+    brushesLayout->addLayout(grainRow);
+
+    auto *smoothRow = new QHBoxLayout();
+    smoothRow->addWidget(new QLabel(QStringLiteral("Stabilizer:"), brushesContainer));
+    m_brushSmoothingSlider = new QSlider(Qt::Horizontal, brushesContainer);
+    m_brushSmoothingSlider->setObjectName(QStringLiteral("brushSmoothingSlider"));
+    m_brushSmoothingSlider->setRange(0, 100);
+    m_brushSmoothingSlider->setValue(20);
+    m_brushSmoothingLabel = new QLabel(QStringLiteral("20%"), brushesContainer);
+    m_brushSmoothingLabel->setMinimumWidth(34);
+    m_brushSmoothingLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    smoothRow->addWidget(m_brushSmoothingSlider, 1);
+    smoothRow->addWidget(m_brushSmoothingLabel);
+    brushesLayout->addLayout(smoothRow);
+
+    connect(m_brushGrainSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_brushGrainLabel) m_brushGrainLabel->setText(QStringLiteral("%1%").arg(val));
+        if (!m_session) return;
+        const int idx = m_session->activeBrushPresetIndex();
+        BrushPreset bp = m_session->activeBrushPreset();
+        bp.analogGrain = static_cast<qreal>(val) / 100.0;
+        m_session->updateBrushPreset(idx, bp);
+        refreshBrushesDock();
+    });
+    connect(m_brushSmoothingSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_brushSmoothingLabel) m_brushSmoothingLabel->setText(QStringLiteral("%1%").arg(val));
+        if (!m_session) return;
+        const int idx = m_session->activeBrushPresetIndex();
+        BrushPreset bp = m_session->activeBrushPreset();
+        bp.smoothing = static_cast<qreal>(val) / 100.0;
+        m_session->updateBrushPreset(idx, bp);
+        refreshBrushesDock();
+    });
+
     m_brushInfoLabel = new QLabel(QStringLiteral("G-Pen Ink · 2.5px · Curve 1.50"), brushesContainer);
     m_brushInfoLabel->setWordWrap(true);
     m_brushInfoLabel->setStyleSheet(QStringLiteral("padding: 6px 8px; background: #101319; border: 1px solid #262c3a; border-radius: 4px; color: #c7d0df; font-size: 8.5pt;"));
@@ -1910,9 +2537,27 @@ void MainWindow::buildDockPanels()
 
     auto *queueDock = new QDockWidget(QStringLiteral("Queue"), this);
     queueDock->setObjectName(QStringLiteral("queueDock"));
+    m_queueDock = queueDock;
     auto *queueWidget = new QWidget(this);
     auto *queueLayout = new QVBoxLayout(queueWidget);
     queueLayout->setContentsMargins(4, 4, 4, 4);
+
+    m_exportStatusLabel = new QLabel(QStringLiteral("Export: idle"), queueWidget);
+    m_exportStatusLabel->setWordWrap(true);
+    queueLayout->addWidget(m_exportStatusLabel);
+    auto *exportProgRow = new QHBoxLayout();
+    m_exportProgressBar = new QProgressBar(queueWidget);
+    m_exportProgressBar->setObjectName(QStringLiteral("exportProgressBar"));
+    m_exportProgressBar->setRange(0, 100);
+    m_exportProgressBar->setValue(0);
+    exportProgRow->addWidget(m_exportProgressBar, 1);
+    m_exportCancelButton = new QPushButton(QStringLiteral("Cancel Export"), queueWidget);
+    m_exportCancelButton->setObjectName(QStringLiteral("exportCancelButton"));
+    m_exportCancelButton->setEnabled(false);
+    connect(m_exportCancelButton, &QPushButton::clicked, this, &MainWindow::cancelAsyncExport);
+    exportProgRow->addWidget(m_exportCancelButton);
+    queueLayout->addLayout(exportProgRow);
+
     m_assistQueueList = new QListWidget(queueWidget);
     m_assistQueueList->setMinimumHeight(120);
     queueLayout->addWidget(m_assistQueueList);
@@ -1951,11 +2596,26 @@ void MainWindow::buildDockPanels()
 
     m_stage3DDock = new Stage3DDock(this);
     m_stage3DDock->setContext(m_session, m_panel3DManager.get());
+    if (m_canvas) {
+        connect(m_stage3DDock, &Stage3DDock::diffOverlayToggled, m_canvas, &PageCanvas::setShowRenderDiffOverlay);
+    }
     addDockWidget(Qt::RightDockWidgetArea, m_stage3DDock);
     tabifyDockWidget(inspectorDock, m_stage3DDock);
     if (m_viewToggle3DStage) {
-        connect(m_viewToggle3DStage, &QAction::toggled, m_stage3DDock, &QDockWidget::setVisible);
-        connect(m_stage3DDock, &QDockWidget::visibilityChanged, m_viewToggle3DStage, &QAction::setChecked);
+        connect(m_viewToggle3DStage, &QAction::triggered, this, [this](bool checked) {
+            if (!m_stage3DDock) return;
+            if (checked) {
+                m_stage3DDock->setVisible(true);
+                m_stage3DDock->raise();
+            } else {
+                m_stage3DDock->setVisible(false);
+            }
+        });
+        connect(m_stage3DDock, &QDockWidget::visibilityChanged, this, [this](bool vis) {
+            if (!m_viewToggle3DStage) return;
+            const QSignalBlocker blk(m_viewToggle3DStage);
+            m_viewToggle3DStage->setChecked(vis);
+        });
     }
 
     m_localAiDock = new LocalAiDock(this);
@@ -1994,6 +2654,7 @@ void MainWindow::bindSession()
 {
     connect(m_autosaveTimer, &QTimer::timeout, this, &MainWindow::flushAutosave);
     connect(m_session, &StudioSession::documentChanged, this, [this]() {
+        m_isDirty = true;
         scheduleAutosave();
         refreshUi();
     });
@@ -2006,7 +2667,9 @@ void MainWindow::bindSession()
         m_session->setArmedMaterialIndex(m_materialsList->row(item));
     });
     connect(m_layersList, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
-        m_session->setLayerVisibility(m_layersList->row(item), item->checkState() == Qt::Checked);
+        if (!m_session || !item) return;
+        const int modelIdx = item->data(Qt::UserRole + 1).toInt();
+        if (modelIdx >= 0) m_session->setLayerVisibility(modelIdx, item->checkState() == Qt::Checked);
     });
     connect(m_textText, &QTextEdit::textChanged, this, &MainWindow::handleTextDockEdited);
     connect(m_snapshotsList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
@@ -2097,41 +2760,133 @@ void MainWindow::bindSession()
     });
     connect(m_storyApplyHintButton, &QPushButton::clicked, this, [this]() {
         if (!m_session) return;
-        PanelNode *panel = nullptr;
-        if (m_session->activePageIndex() >= 0 && m_session->activePageIndex() < m_session->document().pages.size()) {
-            if (m_session->activePanelIndex() >= 0 && m_session->activePanelIndex() < m_session->document().pages[m_session->activePageIndex()].panels.size()) {
-                panel = &m_session->mutableDocument().pages[m_session->activePageIndex()].panels[m_session->activePanelIndex()];
-            }
-        }
-        if (panel) {
-            panel->compositionHint = m_storyCompositionHintEdit->toPlainText();
-            m_session->documentChanged();
-        }
+        m_session->setActivePanelCompositionHint(m_storyCompositionHintEdit->toPlainText());
     });
+}
+
+
+bool MainWindow::saveProjectToCrow(const QString &crowPath, QString *errorOut)
+{
+    if (!m_session || crowPath.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("No active session or empty project path.");
+        return false;
+    }
+    const QString absCrow = QFileInfo(crowPath).absoluteFilePath();
+    const QString srcBlobs = (m_panel3DManager && !m_panel3DManager->projectBlobsRoot().isEmpty())
+        ? m_panel3DManager->projectBlobsRoot() : m_projectStore.blobsRootPath();
+    QString err;
+    if (!CrowProjectDb::saveProject(
+            absCrow, m_session->document(), m_session->activePageIndex(), m_session->activePanelIndex(),
+            srcBlobs, &err)) {
+        if (errorOut) *errorOut = err;
+        return false;
+    }
+    m_activeProjectCrowPath = absCrow;
+    m_projectRootPath = QFileInfo(absCrow).absolutePath();
+    if (m_panel3DManager) {
+        m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
+    }
+    m_isDirty = false;
+    m_projectStore.clearAutosave(nullptr);
+    if (m_promptOnCloseEnabled && !m_skipPersistOnClose) {
+        QSettings().setValue(QStringLiteral("lastCrowProjectPath"), absCrow);
+    }
+    return true;
+}
+
+bool MainWindow::openProjectFromCrow(const QString &crowPath, QString *errorOut)
+{
+    if (!m_session || crowPath.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("No active session or empty project path.");
+        return false;
+    }
+    const QString absCrow = QFileInfo(crowPath).absoluteFilePath();
+    StudioBootstrapState state;
+    QString err;
+    if (!CrowProjectDb::loadProject(absCrow, &state, &err)) {
+        if (errorOut) *errorOut = err;
+        return false;
+    }
+    m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
+    m_activeProjectCrowPath = absCrow;
+    m_projectRootPath = state.projectRootPath.isEmpty() ? QFileInfo(absCrow).absolutePath() : state.projectRootPath;
+    if (m_panel3DManager) {
+        m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
+    }
+    m_isDirty = false;
+    m_projectStore.clearAutosave(nullptr);
+    if (m_promptOnCloseEnabled && !m_skipPersistOnClose) {
+        QSettings().setValue(QStringLiteral("lastCrowProjectPath"), absCrow);
+    }
+    if (!state.missingOrCorruptBlobs.isEmpty()) {
+        statusBar()->showMessage(
+            QStringLiteral("Warning: %1 project blob(s) missing or failed SHA-256 verification.").arg(state.missingOrCorruptBlobs.size()),
+            8000);
+    }
+    refreshUi();
+    return true;
 }
 
 void MainWindow::loadStudioProject()
 {
-    const StudioBootstrapState state = m_projectStore.ensureStudioSession(true);
+    const QString lastCrow = QSettings().value(QStringLiteral("lastCrowProjectPath")).toString();
+    StudioBootstrapState state;
+    bool loadedCrow = false;
+    if (!lastCrow.isEmpty() && QFileInfo::exists(lastCrow)) {
+        QString err;
+        if (CrowProjectDb::loadProject(lastCrow, &state, &err)) {
+            loadedCrow = true;
+            m_activeProjectCrowPath = QFileInfo(lastCrow).absoluteFilePath();
+        }
+    }
+    if (!loadedCrow) {
+        state = m_projectStore.ensureStudioSession(true);
+        m_projectRootPath = state.projectRootPath;
+        if (m_panel3DManager) {
+            m_panel3DManager->setProjectBlobsRoot(m_projectStore.blobsRootPath());
+        }
+        m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
+        m_isDirty = false;
+        return;
+    }
     m_projectRootPath = state.projectRootPath;
     if (m_panel3DManager) {
-        m_panel3DManager->setProjectBlobsRoot(m_projectStore.blobsRootPath());
+        m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
     }
     m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
+    m_isDirty = false;
 }
 
 void MainWindow::persistStudioProject()
 {
     QString errorMessage;
+    if (!m_activeProjectCrowPath.isEmpty()) {
+        if (!saveProjectToCrow(m_activeProjectCrowPath, &errorMessage)) {
+            statusBar()->showMessage(QString("Project save failed: %1").arg(errorMessage), 6000);
+        } else {
+            statusBar()->showMessage(QString("Saved: %1").arg(m_activeProjectCrowPath), 4000);
+        }
+        return;
+    }
+    if (m_promptOnCloseEnabled) {
+        const QString chosen = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save Crow Studio Project"),
+            m_projectRootPath + QStringLiteral("/project.crow"),
+            QStringLiteral("Crow Studio Project (*.crow)"));
+        if (!chosen.isEmpty()) {
+            if (!saveProjectToCrow(chosen, &errorMessage)) {
+                statusBar()->showMessage(QString("Project save failed: %1").arg(errorMessage), 6000);
+            } else {
+                statusBar()->showMessage(QString("Saved: %1").arg(chosen), 4000);
+            }
+        }
+        return;
+    }
     if (!m_projectStore.saveStudioSession(
-            m_session->document(),
-            m_session->activePageIndex(),
-            m_session->activePanelIndex(),
-            &errorMessage)) {
+            m_session->document(), m_session->activePageIndex(), m_session->activePanelIndex(), &errorMessage)) {
         statusBar()->showMessage(QString("Project save failed: %1").arg(errorMessage), 5000);
-        MS_LOG_ERROR(QStringLiteral("Manual save failed: %1").arg(errorMessage));
     } else {
-        MS_LOG_INFO(QStringLiteral("Manual save complete at %1").arg(m_projectStore.sessionPath()));
+        m_isDirty = false;
     }
 }
 
@@ -2147,6 +2902,9 @@ void MainWindow::flushAutosave()
 {
     if (m_autosaveTimer != nullptr) {
         m_autosaveTimer->stop();
+    }
+    if (!m_isDirty) {
+        return;
     }
 
     QString errorMessage;
@@ -2214,8 +2972,7 @@ void MainWindow::restoreSnapshot(const QString &snapshotId)
         return;
     }
 
-    m_session->captureUndoPoint();
-    m_session->replaceDocument(restored, 0, 0);
+    m_session->restoreProjectDocumentUndoable(restored);
     MS_LOG_INFO(QStringLiteral("Snapshot restored: %1").arg(snapshotId));
     statusBar()->showMessage(QString("Restored snapshot: %1").arg(snapshotId), 5000);
     refreshUi();
@@ -2308,11 +3065,181 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_autosaveTimer != nullptr && m_autosaveTimer->isActive()) {
         m_autosaveTimer->stop();
     }
-    if (!m_skipPersistOnClose) {
-        persistStudioProject();
+    if (m_skipPersistOnClose) {
+        shutdownAsyncExport();
+        QMainWindow::closeEvent(event);
+        return;
+    }
+    if (m_promptOnCloseEnabled && m_isDirty) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(QStringLiteral("Unsaved Changes"));
+        box.setText(QStringLiteral("Save changes to project before closing?"));
+        box.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+        box.setDefaultButton(QMessageBox::Save);
+        const int res = box.exec();
+        if (res == QMessageBox::Cancel) {
+            event->ignore();
+            return;
+        }
+        if (res == QMessageBox::Save) {
+            QString err;
+            bool ok = false;
+            if (!m_activeProjectCrowPath.isEmpty()) {
+                ok = saveProjectToCrow(m_activeProjectCrowPath, &err);
+            } else {
+                const QString chosen = QFileDialog::getSaveFileName(
+                    this, QStringLiteral("Save Crow Studio Project"),
+                    m_projectRootPath + QStringLiteral("/project.crow"),
+                    QStringLiteral("Crow Studio Project (*.crow)"));
+                if (!chosen.isEmpty()) {
+                    ok = saveProjectToCrow(chosen, &err);
+                }
+            }
+            if (!ok) {
+                event->ignore();
+                return;
+            }
+        } else {
+            m_projectStore.clearAutosave(nullptr);
+            m_isDirty = false;
+        }
+    } else if (!m_isDirty) {
         m_projectStore.clearAutosave(nullptr);
     }
+    shutdownAsyncExport();
     QMainWindow::closeEvent(event);
+}
+
+bool MainWindow::startAsyncExport(const QList<int> &pageIndices, const ExportProfile &profile, const QString &pdfDocumentPath)
+{
+    if (!m_session || pageIndices.isEmpty()) return false;
+    if (m_exportWorker && m_exportWorker->isRunning()) return false;
+
+    DocumentSnapshot snapshot(m_session->document());
+    auto *worker = new ExportWorker(std::move(snapshot), this);
+    m_exportWorker = worker;
+    m_lastAsyncExportSucceeded = false;
+
+    worker->setScreentoneLibrary(m_session->screentoneLibrary());
+    worker->setBalloonStyleLibrary(m_session->balloonStyleLibrary());
+    worker->setTextStyleLibrary(m_session->textStyleLibrary());
+    if (m_panel3DManager) {
+        worker->setProjectBlobsRoot(m_panel3DManager->projectBlobsRoot());
+    }
+
+    ExportProfile baseProfile = profile;
+    baseProfile.outputFileName.clear();
+    if (profile.format == ExportFormat::Pdf) {
+        const QString dir = profile.outputDirectory.isEmpty() ? QDir::currentPath() : profile.outputDirectory;
+        const QString target = !pdfDocumentPath.isEmpty() ? pdfDocumentPath
+            : (!profile.outputFileName.isEmpty()
+                ? (QFileInfo(profile.outputFileName).isAbsolute()
+                    ? profile.outputFileName
+                    : QDir(dir).filePath(profile.outputFileName))
+                : QDir(dir).filePath(QStringLiteral("chapter.pdf")));
+        worker->setPdfDocumentTarget(target);
+    }
+
+    for (int idx : pageIndices) {
+        ExportJob job;
+        job.pageIndex = idx;
+        job.profile = baseProfile;
+        if (pageIndices.size() == 1 && !profile.outputFileName.isEmpty() && profile.format != ExportFormat::Pdf) {
+            job.outputFilePath = profile.outputFileName;
+        }
+        worker->enqueue(job);
+    }
+
+    connect(worker, &ExportWorker::progress, this, [this](int done, int total) {
+        if (m_exportProgressBar) {
+            m_exportProgressBar->setMaximum(qMax(1, total));
+            m_exportProgressBar->setValue(qBound(0, done, qMax(1, total)));
+        }
+        if (m_exportStatusLabel) {
+            m_exportStatusLabel->setText(QStringLiteral("Exporting page %1 of %2...").arg(done).arg(total));
+        }
+    });
+    connect(worker, &ExportWorker::exportError, this, [this](int pageIndex, const QString &err) {
+        if (m_exportStatusLabel) {
+            m_exportStatusLabel->setText(pageIndex >= 0
+                ? QStringLiteral("Page %1 export error: %2").arg(pageIndex + 1).arg(err)
+                : QStringLiteral("Export error: %1").arg(err));
+        }
+    });
+    connect(worker, &ExportWorker::batchFinished, this, &MainWindow::handleExportBatchFinished);
+    connect(worker, &QThread::finished, this, [this, worker]() {
+        if (m_exportWorker == worker) m_exportWorker = nullptr;
+        worker->deleteLater();
+    });
+
+    if (m_exportProgressBar) {
+        m_exportProgressBar->setRange(0, qMax(1, pageIndices.size()));
+        m_exportProgressBar->setValue(0);
+    }
+    if (m_exportStatusLabel) {
+        m_exportStatusLabel->setText(QStringLiteral("Starting export of %1 page(s)...").arg(pageIndices.size()));
+    }
+    if (m_exportCancelButton) m_exportCancelButton->setEnabled(true);
+    for (QAction *a : m_asyncExportMenuActions) {
+        if (a) a->setEnabled(false);
+    }
+    if (m_queueDock) {
+        m_queueDock->setVisible(true);
+        m_queueDock->raise();
+    }
+    if (statusBar()) {
+        statusBar()->showMessage(QStringLiteral("Export running in background — see Queue tab for progress."), 6000);
+    }
+    worker->start();
+    return true;
+}
+
+void MainWindow::cancelAsyncExport()
+{
+    if (m_exportWorker && m_exportWorker->isRunning()) {
+        m_exportWorker->cancel();
+        if (m_exportStatusLabel) m_exportStatusLabel->setText(QStringLiteral("Cancelling export..."));
+        if (m_exportCancelButton) m_exportCancelButton->setEnabled(false);
+    }
+}
+
+bool MainWindow::isAsyncExportRunning() const
+{
+    return m_exportWorker && m_exportWorker->isRunning();
+}
+
+void MainWindow::shutdownAsyncExport()
+{
+    if (m_exportWorker && m_exportWorker->isRunning()) {
+        m_exportWorker->cancel();
+        m_exportWorker->wait(15000);
+    }
+}
+
+void MainWindow::handleExportBatchFinished(bool allOk, int succeededCount, int totalCount)
+{
+    m_lastAsyncExportSucceeded = allOk;
+    if (m_exportProgressBar && allOk) {
+        m_exportProgressBar->setValue(m_exportProgressBar->maximum());
+    }
+    if (m_exportStatusLabel) {
+        if (allOk) {
+            m_exportStatusLabel->setText(QStringLiteral("Export complete: %1 page(s) exported.").arg(succeededCount));
+        } else {
+            m_exportStatusLabel->setText(QStringLiteral("Export stopped: %1 of %2 page(s) succeeded (cancelled or error).")
+                .arg(succeededCount).arg(totalCount));
+        }
+    }
+    if (m_exportCancelButton) m_exportCancelButton->setEnabled(false);
+    for (QAction *a : m_asyncExportMenuActions) {
+        if (a) a->setEnabled(true);
+    }
+    if (statusBar()) {
+        statusBar()->showMessage(allOk
+            ? QStringLiteral("Export complete (%1 page(s)). Details in Queue tab.").arg(succeededCount)
+            : QStringLiteral("Export cancelled or failed. Details in Queue tab."), 10000);
+    }
 }
 
 void MainWindow::polishDockTabBars()
@@ -2324,11 +3251,14 @@ void MainWindow::polishDockTabBars()
         tb->setUsesScrollButtons(false);
         tb->updateGeometry();
     }
-    if (m_pagesDock && m_inspectorDock) {
-        resizeDocks({m_pagesDock, m_inspectorDock}, {290, 445}, Qt::Horizontal);
-    }
-    if (m_historyDock) {
-        resizeDocks({m_historyDock}, {165}, Qt::Vertical);
+    if (!m_initialDockLayoutApplied) {
+        m_initialDockLayoutApplied = true;
+        if (m_pagesDock && m_inspectorDock) {
+            resizeDocks({m_pagesDock, m_inspectorDock}, {290, 445}, Qt::Horizontal);
+        }
+        if (m_historyDock) {
+            resizeDocks({m_historyDock}, {165}, Qt::Vertical);
+        }
     }
 }
 
@@ -2422,6 +3352,14 @@ void MainWindow::refreshUi()
         m_viewShowDialogue->setChecked(view.showDialogue);
         m_viewShowTone->setChecked(view.showTone);
         m_viewShowCastLabels->setChecked(view.showCastLabels);
+        if (m_viewSoftProofCmyk) {
+            const QSignalBlocker spBlock(m_viewSoftProofCmyk);
+            m_viewSoftProofCmyk->setChecked(view.softProofCmyk);
+        }
+        if (m_viewGamutWarning) {
+            const QSignalBlocker gwBlock(m_viewGamutWarning);
+            m_viewGamutWarning->setChecked(view.gamutWarning);
+        }
     }
     if (m_perspOffAction && m_session) {
         const PerspectiveRulerConfig pr = m_session->activePagePerspectiveRuler();
@@ -2456,6 +3394,13 @@ void MainWindow::refreshUi()
     refreshSfxEditorControls();
     refreshTextStyleEditorControls();
     refreshObjectEditorControls();
+    refreshCharacterEditorControls();
+    if (m_session) {
+        if (QAction *ta = m_toolActions.value(static_cast<int>(m_session->activeTool()), nullptr)) {
+            const QSignalBlocker bt(ta);
+            ta->setChecked(true);
+        }
+    }
     if (m_readingDirRtlAction && m_readingDirLtrAction && m_readingDirWebtoonAction) {
         const QSignalBlocker br(m_readingDirRtlAction);
         const QSignalBlocker bl(m_readingDirLtrAction);
@@ -2656,14 +3601,14 @@ void MainWindow::refreshProjectDock()
     const PageNode *page = m_session->activePage();
 
     m_projectText->setHtml(makeInfoText(
-        document.title,
+        document.title.toHtmlEscaped(),
         QString("%1<br/>%2<br/>Active page: %3<br/>Cast entries: %4<br/>Materials: %5<br/>Stored at: %6")
-            .arg(document.pageFormat,
-                 document.storyLogline,
-                 page != nullptr ? page->title : QStringLiteral("None"),
+            .arg(document.pageFormat.toHtmlEscaped(),
+                 document.storyLogline.toHtmlEscaped(),
+                 page != nullptr ? page->title.toHtmlEscaped() : QStringLiteral("None"),
                  QString::number(document.cast.size()),
                  QString::number(document.materials.size()),
-                 m_projectRootPath)));
+                 m_projectRootPath.toHtmlEscaped())));
 }
 
 void MainWindow::refreshStoryDock()
@@ -2729,11 +3674,11 @@ void MainWindow::refreshInspectorDock()
 
     if (object != nullptr) {
         m_inspectorText->setHtml(templateHeader + makeInfoText(
-            object->label,
+            object->label.toHtmlEscaped(),
             QString("Source: %1<br/>Category: %2<br/>Layer: %3<br/>Depth: %4 of %5")
-                .arg(object->sourceName,
-                     object->category,
-                     object->layerName,
+                .arg(object->sourceName.toHtmlEscaped(),
+                     object->category.toHtmlEscaped(),
+                     object->layerName.toHtmlEscaped(),
                      QString::number(m_session->activeObjectIndex() + 1),
                      QString::number(panel->objects.size()))));
         return;
@@ -2741,25 +3686,25 @@ void MainWindow::refreshInspectorDock()
 
     if (balloon != nullptr) {
         m_inspectorText->setHtml(templateHeader + makeInfoText(
-            balloon->label,
+            balloon->label.toHtmlEscaped(),
             QString("Style: %1<br/>Copy: %2<br/>Tail: %3, %4")
-                .arg(balloon->styleName,
-                     balloon->text,
+                .arg(balloon->styleName.toHtmlEscaped(),
+                     balloon->text.toHtmlEscaped(),
                      QString::number(balloon->tailAnchor.x(), 'f', 3),
                      QString::number(balloon->tailAnchor.y(), 'f', 3))));
         return;
     }
 
     m_inspectorText->setHtml(templateHeader + makeInfoText(
-        panel->label,
+        panel->label.toHtmlEscaped(),
         QString("Beat: %1<br/>Camera: %2<br/>Dialogue: %3<br/>Objects: %4<br/>Balloons: %5<br/>Tone: %6<br/>Finish: %7")
-            .arg(panel->beat,
-                 panel->camera,
-                 panel->dialogue,
+            .arg(panel->beat.toHtmlEscaped(),
+                 panel->camera.toHtmlEscaped(),
+                 panel->dialogue.toHtmlEscaped(),
                  QString::number(panel->objects.size()),
                  QString::number(panel->balloons.size()),
-                 panel->tonePreset,
-                 panel->finishHint)));
+                 panel->tonePreset.toHtmlEscaped(),
+                 panel->finishHint.toHtmlEscaped())));
 }
 
 void MainWindow::refreshLayersDock()
@@ -2767,26 +3712,48 @@ void MainWindow::refreshLayersDock()
     if (!m_layersList || !m_session) {
         return;
     }
-    const int savedRow = m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex;
+    int savedModelIdx = m_selectedLayerIndex;
+    if (m_layersList->currentItem()) {
+        savedModelIdx = m_layersList->currentItem()->data(Qt::UserRole + 1).isValid() ? m_layersList->currentItem()->data(Qt::UserRole + 1).toInt() : savedModelIdx;
+    }
     m_layersList->blockSignals(true);
     m_layersList->clear();
 
-    if (const PageNode *page = m_session->activePage(); page != nullptr) {
-        for (const LayerNode &layer : page->layers) {
+    const PageNode *page = m_session->activePage();
+    if (page != nullptr) {
+        const int count = static_cast<int>(page->layers.size());
+        for (int i = count - 1; i >= 0; --i) {
+            const LayerNode &layer = page->layers[i];
             const QString lockSuffix = layer.locked ? QStringLiteral("  [Locked]") : QString();
-            const QString label = QStringLiteral("%1  (%2%%3)")
-                .arg(layer.name)
+            const QString clipSuffix = layer.clipped ? QStringLiteral("  [Clip]") : QString();
+            const QString alphaSuffix = layer.lockTransparency ? QStringLiteral("  [Alpha]") : QString();
+            const QString maskSuffix = !layer.maskBlobId.isEmpty() ? QStringLiteral("  [Mask]") : QString();
+            const QString indent = layer.layerGroupId.isEmpty() ? QString() : QStringLiteral("    ");
+            const QString label = QStringLiteral("%1%2  (%3%%4%5%6%7)")
+                .arg(indent, layer.name)
                 .arg(qRound(layer.opacity * 100.0))
-                .arg(lockSuffix);
+                .arg(lockSuffix)
+                .arg(clipSuffix)
+                .arg(alphaSuffix)
+                .arg(maskSuffix);
             auto *item = new QListWidgetItem(label, m_layersList);
-            item->setData(Qt::UserRole, layer.name);
+            item->setData(Qt::UserRole, layer.id);
+            item->setData(Qt::UserRole + 1, i);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             item->setCheckState(layer.visible ? Qt::Checked : Qt::Unchecked);
         }
         if (!page->layers.isEmpty()) {
-            const int targetRow = qBound(0, savedRow, static_cast<int>(page->layers.size()) - 1);
-            m_selectedLayerIndex = targetRow;
+            int targetRow = count - 1;
+            for (int r = 0; r < m_layersList->count(); ++r) {
+                if (m_layersList->item(r)->data(Qt::UserRole + 1).toInt() == savedModelIdx) {
+                    targetRow = r;
+                    break;
+                }
+            }
+            m_selectedLayerIndex = m_layersList->item(targetRow)->data(Qt::UserRole + 1).toInt();
             m_layersList->setCurrentRow(targetRow);
+        } else {
+            m_selectedLayerIndex = 0;
         }
     }
     m_layersList->blockSignals(false);
@@ -2804,8 +3771,13 @@ void MainWindow::syncLayerControlsFromSelection()
         m_layerBlendCombo->setEnabled(false);
         return;
     }
-    const int row = qBound(0, m_layersList->currentRow() >= 0 ? m_layersList->currentRow() : m_selectedLayerIndex, static_cast<int>(page->layers.size()) - 1);
-    const LayerNode &layer = page->layers[row];
+    const int modelIdx = layerRowModelIndex(m_layersList, m_layersList->currentRow(), m_session);
+    if (modelIdx < 0 || modelIdx >= page->layers.size()) {
+        m_layerOpacitySlider->setEnabled(false);
+        m_layerBlendCombo->setEnabled(false);
+        return;
+    }
+    const LayerNode &layer = page->layers[modelIdx];
     m_layerOpacitySlider->setEnabled(true);
     m_layerBlendCombo->setEnabled(true);
     {
@@ -2821,6 +3793,10 @@ void MainWindow::syncLayerControlsFromSelection()
         int idx = m_layerBlendCombo->findData(static_cast<int>(layer.blendMode));
         if (idx < 0) idx = 0;
         m_layerBlendCombo->setCurrentIndex(idx);
+    }
+    if (m_layerLockAlphaBtn) {
+        QSignalBlocker blockAlpha(m_layerLockAlphaBtn);
+        m_layerLockAlphaBtn->setChecked(layer.lockTransparency);
     }
 }
 
@@ -2847,12 +3823,27 @@ void MainWindow::refreshBrushesDock()
             ? QStringLiteral("QPushButton { background-color: %1; border: 2px solid #dc3d34; border-radius: 4px; }").arg(hex)
             : QStringLiteral("QPushButton { background-color: %1; border: 1px solid #353d4f; border-radius: 4px; } QPushButton:hover { border: 1px solid #dfe4ee; }").arg(hex));
     }
+    if (m_brushGrainSlider) {
+        const BrushPreset p = m_session->activeBrushPreset();
+        const int gPct = qRound(qBound(0.0, p.analogGrain, 1.0) * 100.0);
+        QSignalBlocker blockG(m_brushGrainSlider);
+        m_brushGrainSlider->setValue(gPct);
+        if (m_brushGrainLabel) m_brushGrainLabel->setText(QStringLiteral("%1%").arg(gPct));
+    }
+    if (m_brushSmoothingSlider) {
+        const BrushPreset p = m_session->activeBrushPreset();
+        const int sPct = qRound(qBound(0.0, p.smoothing, 1.0) * 100.0);
+        QSignalBlocker blockS(m_brushSmoothingSlider);
+        m_brushSmoothingSlider->setValue(sPct);
+        if (m_brushSmoothingLabel) m_brushSmoothingLabel->setText(QStringLiteral("%1%").arg(sPct));
+    }
     if (m_brushInfoLabel) {
         const BrushPreset p = m_session->activeBrushPreset();
-        m_brushInfoLabel->setText(QStringLiteral("%1 · %2px · Curve %3 · %4")
+        m_brushInfoLabel->setText(QStringLiteral("%1 · %2px · Curve %3 · Grain %4% · %5")
             .arg(p.name)
             .arg(m_canvas ? m_canvas->brushSize() : p.baseWidth, 0, 'f', 1)
             .arg(p.pressureCurve, 0, 'f', 2)
+            .arg(qRound(qBound(0.0, p.analogGrain, 1.0) * 100.0))
             .arg(currentHex.toUpper()));
     }
 }
@@ -2888,7 +3879,7 @@ void MainWindow::refreshPolishDock()
 
     QString body = QString("Assist queue: %1 pending job(s).").arg(document.assistQueue.size());
     if (panel != nullptr) {
-        body += QString("<br/><br/>Selected panel action:<br/>%1").arg(panel->finishHint);
+        body += QString("<br/><br/>Selected panel action:<br/>%1").arg(panel->finishHint.toHtmlEscaped());
     }
     body += QString("<br/><br/>%1").arg(StudioProfiler::summaryLine().toHtmlEscaped());
 
@@ -3552,8 +4543,14 @@ void MainWindow::refreshTextStyleEditorControls()
 
     QString header;
     if (!balloon->textStyleLibraryId.isEmpty()) {
+        QString styleName = balloon->textStyleLibraryId;
+        if (m_textStyleLibrary) {
+            if (const TextStyle *ts = m_textStyleLibrary->byId(balloon->textStyleLibraryId)) {
+                if (!ts->name.isEmpty()) styleName = ts->name;
+            }
+        }
         header = QStringLiteral("Style: %1 [%2]%3")
-                      .arg(balloon->textStyleLibraryId, balloon->textStyleLibraryId,
+                      .arg(styleName, balloon->textStyleLibraryId,
                            balloon->textCustomized ? QStringLiteral(" • customized") : QString());
     } else {
         header = QStringLiteral("No text style applied");
@@ -3606,10 +4603,10 @@ void MainWindow::refreshTextStyleEditorControls()
     if (m_textLetterSpacingSpin) {
         m_textLetterSpacingSpin->blockSignals(true);
         qreal spacing = balloon->textLetterSpacingOverride;
-        if (spacing < -999.0 && !balloon->textStyleLibraryId.isEmpty() && m_textStyleLibrary) {
+        if (spacing <= -998.0 && !balloon->textStyleLibraryId.isEmpty() && m_textStyleLibrary) {
             if (auto *s = m_textStyleLibrary->byId(balloon->textStyleLibraryId)) spacing = s->letterSpacing;
         }
-        if (spacing < -999.0) spacing = 0.0;
+        if (spacing <= -998.0) spacing = 0.0;
         m_textLetterSpacingSpin->setValue(spacing);
         m_textLetterSpacingSpin->blockSignals(false);
     }
@@ -3676,10 +4673,46 @@ void MainWindow::generatePoseBankForActive()
 {
     if (!m_session) return;
     bool ok = m_session->generatePoseBank();
-    if (ok)
-        QMessageBox::information(this, "Pose Bank", "Stub pose bank generated successfully.");
-    else
-        QMessageBox::warning(this, "Pose Bank", "Pose bank generation failed. Requires Approved or Locked state.");
+    if (ok) {
+        QString sheetMsg = QStringLiteral("3D Pose Bank generated successfully.");
+        const CharacterDefinition *chDef = m_session->activeCharacter();
+        if (chDef && m_panel3DManager) {
+            const QStringList poses = {
+                QStringLiteral("Neutral"), QStringLiteral("Hero Confident"), QStringLiteral("Action Punch"),
+                QStringLiteral("Dramatic Guard"), QStringLiteral("Katana Draw"), QStringLiteral("Victory Peace")
+            };
+            QImage sheet(3 * 240 + 4 * 12, 2 * 300 + 3 * 12, QImage::Format_RGBA8888);
+            sheet.fill(QColor(18, 20, 26));
+            QPainter sp(&sheet);
+            for (int i = 0; i < poses.size(); ++i) {
+                PanelScene3D sc;
+                sc.enabled = true;
+                sc.renderState = PanelRenderState::Live;
+                Panel3DCharacter c;
+                c.id = chDef->id;
+                c.vrmFilePath = chDef->vrmFilePath.isEmpty() ? QStringLiteral("builtin://anime/shonen_hero") : chDef->vrmFilePath;
+                c.posePreset = poses[i];
+                sc.characters = {c};
+                sc.camera.preset = QStringLiteral("Full Body");
+                sc.lt.styleMode = 2;
+                const Render3D::LtRenderOutput out = m_panel3DManager->renderPanelScene(sc, 240, 300, false);
+                const QRect cell(12 + (i % 3) * 252, 12 + (i / 3) * 312, 240, 300);
+                if (out.success && !out.compositePreview.isNull()) sp.drawImage(cell, out.compositePreview);
+                sp.setPen(QColor(240, 242, 248));
+                sp.drawText(cell.adjusted(6, 4, -6, -4), Qt::AlignTop | Qt::AlignLeft, poses[i]);
+            }
+            sp.end();
+            const QString outDir = QDir(m_projectRootPath).filePath(QStringLiteral("exports"));
+            QDir().mkpath(outDir);
+            const QString sheetPath = QDir(outDir).filePath(QStringLiteral("pose_sheet_%1.png").arg(chDef->id));
+            if (Render3D::WicImageCodec::savePng(sheet, sheetPath)) {
+                sheetMsg = QStringLiteral("Rendered 6-pose 3D character sheet:\n%1").arg(sheetPath);
+            }
+        }
+        QMessageBox::information(this, QStringLiteral("3D Pose Sheet"), sheetMsg);
+    } else {
+        QMessageBox::warning(this, QStringLiteral("3D Pose Sheet"), QStringLiteral("Pose sheet generation requires Approved or Locked character state."));
+    }
     refreshCharacterEditorControls();
     refreshCastDock();
 }
@@ -3924,3 +4957,4 @@ void MainWindow::handleSaveActiveCharacterAsCustomClicked()
     m_session->saveCurrentCharacterAsCustom(name.trimmed(), {});
     QMessageBox::information(this, "Saved", QString("Character saved as '%1' to library.").arg(name.trimmed()));
 }
+

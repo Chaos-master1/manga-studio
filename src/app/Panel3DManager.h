@@ -3,6 +3,7 @@
 #include "DocumentModel.h"
 #include "../render3d/D3D11Context.h"
 #include "../render3d/LtMangaRenderer.h"
+#include "../render3d/PoseEngine.h"
 #include "../render3d/VrmTypes.h"
 #include "../render3d/VrmaLoader.h"
 
@@ -10,6 +11,7 @@
 #include <QImage>
 #include <QString>
 #include <deque>
+#include <memory>
 #include <vector>
 
 class Panel3DManager
@@ -29,11 +31,13 @@ public:
     void setProjectBlobsRoot(const QString &blobsRootPath);
     QString projectBlobsRoot() const;
 
+    std::shared_ptr<const Render3D::VrmModel> loadOrGetModelShared(const QString &vrmFilePath);
     const Render3D::VrmModel *loadOrGetModel(const QString &vrmFilePath);
     const Render3D::VrmaClip *loadOrGetVrma(const QString &vrmaFilePath);
     void invalidateModel(const QString &vrmFilePath);
 
     static QString computeSceneHash(const PanelScene3D &scene);
+    static bool isBakeStale(const PanelScene3D &scene);
     static std::vector<Render3D::PosedCharacterInstance> toRenderInstances(
         const PanelScene3D &scene,
         Panel3DManager &mgr);
@@ -46,11 +50,18 @@ public:
         int heightPx,
         bool forExport = false);
 
+    Render3D::LtRenderOutput renderPanelConditioning(
+        const PanelScene3D &scene,
+        int widthPx,
+        int heightPx);
+
     bool bakePanelToBlobs(
         PanelScene3D &scene,
         int exportWidthPx,
         int exportHeightPx,
         QString *errorOut = nullptr);
+
+    static QString writeContentAddressedPng(const QString &blobsDir, const QImage &image, QString *errorOut = nullptr);
 
     bool bakeCustomCompositeToBlobs(
         PanelScene3D &scene,
@@ -60,24 +71,39 @@ public:
 
     QImage loadBlobImage(const QString &blobPath) const;
     bool returnPanelToLive(PanelScene3D &scene);
+
+    /* Wave 15B (§22): Cyan/Magenta pixel-diff overlay comparing old Baked vs new Live 3D render. */
+    static QImage computeRenderDiffOverlay(
+        const QImage &oldBaked,
+        const QImage &newLive,
+        int *changedPixelsOut = nullptr);
+
     void clearRenderCache();
+    qint64 renderCacheBytes() const { return m_renderCacheBytes; }
+    qint64 renderCacheBudgetBytes() const { return m_renderCacheBudgetBytes; }
+    void setRenderCacheBudgetBytes(qint64 budgetBytes);
 
 private:
+    static qint64 estimateRenderOutputBytes(const Render3D::LtRenderOutput &out);
+    void enforceRenderCacheBudget();
 
     Render3D::D3D11Context m_d3d;
     Render3D::LtMangaRenderer m_renderer;
-    Render3D::VrmModel m_builtinMannequin;
-    bool m_mannequinReady = false;
+    Render3D::SpringSimulationCache m_liveSpringCache;
+    std::shared_ptr<const Render3D::VrmModel> m_builtinMannequin;
     bool m_initAttempted = false;
 
     QString m_blobsRoot;
 
     std::deque<QString> m_modelLru;
-    QHash<QString, Render3D::VrmModel> m_modelCache;
+    QHash<QString, std::shared_ptr<const Render3D::VrmModel>> m_modelCache;
 
     std::deque<QString> m_vrmaLru;
     QHash<QString, Render3D::VrmaClip> m_vrmaCache;
 
     std::deque<QString> m_renderLru;
     QHash<QString, Render3D::LtRenderOutput> m_renderCache;
+    QHash<QString, qint64> m_renderEntryBytes;
+    qint64 m_renderCacheBytes = 0;
+    qint64 m_renderCacheBudgetBytes = static_cast<qint64>(256) * 1024 * 1024;
 };

@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace Render3D
@@ -44,7 +45,8 @@ enum class VrmMaterialRole
     BodyCloth = 0,
     FaceSkin = 1,
     EyeFeature = 2,
-    Hair = 3
+    Hair = 3,
+    BodySkin = 4
 };
 
 struct VrmVertex
@@ -55,6 +57,8 @@ struct VrmVertex
     std::uint16_t joints[4] = {0, 0, 0, 0};
     float weights[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     std::uint32_t materialId = 0;
+    float smoothNormal[3] = {0.0f, 0.0f, 0.0f}; // Wave 39: Angle-weighted seam-welded outline normal
+    float vertexAo = 1.0f;                      // Wave 40: tinybvh raytraced cavity AO [0.25..1.0]
 };
 
 struct VrmMaterial
@@ -143,7 +147,9 @@ struct VrmSpringCollider
 {
     int nodeIndex = -1;
     QVector3D offset = QVector3D(0.0f, 0.0f, 0.0f);
+    QVector3D tailOffset = QVector3D(0.0f, 0.0f, 0.0f); // Capsule tail endpoint offset in collider node space
     float radius = 0.08f;
+    bool isCapsule = false;
 };
 
 struct VrmSpringChain
@@ -166,6 +172,7 @@ struct VrmModel
     QString sourcePath;
     QString contentSha256;
     QString errorMessage;
+    QStringList loadWarnings;
 
     std::vector<int> sceneRootNodes;
     std::vector<VrmNode> nodes;
@@ -203,14 +210,23 @@ struct CharacterLookOverrides
 struct PosedCharacterInstance
 {
     const VrmModel *model = nullptr;
+    std::shared_ptr<const VrmModel> modelOwner;
     QVector3D position = QVector3D(0.0f, 0.0f, 0.0f);
     float yawDeg = 0.0f;
+    QQuaternion localRotationOffset; // Identity by default; applied after yawDeg, before scale
     float scale = 1.0f;
     QString posePreset = QStringLiteral("Neutral");
     QList<PoseBoneRotation> boneOverrides;
+    QMap<QString, QQuaternion> quatBoneOverrides;
+    QMap<QString, QVector3D> ikTargets; // World-space 2-bone IK targets ("leftHand", "rightHand", "leftFoot", "rightFoot")
+    bool pinFeetToFloor = false;        // Analytical floor contact clamping for leftFoot/rightFoot
+    bool enableHeadLookAt = false;      // Wave 37A: ozz-animation IKAimJob head/neck/chest look-at
+    QVector3D headLookAtWorld = QVector3D(0.0f, 1.45f, 1.8f);
+    QString springSimKey; // Stable per-character key for persistent SpringBone cache
     QMap<QString, QQuaternion> vrmaBoneRotations;
     QString expressionPreset = QStringLiteral("Neutral");
     float expressionWeight = 0.0f;
+    QMap<QString, float> expressionWeights;
     QString handPoseLeft = QStringLiteral("Relaxed");
     QString handPoseRight = QStringLiteral("Relaxed");
     bool windEnabled = false;
@@ -218,6 +234,7 @@ struct PosedCharacterInstance
     float windAzimuthDeg = 45.0f;
     float windGustPhase = 0.0f;
     CharacterLookOverrides lookOverrides;
+    bool enableJoltPhysics = false; // Wave 29A: Opt-in JoltPhysics hair/cloth/collision solver
 };
 
 struct Camera3DParams
@@ -228,6 +245,7 @@ struct Camera3DParams
     float distance = 1.45f;
     float fovDeg = 35.0f;
     QVector3D targetOffset = QVector3D(0.0f, 0.0f, 0.0f);
+    float rollDeg = 0.0f;
 };
 
 struct LtRenderParams
@@ -254,9 +272,18 @@ struct LtRenderParams
     float foreshorteningStrength = 0.0f;
     int speedlinesMode = 0; // 0=None, 1=RadialFocus, 2=ActionHoriz, 3=ZoomStreaks
     float speedlinesStrength = 0.0f;
+    QString speedlinesFocusBone = QStringLiteral("head");
     bool enableFaceSdf = true;
     bool enableHairAngelRing = true;
     int backdropMode = 0; // 0=PaperWhite, 1=MangaSky, 2=ShojoSakura, 3=NoirVignette, 4=CyberHorizon
+    bool ssaa2x = false;
+    float betaNuriThreshold = 0.14f;
+    int weatherMode = 0; // 0=None, 1=MangaRain, 2=SakuraPetals, 3=EmbersSparks, 4=NoirBlinds
+    bool captureConditioningPasses = false;
+    bool enableStudioAo = false;       // Wave 26B: 8-tap Horizon GTAO + lilToon cool shadow hue shift
+    float inkWeightModulation = 0.0f;  // Wave 26B: lighting- & depth-modulated G-Pen ink weight (0..1)
+    bool enableAnimeNprV5 = false;     // Wave 35: Dual-lobe angel ring + hair shadow + depth-offset rim
+    bool enableDualQuatSkinning = false; // Wave 39: Dual Quaternion Skinning (zero shoulder/elbow collapse)
 };
 
 struct LtRenderOutput
@@ -266,7 +293,12 @@ struct LtRenderOutput
     QImage toneLayer;
     QImage colorLayer;
     QImage maskLayer;
+    QImage effectLayer;
     QImage compositePreview;
+    QImage depthMap;
+    QImage normalMap;
+    QImage instanceIdMap;
+    QImage openPoseMap;
     bool usedSoftwareWarp = false;
     qint64 renderTimeMs = 0;
     QString errorMessage;

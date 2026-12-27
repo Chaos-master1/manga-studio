@@ -82,20 +82,25 @@ bool readAccessorFloats(
     }
 
     const QJsonObject bv = bufferViews[bvIdx].toObject();
-    const int bvOffset = bv[QStringLiteral("byteOffset")].toInt(0);
-    const int accOffset = acc[QStringLiteral("byteOffset")].toInt(0);
-    const int elemBytes = outCompCount * static_cast<int>(sizeof(float));
-    const int stride = std::max(elemBytes, bv[QStringLiteral("byteStride")].toInt(elemBytes));
-    const int baseOff = bvOffset + accOffset;
+    const qint64 bvOffset = bv[QStringLiteral("byteOffset")].toInteger(0);
+    const qint64 accOffset = acc[QStringLiteral("byteOffset")].toInteger(0);
+    const qint64 elemBytes = static_cast<qint64>(outCompCount) * static_cast<qint64>(sizeof(float));
+    const qint64 stride = std::max(elemBytes, bv[QStringLiteral("byteStride")].toInteger(elemBytes));
+    const qint64 baseOff = bvOffset + accOffset;
+    const qint64 binLen = static_cast<qint64>(binChunk.size());
 
-    if (baseOff < 0 || baseOff + (count - 1) * stride + elemBytes > binChunk.size()) {
+    if (bvOffset < 0 || accOffset < 0 || baseOff < 0 || stride < elemBytes || count <= 0) {
+        return false;
+    }
+    const qint64 lastSpan = static_cast<qint64>(count - 1) * stride + elemBytes;
+    if (lastSpan < 0 || baseOff > binLen || lastSpan > binLen - baseOff) {
         return false;
     }
 
-    outFloats.resize(static_cast<size_t>(count * outCompCount));
+    outFloats.resize(static_cast<size_t>(count) * static_cast<size_t>(outCompCount));
     for (int i = 0; i < count; ++i) {
-        const char *src = binChunk.constData() + baseOff + i * stride;
-        std::memcpy(outFloats.data() + static_cast<size_t>(i * outCompCount), src, static_cast<size_t>(elemBytes));
+        const char *src = binChunk.constData() + baseOff + static_cast<qint64>(i) * stride;
+        std::memcpy(outFloats.data() + static_cast<size_t>(i) * static_cast<size_t>(outCompCount), src, static_cast<size_t>(elemBytes));
     }
     return true;
 }
@@ -181,20 +186,21 @@ VrmaClip VrmaLoader::loadFromMemory(const QByteArray &glbBytes, const QString &v
 
     QByteArray jsonChunk;
     QByteArray binChunk;
-    int offset = 12;
-    while (offset + 8 <= glbBytes.size()) {
-        const quint32 chunkLen = readU32Le(glbBytes, offset);
-        const quint32 chunkType = readU32Le(glbBytes, offset + 4);
+    quint64 offset = 12;
+    const quint64 totalBytes = static_cast<quint64>(glbBytes.size());
+    while (offset + 8 <= totalBytes) {
+        const quint32 chunkLen = readU32Le(glbBytes, static_cast<int>(offset));
+        const quint32 chunkType = readU32Le(glbBytes, static_cast<int>(offset + 4));
         offset += 8;
-        if (offset + static_cast<int>(chunkLen) > glbBytes.size()) {
+        if (static_cast<quint64>(chunkLen) > totalBytes - offset) {
             break;
         }
         if (chunkType == 0x4E4F534Au && jsonChunk.isEmpty()) {
-            jsonChunk = glbBytes.mid(offset, static_cast<int>(chunkLen));
+            jsonChunk = glbBytes.mid(static_cast<qsizetype>(offset), static_cast<qsizetype>(chunkLen));
         } else if (chunkType == 0x004E4942u && binChunk.isEmpty()) {
-            binChunk = glbBytes.mid(offset, static_cast<int>(chunkLen));
+            binChunk = glbBytes.mid(static_cast<qsizetype>(offset), static_cast<qsizetype>(chunkLen));
         }
-        offset += static_cast<int>(chunkLen);
+        offset += static_cast<quint64>(chunkLen);
     }
 
     QJsonParseError jsonErr;
@@ -212,11 +218,22 @@ VrmaClip VrmaLoader::loadFromMemory(const QByteArray &glbBytes, const QString &v
     std::vector<QQuaternion> restLocal(static_cast<size_t>(nodeCount));
     std::vector<QQuaternion> restWorld(static_cast<size_t>(nodeCount));
     std::vector<bool> worldComputed(static_cast<size_t>(nodeCount), false);
+    std::vector<bool> worldVisiting(static_cast<size_t>(nodeCount), false);
+    std::vector<QVector3D> restTranslation(static_cast<size_t>(nodeCount));
 
     for (int i = 0; i < nodeCount; ++i) {
         const QJsonObject no = nodesArr[i].toObject();
         if (no.contains(QStringLiteral("rotation"))) {
             restLocal[static_cast<size_t>(i)] = quatFromGltfArray(no[QStringLiteral("rotation")].toArray());
+        }
+        if (no.contains(QStringLiteral("translation"))) {
+            const QJsonArray ta = no[QStringLiteral("translation")].toArray();
+            if (ta.size() >= 3) {
+                restTranslation[static_cast<size_t>(i)] = QVector3D(
+                    static_cast<float>(ta[0].toDouble(0.0)),
+                    static_cast<float>(ta[1].toDouble(0.0)),
+                    static_cast<float>(ta[2].toDouble(0.0)));
+            }
         }
         const QJsonArray children = no[QStringLiteral("children")].toArray();
         for (const QJsonValue &cv : children) {
@@ -234,9 +251,14 @@ VrmaClip VrmaLoader::loadFromMemory(const QByteArray &glbBytes, const QString &v
         if (worldComputed[static_cast<size_t>(idx)]) {
             return restWorld[static_cast<size_t>(idx)];
         }
+        if (worldVisiting[static_cast<size_t>(idx)]) {
+            return restLocal[static_cast<size_t>(idx)];
+        }
+        worldVisiting[static_cast<size_t>(idx)] = true;
         const int p = parentOf[static_cast<size_t>(idx)];
         const QQuaternion pw = (p >= 0) ? self(self, p) : QQuaternion();
         restWorld[static_cast<size_t>(idx)] = (pw * restLocal[static_cast<size_t>(idx)]).normalized();
+        worldVisiting[static_cast<size_t>(idx)] = false;
         worldComputed[static_cast<size_t>(idx)] = true;
         return restWorld[static_cast<size_t>(idx)];
     };
@@ -269,10 +291,20 @@ VrmaClip VrmaLoader::loadFromMemory(const QByteArray &glbBytes, const QString &v
 
     /* Fallback to node names when VRMC_vrm_animation extension is omitted */
     if (nodeToBone.isEmpty()) {
+        static const QStringList kKnownBones = {
+            QStringLiteral("hips"), QStringLiteral("spine"), QStringLiteral("chest"),
+            QStringLiteral("upperChest"), QStringLiteral("neck"), QStringLiteral("head"),
+            QStringLiteral("leftShoulder"), QStringLiteral("leftUpperArm"),
+            QStringLiteral("leftLowerArm"), QStringLiteral("leftHand"),
+            QStringLiteral("rightShoulder"), QStringLiteral("rightUpperArm"),
+            QStringLiteral("rightLowerArm"), QStringLiteral("rightHand"),
+            QStringLiteral("leftUpperLeg"), QStringLiteral("leftLowerLeg"), QStringLiteral("leftFoot"),
+            QStringLiteral("rightUpperLeg"), QStringLiteral("rightLowerLeg"), QStringLiteral("rightFoot")
+        };
         for (int i = 0; i < nodeCount; ++i) {
             const QString nName = nodesArr[i].toObject()[QStringLiteral("name")].toString();
             const QString canon = canonicalHumanBoneName(nName);
-            if (!canon.isEmpty() && canon != nName.trimmed().toLower()) {
+            if (kKnownBones.contains(canon)) {
                 nodeToBone.insert(i, canon);
                 clip.restBoneLocalRot.insert(canon, restLocal[static_cast<size_t>(i)]);
                 const int p = parentOf[static_cast<size_t>(i)];
@@ -318,37 +350,42 @@ VrmaClip VrmaLoader::loadFromMemory(const QByteArray &glbBytes, const QString &v
             clip.durationSec = std::max(clip.durationSec, times.back());
         }
 
+        const bool isCubic = (samp[QStringLiteral("interpolation")].toString() == QLatin1String("CUBICSPLINE"));
+        const size_t valStride = isCubic ? 3u : 1u;
+        const size_t valOffset = isCubic ? 1u : 0u;
+
         if (nodeToBone.contains(targetNode)) {
             const QString boneName = nodeToBone.value(targetNode);
-            if (path == QLatin1String("rotation") && outComp == 4 && outVals.size() >= times.size() * 4u) {
+            if (path == QLatin1String("rotation") && outComp == 4 && outVals.size() >= times.size() * 4u * valStride) {
                 VrmaRotationTrack tr;
                 tr.boneName = boneName;
                 tr.times = times;
                 tr.values.resize(times.size());
                 for (size_t k = 0; k < times.size(); ++k) {
-                    const float *p = outVals.data() + k * 4u;
+                    const float *p = outVals.data() + (k * valStride + valOffset) * 4u;
                     const QQuaternion q(p[3], p[0], p[1], p[2]);
                     tr.values[k] = q.isNull() ? QQuaternion() : q.normalized();
                 }
                 clip.boneTracks.push_back(std::move(tr));
-            } else if (path == QLatin1String("translation") && outComp == 3 && outVals.size() >= times.size() * 3u) {
+            } else if (path == QLatin1String("translation") && outComp == 3 && outVals.size() >= times.size() * 3u * valStride) {
                 VrmaTranslationTrack tr;
                 tr.boneName = boneName;
                 tr.times = times;
                 tr.values.resize(times.size());
+                const QVector3D restT = (boneName == QLatin1String("hips")) ? restTranslation[static_cast<size_t>(targetNode)] : QVector3D();
                 for (size_t k = 0; k < times.size(); ++k) {
-                    const float *p = outVals.data() + k * 3u;
-                    tr.values[k] = QVector3D(p[0], p[1], p[2]);
+                    const float *p = outVals.data() + (k * valStride + valOffset) * 3u;
+                    tr.values[k] = QVector3D(p[0], p[1], p[2]) - restT;
                 }
                 clip.translationTracks.push_back(std::move(tr));
             }
-        } else if (nodeToExpr.contains(targetNode) && path == QLatin1String("translation") && outComp == 3 && outVals.size() >= times.size() * 3u) {
+        } else if (nodeToExpr.contains(targetNode) && path == QLatin1String("translation") && outComp == 3 && outVals.size() >= times.size() * 3u * valStride) {
             VrmaExpressionTrack et;
             et.expressionName = nodeToExpr.value(targetNode);
             et.times = times;
             et.weights.resize(times.size());
             for (size_t k = 0; k < times.size(); ++k) {
-                et.weights[k] = std::clamp(outVals[k * 3u], 0.0f, 1.0f);
+                et.weights[k] = std::clamp(outVals[(k * valStride + valOffset) * 3u], 0.0f, 1.0f);
             }
             clip.expressionTracks.push_back(std::move(et));
         }

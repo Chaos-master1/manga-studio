@@ -17,6 +17,11 @@ public:
     static QStringList availablePropKeys();
     static QString displayNameForKey(const QString &propKey);
     static VrmModel createProp(const QString &propKey);
+
+    /* Wave 23: Full multi-element procedural 3D architectural manga stage sets (builtin://set/<key>) */
+    static QStringList availableStageSetKeys();
+    static QString displayNameForSetKey(const QString &setKey);
+    static VrmModel createStageSet(const QString &setKey);
 };
 
 } // namespace Render3D

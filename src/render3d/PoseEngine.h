@@ -2,9 +2,12 @@
 
 #include "VrmTypes.h"
 
+#include <QHash>
 #include <QMap>
 #include <QMatrix4x4>
+#include <QPointF>
 #include <QQuaternion>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <vector>
@@ -46,6 +49,30 @@ struct EvaluatedCharacter
     QMap<quint64, float> activeMorphWeights;
 };
 
+struct SpringNodeSimState
+{
+    QVector3D curTip;
+    QVector3D prevTip;
+    QVector3D lastPivot;
+    bool initialized = false;
+    int calmFrames = 0;
+};
+
+struct SpringSimulationCache
+{
+    QHash<QString, SpringNodeSimState> nodes;
+};
+
+struct ProjectedPerspectiveRuler
+{
+    int mode = 2; // 2=TwoPoint, 3=ThreePoint (when camera pitch is steep)
+    double horizonY = 0.45;
+    QPointF vp1 = QPointF(0.08, 0.45);
+    QPointF vp2 = QPointF(0.92, 0.45);
+    QPointF vp3 = QPointF(0.50, 0.94);
+    bool valid = false;
+};
+
 class PoseEngine
 {
 public:
@@ -74,7 +101,7 @@ public:
     static Camera3DParams presetCameraDefaults(const QString &presetName);
 
     /* Evaluates skeleton world matrices, 256-bone skinning matrices, and active expression morph weights. */
-    static EvaluatedCharacter evaluateCharacter(const PosedCharacterInstance &instance);
+    static EvaluatedCharacter evaluateCharacter(const PosedCharacterInstance &instance, SpringSimulationCache *simCache = nullptr);
 
     /* Helper for two-character manga composition (Shot-Reverse-Shot / Two-Shot). */
     static std::vector<PosedCharacterInstance> buildTwoCharStaging(
@@ -89,6 +116,33 @@ public:
         const std::vector<PosedCharacterInstance> &characters,
         float lightYawDeg,
         float lightPitchDeg);
+
+    /* Wave 14B: Closed-form analytical 2-bone IK solver with pole-vector bend control. */
+    static bool solveTwoBoneIk(
+        const VrmModel &model,
+        std::vector<QMatrix4x4> &nodeWorldMatrices,
+        const QString &rootBone,
+        const QString &midBone,
+        const QString &endBone,
+        const QVector3D &targetWorld,
+        const QVector3D &poleHintWorld);
+
+    /* Wave 14C: Projects the 3D panel camera's X/Z/Y world axes onto exact 2D page-normalized vanishing points. */
+    static ProjectedPerspectiveRuler projectCameraToPerspectiveRuler(
+        const CameraMatrices &cam,
+        const QRectF &panelRectNorm);
+
+    /* Wave 22: 6 Cinematography Lighting & Mood Presets */
+    static QStringList availableLightingMoods();
+    static bool applyLightingMood(
+        const QString &moodName,
+        float &yawDeg,
+        float &pitchDeg,
+        float &betaNuriThreshold,
+        float &crosshatchStrength,
+        int &backdropMode,
+        int &weatherMode,
+        bool &rimWhiteKnockout);
 };
 
 } // namespace Render3D

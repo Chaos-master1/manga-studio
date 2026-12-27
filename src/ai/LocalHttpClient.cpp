@@ -10,10 +10,12 @@
 #include <winhttp.h>
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QUrl>
+#include <QUuid>
 
 #include <vector>
 
@@ -43,7 +45,8 @@ HttpResponse executeRequest(
     const QByteArray &body,
     const QString &headers,
     int timeoutMs,
-    QFile *streamOutFile = nullptr)
+    QFile *streamOutFile = nullptr,
+    bool allowCrossHostRedirects = false)
 {
     HttpResponse res;
     const QUrl url(urlStr);
@@ -68,9 +71,14 @@ HttpResponse executeRequest(
         pathAndQuery += QLatin1Char('?') + url.query(QUrl::FullyEncoded);
     }
 
+    /* Security & reliability: bypass system/corporate HTTP proxies for loopback hosts
+     * (Ollama, llama.cpp, ComfyUI, local test servers). */
+    const bool loopback = LocalHttpClient::isLoopbackHost(url.host());
+    const DWORD accessType = loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+
     WinHttpHandle hSession(WinHttpOpen(
         L"CrowStudio/1.0",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        accessType,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
         0));
@@ -104,16 +112,42 @@ HttpResponse executeRequest(
         return res;
     }
 
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    /* Never leak Authorization / x-api-key / x-goog-api-key headers across redirects; only allow redirects
+     * for unauthenticated static model weight downloads, and even then block HTTPS->HTTP downgrade. */
+    const bool hasSensitiveHeaders = headers.contains(QLatin1String("Authorization:"), Qt::CaseInsensitive)
+        || headers.contains(QLatin1String("x-api-key:"), Qt::CaseInsensitive)
+        || headers.contains(QLatin1String("x-goog-api-key:"), Qt::CaseInsensitive)
+        || headers.contains(QLatin1String("x-key:"), Qt::CaseInsensitive);
+    DWORD redirectPolicy = (allowCrossHostRedirects && !hasSensitiveHeaders)
+        ? WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+        : WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(hRequest.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    const std::wstring wHeaders = headers.toStdWString();
+    QString sanitizedHeaders = headers;
+    if (!sanitizedHeaders.isEmpty()) {
+        const QStringList lines = sanitizedHeaders.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QString clean;
+        for (const QString &ln : lines) {
+            QString t = ln;
+            t.remove(QLatin1Char('\r'));
+            if (!t.trimmed().isEmpty() && t.indexOf(QLatin1Char(':')) > 0) {
+                clean += t + QStringLiteral("\r\n");
+            }
+        }
+        sanitizedHeaders = clean;
+    }
+
+    std::wstring wHeaders = sanitizedHeaders.toStdWString();
     const LPCWSTR hdrPtr = wHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : wHeaders.c_str();
     const DWORD hdrLen = wHeaders.empty() ? 0 : static_cast<DWORD>(wHeaders.size());
     LPVOID bodyPtr = body.isEmpty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char *>(body.constData());
     const DWORD bodyLen = static_cast<DWORD>(body.size());
 
-    if (!WinHttpSendRequest(hRequest.h, hdrPtr, hdrLen, bodyPtr, bodyLen, bodyLen, 0)) {
+    const BOOL sent = WinHttpSendRequest(hRequest.h, hdrPtr, hdrLen, bodyPtr, bodyLen, bodyLen, 0);
+    if (!wHeaders.empty()) {
+        SecureZeroMemory(wHeaders.data(), wHeaders.size() * sizeof(wchar_t));
+    }
+    if (!sent) {
         res.error = QStringLiteral("WinHttpSendRequest failed (%1)").arg(GetLastError());
         return res;
     }
@@ -133,7 +167,29 @@ HttpResponse executeRequest(
         WINHTTP_NO_HEADER_INDEX);
     res.statusCode = static_cast<int>(statusCode);
 
+    qint64 expectedContentLen = -1;
+    wchar_t clBuf[64] = {};
+    DWORD clSize = sizeof(clBuf);
+    if (WinHttpQueryHeaders(hRequest.h, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
+        bool okLen = false;
+        const qint64 parsed = QString::fromWCharArray(clBuf).trimmed().toLongLong(&okLen);
+        if (okLen && parsed >= 0) {
+            expectedContentLen = parsed;
+        }
+    }
+
+    constexpr qsizetype kMaxInMemoryBytes = 32 * 1024 * 1024;
+    std::vector<char> buf(65536);
+    qint64 totalRead = 0;
+    QElapsedTimer deadline;
+    deadline.start();
+    const qint64 maxDurationMs = static_cast<qint64>(qMax(5000, timeoutMs)) * 4;
+
     for (;;) {
+        if (deadline.elapsed() > maxDurationMs) {
+            res.error = QStringLiteral("HTTP transfer exceeded deadline (%1 ms).").arg(maxDurationMs);
+            return res;
+        }
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(hRequest.h, &avail)) {
             res.error = QStringLiteral("WinHttpQueryDataAvailable failed (%1)").arg(GetLastError());
@@ -142,22 +198,32 @@ HttpResponse executeRequest(
         if (avail == 0) {
             break;
         }
-        std::vector<char> buf(avail);
+        const DWORD toRead = (avail > buf.size()) ? static_cast<DWORD>(buf.size()) : avail;
         DWORD downloaded = 0;
-        if (!WinHttpReadData(hRequest.h, buf.data(), avail, &downloaded)) {
+        if (!WinHttpReadData(hRequest.h, buf.data(), toRead, &downloaded)) {
             res.error = QStringLiteral("WinHttpReadData failed (%1)").arg(GetLastError());
             return res;
         }
         if (downloaded > 0) {
+            totalRead += static_cast<qint64>(downloaded);
             if (streamOutFile) {
                 if (streamOutFile->write(buf.data(), static_cast<qint64>(downloaded)) != static_cast<qint64>(downloaded)) {
                     res.error = QStringLiteral("Disk write error while downloading.");
                     return res;
                 }
             } else {
+                if (res.body.size() + static_cast<qsizetype>(downloaded) > kMaxInMemoryBytes) {
+                    res.error = QStringLiteral("HTTP response exceeded 32 MB safety limit.");
+                    return res;
+                }
                 res.body.append(buf.data(), static_cast<qsizetype>(downloaded));
             }
         }
+    }
+
+    if (expectedContentLen >= 0 && totalRead != expectedContentLen) {
+        res.error = QStringLiteral("Truncated HTTP response (%1 of %2 bytes received).").arg(totalRead).arg(expectedContentLen);
+        return res;
     }
 
     res.ok = (res.statusCode >= 200 && res.statusCode < 300);
@@ -169,9 +235,19 @@ HttpResponse executeRequest(
 
 } // namespace
 
+bool LocalHttpClient::isLoopbackHost(const QString &host)
+{
+    const QString h = host.trimmed().toLower();
+    return h == QLatin1String("localhost")
+        || h == QLatin1String("127.0.0.1")
+        || h == QLatin1String("::1")
+        || h == QLatin1String("[::1]")
+        || h.endsWith(QLatin1String(".localhost"));
+}
+
 HttpResponse LocalHttpClient::get(const QString &url, int timeoutMs)
 {
-    return executeRequest(QStringLiteral("GET"), url, QByteArray(), QString(), timeoutMs);
+    return executeRequest(QStringLiteral("GET"), url, QByteArray(), QString(), timeoutMs, nullptr, false);
 }
 
 HttpResponse LocalHttpClient::postJson(const QString &url, const QJsonObject &payload, int timeoutMs)
@@ -182,7 +258,26 @@ HttpResponse LocalHttpClient::postJson(const QString &url, const QJsonObject &pa
         url,
         bytes,
         QStringLiteral("Content-Type: application/json\r\n"),
-        timeoutMs);
+        timeoutMs,
+        nullptr,
+        false);
+}
+
+HttpResponse LocalHttpClient::postJsonWithHeaders(
+    const QString &url,
+    const QJsonObject &payload,
+    const QString &extraHeaders,
+    int timeoutMs)
+{
+    const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    QString hdrs = QStringLiteral("Content-Type: application/json\r\n");
+    if (!extraHeaders.isEmpty()) {
+        hdrs += extraHeaders;
+        if (!hdrs.endsWith(QLatin1String("\r\n"))) {
+            hdrs += QStringLiteral("\r\n");
+        }
+    }
+    return executeRequest(QStringLiteral("POST"), url, bytes, hdrs, timeoutMs, nullptr, false);
 }
 
 HttpResponse LocalHttpClient::postRaw(
@@ -191,8 +286,11 @@ HttpResponse LocalHttpClient::postRaw(
     const QString &contentTypeHeader,
     int timeoutMs)
 {
-    const QString hdr = QStringLiteral("Content-Type: %1\r\n").arg(contentTypeHeader);
-    return executeRequest(QStringLiteral("POST"), url, body, hdr, timeoutMs);
+    QString cleanCt = contentTypeHeader;
+    cleanCt.remove(QLatin1Char('\r'));
+    cleanCt.remove(QLatin1Char('\n'));
+    const QString hdr = QStringLiteral("Content-Type: %1\r\n").arg(cleanCt);
+    return executeRequest(QStringLiteral("POST"), url, body, hdr, timeoutMs, nullptr, false);
 }
 
 bool LocalHttpClient::downloadFile(
@@ -205,23 +303,31 @@ bool LocalHttpClient::downloadFile(
     if (!fi.absolutePath().isEmpty()) {
         QDir().mkpath(fi.absolutePath());
     }
-    const QString tmpPath = destPath + QStringLiteral(".part");
+    const QString uniq = QUuid::createUuid().toString(QUuid::Id128).left(12);
+    const QString tmpPath = destPath + QStringLiteral(".part.%1.%2").arg(GetCurrentProcessId()).arg(uniq);
     QFile f(tmpPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (errorOut) *errorOut = QStringLiteral("Cannot open destination file: %1").arg(tmpPath);
         return false;
     }
-    const HttpResponse r = executeRequest(QStringLiteral("GET"), url, QByteArray(), QString(), timeoutMs, &f);
+    const HttpResponse r = executeRequest(QStringLiteral("GET"), url, QByteArray(), QString(), timeoutMs, &f, true);
+    const bool flushOk = f.flush() && (f.error() == QFileDevice::NoError);
+    const qint64 writtenBytes = f.size();
     f.close();
-    if (!r.ok) {
+    if (!r.ok || !flushOk || writtenBytes <= 0) {
         QFile::remove(tmpPath);
-        if (errorOut) *errorOut = r.error;
+        if (errorOut) {
+            *errorOut = !r.ok ? r.error
+                : (!flushOk ? QStringLiteral("Failed flushing downloaded file.") : QStringLiteral("Downloaded file is empty."));
+        }
         return false;
     }
-    QFile::remove(destPath);
-    if (!QFile::rename(tmpPath, destPath)) {
+    const std::wstring wTmp = QDir::toNativeSeparators(tmpPath).toStdWString();
+    const std::wstring wDst = QDir::toNativeSeparators(destPath).toStdWString();
+    if (!MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
         QFile::remove(tmpPath);
-        if (errorOut) *errorOut = QStringLiteral("Failed to move downloaded file to %1").arg(destPath);
+        if (errorOut) *errorOut = QStringLiteral("Failed moving downloaded file to %1 (win32=%2)").arg(destPath).arg(err);
         return false;
     }
     return true;

@@ -68,7 +68,9 @@ SfxDialog::SfxDialog(SfxLibrary *library, QWidget *parent)
     m_search->setClearButtonEnabled(true);
     m_category = new QComboBox(this);
     m_category->addItem("All categories");
-    for (const auto &c : m_library->categories()) m_category->addItem(c);
+    if (m_library) {
+        for (const auto &c : m_library->categories()) m_category->addItem(c);
+    }
 
     topRow->addWidget(m_search, 1);
     topRow->addWidget(m_category);
@@ -105,7 +107,7 @@ SfxDialog::SfxDialog(SfxLibrary *library, QWidget *parent)
 
 const SfxStyle *SfxDialog::selectedStyle() const
 {
-    if (!m_hasSelection) return nullptr;
+    if (!m_hasSelection || !m_library) return nullptr;
     return m_library->byId(m_selected.id);
 }
 
@@ -117,8 +119,10 @@ void SfxDialog::rebuildGrid()
     while (m_grid->count() > 0) {
         auto *it = m_grid->takeAt(0);
         if (it->widget()) it->widget()->deleteLater();
+        delete it;
     }
     m_cards.clear();
+    if (!m_library) return;
     const QString cat = m_category->currentIndex() == 0 ? QString() : m_category->currentText();
     const auto styles = m_library->search(m_search->text(), cat);
     int row = 0, col = 0;
@@ -138,7 +142,7 @@ void SfxDialog::rebuildGrid()
 
 bool SfxDialog::eventFilter(QObject *obj, QEvent *event)
 {
-    auto *card = static_cast<SfxCard *>(obj);
+    auto *card = dynamic_cast<SfxCard *>(obj);
     if (!card) return QDialog::eventFilter(obj, event);
     if (event->type() == QEvent::MouseButtonPress) {
         auto *me = static_cast<QMouseEvent *>(event);

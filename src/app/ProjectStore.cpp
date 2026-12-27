@@ -3,6 +3,7 @@
 #include "core/log/StudioLog.h"
 #include "provider/ProviderTypes.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -10,6 +11,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 
 namespace
@@ -36,6 +39,7 @@ PageNode deserializePage(const QJsonObject &json);
 SpeechBalloonNode deserializeBalloon(const QJsonObject &json);
 SceneObjectNode deserializeObject(const QJsonObject &json);
 LayerNode deserializeLayer(const QJsonObject &json);
+QRectF computePointBBox(const QList<StrokePoint> &points);
 CharacterCard deserializeCharacter(const QJsonObject &json);
 MaterialCard deserializeMaterial(const QJsonObject &json);
 AssistJobCard deserializeAssistJob(const QJsonObject &json);
@@ -83,7 +87,8 @@ QJsonObject serializeBalloon(const SpeechBalloonNode &balloon)
         {"textOutlineWidth", balloon.textOutlineWidth},
         {"textOutlineColor", balloon.textOutlineColor},
         {"autoFitText", balloon.autoFitText},
-        {"verticalText", balloon.verticalText}
+        {"verticalText", balloon.verticalText},
+        {"layerId", balloon.layerId}
     };
 }
 
@@ -127,6 +132,7 @@ SpeechBalloonNode deserializeBalloon(const QJsonObject &json)
     balloon.textOutlineColor = json["textOutlineColor"].toString();
     balloon.autoFitText = json["autoFitText"].toBool(false);
     balloon.verticalText = json["verticalText"].toBool(false);
+    balloon.layerId = json["layerId"].toString();
     return balloon;
 }
 
@@ -148,6 +154,7 @@ QJsonObject serializeObject(const SceneObjectNode &object)
     o["opacity"] = object.opacity;
     o["materialAssetId"] = object.materialAssetId;
     o["snappedToEdge"] = object.snappedToEdge;
+    o["layerId"] = object.layerId;
     return o;
 }
 
@@ -170,6 +177,7 @@ SceneObjectNode deserializeObject(const QJsonObject &json)
     object.opacity = json["opacity"].toDouble(1.0);
     object.materialAssetId = json["materialAssetId"].toString();
     object.snappedToEdge = json["snappedToEdge"].toBool();
+    object.layerId = json["layerId"].toString();
     return object;
 }
 
@@ -188,6 +196,20 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
     o["windStrength"] = scene.windStrength;
     o["windAzimuthDeg"] = scene.windAzimuthDeg;
     o["windGustPhase"] = scene.windGustPhase;
+    o["overrideStylePack"] = scene.overrideStylePack;
+    if (!scene.props.isEmpty()) {
+        QJsonArray propsArr;
+        for (const StagePropItem &p : scene.props) {
+            propsArr.append(QJsonObject{
+                {"id", p.id}, {"propKey", p.propKey}, {"characterId", p.characterId}, {"socketBone", p.socketBone},
+                {"gx", p.gripOffset.x()}, {"gy", p.gripOffset.y()}, {"gz", p.gripOffset.z()},
+                {"wx", p.worldPos.x()}, {"wy", p.worldPos.y()}, {"wz", p.worldPos.z()},
+                {"yawDeg", p.yawDeg}, {"pitchDeg", p.pitchDeg}, {"rollDeg", p.rollDeg},
+                {"scale", p.scale}, {"floorSnap", p.floorSnap}
+            });
+        }
+        o["props"] = propsArr;
+    }
 
     QJsonObject cam;
     cam["preset"] = scene.camera.preset;
@@ -198,6 +220,7 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
     cam["targetOffsetX"] = scene.camera.targetOffsetX;
     cam["targetOffsetY"] = scene.camera.targetOffsetY;
     cam["targetOffsetZ"] = scene.camera.targetOffsetZ;
+    cam["rollDeg"] = scene.camera.rollDeg;
     o["camera"] = cam;
 
     QJsonObject lt;
@@ -222,6 +245,15 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
     lt["enableFaceSdf"] = scene.lt.enableFaceSdf;
     lt["enableHairAngelRing"] = scene.lt.enableHairAngelRing;
     lt["backdropMode"] = scene.lt.backdropMode;
+    lt["speedlinesFocusBone"] = scene.lt.speedlinesFocusBone;
+    lt["ssaa2x"] = scene.lt.ssaa2x;
+    lt["betaNuriThreshold"] = scene.lt.betaNuriThreshold;
+    lt["weatherMode"] = scene.lt.weatherMode;
+    lt["enableStudioAo"] = scene.lt.enableStudioAo;
+    lt["inkWeightModulation"] = scene.lt.inkWeightModulation;
+    lt["enableJoltPhysics"] = scene.lt.enableJoltPhysics;
+    lt["enableAnimeNprV5"] = scene.lt.enableAnimeNprV5;
+    lt["enableDualQuatSkinning"] = scene.lt.enableDualQuatSkinning;
     o["lt"] = lt;
 
     QJsonArray chars;
@@ -231,6 +263,7 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
         co["displayName"] = ch.displayName;
         co["vrmFilePath"] = ch.vrmFilePath;
         co["characterVersionTag"] = ch.characterVersionTag;
+        co["lookCharacterId"] = ch.lookCharacterId;
         co["posX"] = ch.posX;
         co["posY"] = ch.posY;
         co["posZ"] = ch.posZ;
@@ -241,6 +274,40 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
         co["handPoseRight"] = ch.handPoseRight;
         co["expressionPreset"] = ch.expressionPreset;
         co["expressionWeight"] = ch.expressionWeight;
+        if (!ch.expressionWeights.isEmpty()) {
+            QJsonObject ewObj;
+            for (auto it = ch.expressionWeights.cbegin(); it != ch.expressionWeights.cend(); ++it) {
+                ewObj[it.key()] = it.value();
+            }
+            co["expressionWeights"] = ewObj;
+        }
+        if (!ch.boneQuaternions.isEmpty()) {
+            QJsonObject bqObj;
+            for (auto it = ch.boneQuaternions.cbegin(); it != ch.boneQuaternions.cend(); ++it) {
+                const QQuaternion &q = it.value();
+                bqObj[it.key()] = QJsonArray{q.scalar(), q.x(), q.y(), q.z()};
+            }
+            co["boneQuaternions"] = bqObj;
+        }
+        if (!ch.ikTargets.isEmpty()) {
+            QJsonObject ikObj;
+            for (auto it = ch.ikTargets.cbegin(); it != ch.ikTargets.cend(); ++it) {
+                const QVector3D &v = it.value();
+                ikObj[it.key()] = QJsonArray{v.x(), v.y(), v.z()};
+            }
+            co["ikTargets"] = ikObj;
+        }
+        if (ch.pinFeetToFloor) {
+            co["pinFeetToFloor"] = true;
+        }
+        if (ch.enableHeadLookAt) {
+            co["enableHeadLookAt"] = true;
+        }
+        if (ch.enableHeadLookAt || std::abs(ch.lookAtX) > 1e-4 || std::abs(ch.lookAtY - 1.35) > 1e-4 || std::abs(ch.lookAtZ - 2.0) > 1e-4) {
+            co["lookAtX"] = ch.lookAtX;
+            co["lookAtY"] = ch.lookAtY;
+            co["lookAtZ"] = ch.lookAtZ;
+        }
         co["vrmaFilePath"] = ch.vrmaFilePath;
         co["vrmaTimeSec"] = ch.vrmaTimeSec;
         co["crowCharPath"] = ch.crowCharPath;
@@ -287,6 +354,24 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
     scene.windStrength = json["windStrength"].toDouble(0.45);
     scene.windAzimuthDeg = json["windAzimuthDeg"].toDouble(45.0);
     scene.windGustPhase = json["windGustPhase"].toDouble(0.0);
+    scene.overrideStylePack = json["overrideStylePack"].toBool(false);
+    const QJsonArray propsArr = json["props"].toArray();
+    for (const QJsonValue &pv : propsArr) {
+        const QJsonObject po = pv.toObject();
+        StagePropItem p;
+        p.id = po["id"].toString();
+        p.propKey = po["propKey"].toString();
+        p.characterId = po["characterId"].toString();
+        p.socketBone = po["socketBone"].toString(QStringLiteral("floor"));
+        p.gripOffset = QVector3D(static_cast<float>(po["gx"].toDouble()), static_cast<float>(po["gy"].toDouble()), static_cast<float>(po["gz"].toDouble()));
+        p.worldPos = QVector3D(static_cast<float>(po["wx"].toDouble()), static_cast<float>(po["wy"].toDouble()), static_cast<float>(po["wz"].toDouble()));
+        p.yawDeg = po["yawDeg"].toDouble(0.0);
+        p.pitchDeg = po["pitchDeg"].toDouble(0.0);
+        p.rollDeg = po["rollDeg"].toDouble(0.0);
+        p.scale = po["scale"].toDouble(1.0);
+        p.floorSnap = po["floorSnap"].toBool(true);
+        if (!p.propKey.isEmpty()) scene.props.append(p);
+    }
 
     const QJsonObject cam = json["camera"].toObject();
     if (!cam.isEmpty()) {
@@ -298,6 +383,7 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
         scene.camera.targetOffsetX = cam["targetOffsetX"].toDouble(0.0);
         scene.camera.targetOffsetY = cam["targetOffsetY"].toDouble(0.0);
         scene.camera.targetOffsetZ = cam["targetOffsetZ"].toDouble(0.0);
+        scene.camera.rollDeg = cam["rollDeg"].toDouble(0.0);
     }
 
     const QJsonObject lt = json["lt"].toObject();
@@ -323,6 +409,17 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
         scene.lt.enableFaceSdf = lt["enableFaceSdf"].toBool(scene.lt.enableFaceSdf);
         scene.lt.enableHairAngelRing = lt["enableHairAngelRing"].toBool(scene.lt.enableHairAngelRing);
         scene.lt.backdropMode = lt["backdropMode"].toInt(scene.lt.backdropMode);
+        if (lt.contains("speedlinesFocusBone") && !lt["speedlinesFocusBone"].toString().trimmed().isEmpty()) {
+            scene.lt.speedlinesFocusBone = lt["speedlinesFocusBone"].toString();
+        }
+        scene.lt.ssaa2x = lt["ssaa2x"].toBool(scene.lt.ssaa2x);
+        scene.lt.betaNuriThreshold = lt["betaNuriThreshold"].toDouble(scene.lt.betaNuriThreshold);
+        scene.lt.weatherMode = lt["weatherMode"].toInt(scene.lt.weatherMode);
+        scene.lt.enableStudioAo = lt["enableStudioAo"].toBool(false);
+        scene.lt.inkWeightModulation = lt["inkWeightModulation"].toDouble(0.0);
+        scene.lt.enableJoltPhysics = lt["enableJoltPhysics"].toBool(false);
+        scene.lt.enableAnimeNprV5 = lt["enableAnimeNprV5"].toBool(false);
+        scene.lt.enableDualQuatSkinning = lt["enableDualQuatSkinning"].toBool(false);
     }
 
     const QJsonArray chars = json["characters"].toArray();
@@ -333,6 +430,7 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
         ch.displayName = co["displayName"].toString();
         ch.vrmFilePath = co["vrmFilePath"].toString();
         ch.characterVersionTag = co["characterVersionTag"].toString();
+        ch.lookCharacterId = co["lookCharacterId"].toString();
         ch.posX = co["posX"].toDouble(0.0);
         ch.posY = co["posY"].toDouble(0.0);
         ch.posZ = co["posZ"].toDouble(0.0);
@@ -343,6 +441,34 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
         ch.handPoseRight = co["handPoseRight"].toString(QStringLiteral("Relaxed"));
         ch.expressionPreset = co["expressionPreset"].toString(QStringLiteral("Neutral"));
         ch.expressionWeight = co["expressionWeight"].toDouble(0.0);
+        const QJsonObject ewObj = co["expressionWeights"].toObject();
+        for (auto it = ewObj.constBegin(); it != ewObj.constEnd(); ++it) {
+            ch.expressionWeights.insert(it.key(), it.value().toDouble(0.0));
+        }
+        const QJsonObject bqObj = co["boneQuaternions"].toObject();
+        for (auto it = bqObj.constBegin(); it != bqObj.constEnd(); ++it) {
+            const QJsonArray qa = it.value().toArray();
+            if (qa.size() >= 4) {
+                ch.boneQuaternions.insert(it.key(), QQuaternion(
+                    static_cast<float>(qa[0].toDouble(1.0)), static_cast<float>(qa[1].toDouble(0.0)),
+                    static_cast<float>(qa[2].toDouble(0.0)), static_cast<float>(qa[3].toDouble(0.0))).normalized());
+            }
+        }
+        const QJsonObject ikObj = co["ikTargets"].toObject();
+        for (auto it = ikObj.constBegin(); it != ikObj.constEnd(); ++it) {
+            const QJsonArray va = it.value().toArray();
+            if (va.size() >= 3) {
+                ch.ikTargets.insert(it.key(), QVector3D(
+                    static_cast<float>(va[0].toDouble(0.0)),
+                    static_cast<float>(va[1].toDouble(0.0)),
+                    static_cast<float>(va[2].toDouble(0.0))));
+            }
+        }
+        ch.pinFeetToFloor = co["pinFeetToFloor"].toBool(false);
+        ch.enableHeadLookAt = co["enableHeadLookAt"].toBool(false);
+        ch.lookAtX = co["lookAtX"].toDouble(0.0);
+        ch.lookAtY = co["lookAtY"].toDouble(1.45);
+        ch.lookAtZ = co["lookAtZ"].toDouble(1.8);
         ch.vrmaFilePath = co["vrmaFilePath"].toString();
         ch.vrmaTimeSec = co["vrmaTimeSec"].toDouble(0.0);
         ch.crowCharPath = co["crowCharPath"].toString();
@@ -382,7 +508,9 @@ QJsonObject serializePanel(const PanelNode &panel)
 
     QJsonArray strokes;
     for (const StrokeNode &stroke : panel.strokes) {
-        strokes.append(serializeStroke(stroke));
+        QJsonObject so = serializeStroke(stroke);
+        so["coordSpace"] = QStringLiteral("panelNorm");
+        strokes.append(so);
     }
 
     QJsonArray polyCorners;
@@ -453,7 +581,25 @@ PanelNode deserializePanel(const QJsonObject &json)
     }
     if (json.contains("strokes")) {
         for (const QJsonValue &value : json["strokes"].toArray()) {
-            panel.strokes.append(deserializeStroke(value.toObject()));
+            StrokeNode st = deserializeStroke(value.toObject());
+            if (st.coordSpace != QLatin1String("panelNorm")) {
+                const qreal pw = panel.normalizedRect.width();
+                const qreal ph = panel.normalizedRect.height();
+                if (pw > 0.0 && ph > 0.0) {
+                    for (StrokePoint &pt : st.points) {
+                        pt.position = QPointF(
+                            (pt.position.x() - panel.normalizedRect.x()) / pw,
+                            (pt.position.y() - panel.normalizedRect.y()) / ph);
+                    }
+                    st.normalizedRect = computePointBBox(st.points);
+                }
+                st.coordSpace = QStringLiteral("panelNorm");
+            } else if (!st.normalizedRect.isValid() || st.normalizedRect.isEmpty()) {
+                if (!st.points.isEmpty()) {
+                    st.normalizedRect = computePointBBox(st.points);
+                }
+            }
+            panel.strokes.append(st);
         }
     }
     panel.notes = json["notes"].toString();
@@ -462,19 +608,54 @@ PanelNode deserializePanel(const QJsonObject &json)
     return panel;
 }
 
+QString stableLayerIdForName(const QString &name)
+{
+    const QByteArray hex = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+    return QStringLiteral("layer-") + QString::fromLatin1(hex);
+}
+
 QJsonObject serializeLayer(const LayerNode &layer)
 {
     return {
+        {"id", layer.id.isEmpty() ? stableLayerIdForName(layer.name) : layer.id},
         {"name", layer.name},
-        {"visible", layer.visible}
+        {"visible", layer.visible},
+        {"opacity", layer.opacity},
+        {"blendMode", layerBlendModeName(layer.blendMode)},
+        {"locked", layer.locked},
+        {"groupName", layer.groupName},
+        {"sortOrder", layer.sortOrder},
+        {"layerGroupId", layer.layerGroupId},
+        {"clipped", layer.clipped},
+        {"lockTransparency", layer.lockTransparency},
+        {"maskBlobId", layer.maskBlobId},
+        {"rasterImagePath", layer.rasterImagePath},
+        {"aiProvenanceTag", layer.aiProvenanceTag},
+        {"rasterPanelId", layer.rasterPanelId}
     };
 }
 
 LayerNode deserializeLayer(const QJsonObject &json)
 {
     LayerNode layer;
+    layer.id = json["id"].toString();
     layer.name = json["name"].toString();
     layer.visible = json["visible"].toBool(true);
+    layer.opacity = json["opacity"].toDouble(1.0);
+    layer.blendMode = layerBlendModeFromName(json["blendMode"].toString(QStringLiteral("Normal")), LayerBlendMode::Normal);
+    layer.locked = json["locked"].toBool(false);
+    layer.groupName = json["groupName"].toString();
+    layer.sortOrder = json["sortOrder"].toInt(0);
+    layer.layerGroupId = json["layerGroupId"].toString();
+    layer.clipped = json["clipped"].toBool(false);
+    layer.lockTransparency = json["lockTransparency"].toBool(false);
+    layer.maskBlobId = json["maskBlobId"].toString();
+    layer.rasterImagePath = json["rasterImagePath"].toString();
+    layer.aiProvenanceTag = json["aiProvenanceTag"].toString();
+    layer.rasterPanelId = json["rasterPanelId"].toString();
+    if (layer.id.isEmpty()) {
+        layer.id = stableLayerIdForName(layer.name);
+    }
     return layer;
 }
 
@@ -485,7 +666,33 @@ void ensureLayer(PageNode &page, const QString &layerName, bool visible)
             return;
         }
     }
-    page.layers.prepend({layerName, visible});
+    LayerNode l;
+    l.name = layerName;
+    l.visible = visible;
+    l.id = stableLayerIdForName(layerName);
+    page.layers.prepend(l);
+}
+
+void ensureUniqueLayerIds(PageNode &page)
+{
+    QSet<QString> used;
+    for (LayerNode &layer : page.layers) {
+        if (layer.id.isEmpty()) {
+            layer.id = stableLayerIdForName(layer.name);
+        }
+        QString candidate = layer.id;
+        int suffix = 2;
+        while (used.contains(candidate)) {
+            candidate = QStringLiteral("%1-%2").arg(layer.id).arg(suffix++);
+        }
+        layer.id = candidate;
+        used.insert(layer.id);
+    }
+    for (LayerGroup &g : page.layerGroups) {
+        if (g.id.isEmpty()) {
+            g.id = stableLayerIdForName(QStringLiteral("group:") + g.name);
+        }
+    }
 }
 
 QJsonObject serializePage(const PageNode &page)
@@ -502,7 +709,22 @@ QJsonObject serializePage(const PageNode &page)
 
     QJsonArray looseStrokes;
     for (const StrokeNode &stroke : page.looseStrokes) {
-        looseStrokes.append(serializeStroke(stroke));
+        QJsonObject so = serializeStroke(stroke);
+        so["coordSpace"] = QStringLiteral("pageNorm");
+        looseStrokes.append(so);
+    }
+
+    QJsonArray groupArr;
+    for (const LayerGroup &g : page.layerGroups) {
+        groupArr.append(QJsonObject{
+            {"id", g.id},
+            {"name", g.name},
+            {"visible", g.visible},
+            {"opacity", g.opacity},
+            {"blendMode", layerBlendModeName(g.blendMode)},
+            {"collapsed", g.collapsed},
+            {"parentGroupId", g.parentGroupId}
+        });
     }
 
     QJsonArray looseBalloons;
@@ -535,7 +757,8 @@ QJsonObject serializePage(const PageNode &page)
         {"layers", layers},
         {"looseStrokes", looseStrokes},
         {"looseBalloons", looseBalloons},
-        {"perspectiveRuler", perspJson}
+        {"perspectiveRuler", perspJson},
+        {"layerGroups", groupArr}
     };
 }
 
@@ -560,8 +783,25 @@ PageNode deserializePage(const QJsonObject &json)
 
     if (json.contains("looseStrokes")) {
         for (const QJsonValue &value : json["looseStrokes"].toArray()) {
-            page.looseStrokes.append(deserializeStroke(value.toObject()));
+            StrokeNode st = deserializeStroke(value.toObject());
+            st.coordSpace = QStringLiteral("pageNorm");
+            if ((!st.normalizedRect.isValid() || st.normalizedRect.isEmpty()) && !st.points.isEmpty()) {
+                st.normalizedRect = computePointBBox(st.points);
+            }
+            page.looseStrokes.append(st);
         }
+    }
+    for (const QJsonValue &gv : json["layerGroups"].toArray()) {
+        const QJsonObject go = gv.toObject();
+        LayerGroup g;
+        g.id = go["id"].toString();
+        g.name = go["name"].toString();
+        g.visible = go["visible"].toBool(true);
+        g.opacity = go["opacity"].toDouble(1.0);
+        g.blendMode = layerBlendModeFromName(go["blendMode"].toString(QStringLiteral("Normal")));
+        g.collapsed = go["collapsed"].toBool(false);
+        g.parentGroupId = go["parentGroupId"].toString();
+        page.layerGroups.append(g);
     }
     if (json.contains("looseBalloons")) {
         for (const QJsonValue &value : json["looseBalloons"].toArray()) {
@@ -579,7 +819,7 @@ PageNode deserializePage(const QJsonObject &json)
         page.perspectiveRuler.vp3 = QPointF(p["vp3X"].toDouble(0.50), p["vp3Y"].toDouble(1.38));
         page.perspectiveRuler.gridDensity = std::clamp(p["gridDensity"].toInt(12), 4, 24);
     }
-
+    ensureUniqueLayerIds(page);
     return page;
 }
 
@@ -713,6 +953,18 @@ QJsonObject serializeCharacter(const CharacterCard &character)
     o["updatedAt"] = character.updatedAt.isValid() ? character.updatedAt.toString(Qt::ISODate) : QString();
     o["source"] = character.source;
     o["tags"] = character.tags;
+    if (!character.lookHistory.isEmpty()) {
+        QJsonArray lhArr;
+        for (const CharacterLookSnapshot &ls : character.lookHistory) {
+            lhArr.append(QJsonObject{
+                {"versionTag", ls.versionTag},
+                {"lookJson", ls.lookJson},
+                {"createdAt", ls.createdAt.isValid() ? ls.createdAt.toString(Qt::ISODate) : QString()},
+                {"notes", ls.notes}
+            });
+        }
+        o["lookHistory"] = lhArr;
+    }
     return o;
 }
 
@@ -746,6 +998,16 @@ CharacterCard deserializeCharacter(const QJsonObject &json)
         character.updatedAt = QDateTime::fromString(updatedAtStr, Qt::ISODate);
     character.source = json["source"].toString();
     character.tags = json["tags"].toString();
+    const QJsonArray lhArr = json["lookHistory"].toArray();
+    for (const QJsonValue &lv : lhArr) {
+        const QJsonObject lo = lv.toObject();
+        CharacterLookSnapshot ls;
+        ls.versionTag = lo["versionTag"].toString();
+        ls.lookJson = lo["lookJson"].toObject();
+        ls.createdAt = QDateTime::fromString(lo["createdAt"].toString(), Qt::ISODate);
+        ls.notes = lo["notes"].toString();
+        if (!ls.versionTag.isEmpty()) character.lookHistory.append(ls);
+    }
     return character;
 }
 
@@ -763,6 +1025,7 @@ QJsonObject serializeMaterial(const MaterialCard &material)
     o["sfxAccentColorOverride"] = material.sfxAccentColorOverride;
     o["sfxScaleOverride"] = material.sfxScaleOverride;
     o["sfxRotationOverride"] = material.sfxRotationOverride;
+    o["createdAt"] = material.createdAt.isValid() ? material.createdAt.toString(Qt::ISODate) : QString();
     return o;
 }
 
@@ -780,6 +1043,10 @@ MaterialCard deserializeMaterial(const QJsonObject &json)
     material.sfxAccentColorOverride = json["sfxAccentColorOverride"].toString();
     material.sfxScaleOverride = json["sfxScaleOverride"].toDouble(-1.0);
     material.sfxRotationOverride = json["sfxRotationOverride"].toDouble(-360.0);
+    const QString matCreated = json["createdAt"].toString();
+    if (!matCreated.isEmpty()) {
+        material.createdAt = QDateTime::fromString(matCreated, Qt::ISODate);
+    }
     return material;
 }
 
@@ -1014,8 +1281,50 @@ QJsonObject serializeViewState(const StudioViewState &view)
         {"showPanelFrames", view.showPanelFrames},
         {"showDialogue", view.showDialogue},
         {"showTone", view.showTone},
-        {"showCastLabels", view.showCastLabels}
+        {"showCastLabels", view.showCastLabels},
+        {"showGrid", view.showGrid},
+        {"gridSpacing", view.gridSpacing},
+        {"snapToGrid", view.snapToGrid},
+        {"snapToPanels", view.snapToPanels},
+        {"snapToGuides", view.snapToGuides},
+        {"canvasRotation", view.canvasRotation},
+        {"canvasFlippedH", view.canvasFlippedH},
+        {"canvasFlippedV", view.canvasFlippedV},
+        {"softProofCmyk", view.softProofCmyk},
+        {"gamutWarning", view.gamutWarning},
+        {"softProofIccPath", view.softProofIccPath}
     };
+}
+
+QRectF computePointBBox(const QList<StrokePoint> &points)
+{
+    if (points.isEmpty()) {
+        return QRectF();
+    }
+    qreal minX = points.first().position.x();
+    qreal maxX = minX;
+    qreal minY = points.first().position.y();
+    qreal maxY = minY;
+    for (const StrokePoint &p : points) {
+        minX = qMin(minX, p.position.x());
+        maxX = qMax(maxX, p.position.x());
+        minY = qMin(minY, p.position.y());
+        maxY = qMax(maxY, p.position.y());
+    }
+    return QRectF(QPointF(minX, minY), QPointF(maxX, maxY));
+}
+
+QJsonObject serializeRectObj(const QRectF &r)
+{
+    return QJsonObject{{"x", r.x()}, {"y", r.y()}, {"width", r.width()}, {"height", r.height()}};
+}
+
+QRectF readRectObj(const QJsonObject &o, const QRectF &fallback)
+{
+    if (o.isEmpty()) {
+        return fallback;
+    }
+    return QRectF(o["x"].toDouble(), o["y"].toDouble(), o["width"].toDouble(), o["height"].toDouble());
 }
 
 QJsonObject serializeStrokePoint(const StrokePoint &point)
@@ -1044,10 +1353,21 @@ QJsonObject serializeStroke(const StrokeNode &stroke)
     return {
         {"id", stroke.id},
         {"tool", stroke.tool},
+        {"brushPresetId", stroke.brushPresetId},
         {"layerName", stroke.layerName},
         {"color", stroke.color.name(QColor::HexArgb)},
         {"baseWidth", stroke.baseWidth},
-        {"points", points}
+        {"pressureCurve", stroke.pressureCurve},
+        {"opacity", stroke.opacity},
+        {"pressureSize", stroke.pressureSize},
+        {"pressureOpacity", stroke.pressureOpacity},
+        {"minWidthFactor", stroke.minWidthFactor},
+        {"analogGrain", stroke.analogGrain},
+        {"widthMm", stroke.widthMm},
+        {"layerId", stroke.layerId},
+        {"coordSpace", stroke.coordSpace},
+        {"points", points},
+        {"normalizedRect", serializeRectObj(stroke.normalizedRect)}
     };
 }
 
@@ -1056,21 +1376,34 @@ StrokeNode deserializeStroke(const QJsonObject &json)
     StrokeNode stroke;
     stroke.id = json["id"].toString();
     stroke.tool = json["tool"].toString(QStringLiteral("Pencil"));
+    stroke.brushPresetId = json["brushPresetId"].toString();
     stroke.layerName = json["layerName"].toString(QStringLiteral("Drawing"));
     stroke.color = QColor(json["color"].toString(QStringLiteral("#1a1410")));
     if (!stroke.color.isValid()) {
         stroke.color = QColor("#1a1410");
     }
     stroke.baseWidth = json["baseWidth"].toDouble(2.0);
+    stroke.pressureCurve = json["pressureCurve"].toDouble(1.0);
+    stroke.opacity = qBound(0.0, json["opacity"].toDouble(1.0), 1.0);
+    stroke.pressureSize = json["pressureSize"].toBool(true);
+    stroke.pressureOpacity = json["pressureOpacity"].toBool(false);
+    stroke.minWidthFactor = qBound(0.05, json["minWidthFactor"].toDouble(0.25), 1.0);
+    stroke.analogGrain = qBound(0.0, json["analogGrain"].toDouble(0.0), 1.0);
+    stroke.widthMm = json["widthMm"].toDouble(0.0);
+    stroke.layerId = json["layerId"].toString();
+    stroke.coordSpace = json.contains("coordSpace")
+        ? json["coordSpace"].toString(QStringLiteral("pageNorm"))
+        : QStringLiteral("pageNorm");
     for (const QJsonValue &value : json["points"].toArray()) {
         stroke.points.append(deserializeStrokePoint(value.toObject()));
     }
-    stroke.normalizedRect = json.contains("boundingBox")
-        ? QRectF(json["boundingBox"].toObject()["x"].toDouble(),
-                 json["boundingBox"].toObject()["y"].toDouble(),
-                 json["boundingBox"].toObject()["width"].toDouble(),
-                 json["boundingBox"].toObject()["height"].toDouble())
-        : QRectF();
+    if (json["normalizedRect"].isObject()) {
+        stroke.normalizedRect = readRectObj(json["normalizedRect"].toObject(), QRectF());
+    } else if (json["boundingBox"].isObject()) {
+        stroke.normalizedRect = readRectObj(json["boundingBox"].toObject(), QRectF());
+    } else {
+        stroke.normalizedRect = computePointBBox(stroke.points);
+    }
     return stroke;
 }
 
@@ -1089,6 +1422,17 @@ StudioViewState deserializeViewState(const QJsonObject &json)
     view.showDialogue = json["showDialogue"].toBool(true);
     view.showTone = json["showTone"].toBool(true);
     view.showCastLabels = json["showCastLabels"].toBool(true);
+    view.showGrid = json["showGrid"].toBool(false);
+    view.gridSpacing = json["gridSpacing"].toDouble(0.05);
+    view.snapToGrid = json["snapToGrid"].toBool(false);
+    view.snapToPanels = json["snapToPanels"].toBool(true);
+    view.snapToGuides = json["snapToGuides"].toBool(true);
+    view.canvasRotation = json["canvasRotation"].toDouble(0.0);
+    view.canvasFlippedH = json["canvasFlippedH"].toBool(false);
+    view.canvasFlippedV = json["canvasFlippedV"].toBool(false);
+    view.softProofCmyk = json["softProofCmyk"].toBool(false);
+    view.gamutWarning = json["gamutWarning"].toBool(false);
+    view.softProofIccPath = json["softProofIccPath"].toString();
     return view;
 }
 
@@ -1186,7 +1530,128 @@ QJsonObject serializeDocument(const ProjectDocument &document)
         {"defaultTextStyleId", document.styleFormPack.defaultTextStyleId}
     };
 
+    const PageSpec &ps = document.pageSpec;
+    QJsonObject pageSpecJson{
+        {"trimWidthMm", ps.trimWidthMm},
+        {"trimHeightMm", ps.trimHeightMm},
+        {"bleedMm", ps.bleedMm},
+        {"safeMarginMm", ps.safeMarginMm},
+        {"includeBleedCanvas", ps.includeBleedCanvas},
+        {"showCropMarks", ps.showCropMarks},
+        {"showPageNumbers", ps.showPageNumbers},
+        {"runningHeader", ps.runningHeader}
+    };
+
+    QJsonArray brushArr;
+    for (const BrushPreset &b : document.toolState.brushPresets) {
+        brushArr.append(QJsonObject{
+            {"id", b.id}, {"name", b.name}, {"tool", b.tool},
+            {"baseWidth", b.baseWidth}, {"minWidth", b.minWidth}, {"maxWidth", b.maxWidth},
+            {"opacity", b.opacity}, {"flow", b.flow}, {"smoothing", b.smoothing},
+            {"pressureCurve", b.pressureCurve}, {"pressureSize", b.pressureSize},
+            {"pressureOpacity", b.pressureOpacity}, {"pressureFlow", b.pressureFlow},
+            {"analogGrain", b.analogGrain},
+            {"color", b.color.name(QColor::HexArgb)}, {"baseWidthMm", b.baseWidthMm}
+        });
+    }
+    QJsonArray recentColorArr;
+    for (const QColor &c : document.toolState.recentColors) {
+        recentColorArr.append(c.name(QColor::HexArgb));
+    }
+    QJsonArray selPath;
+    for (const QPointF &pt : document.toolState.selectionState.normalizedPath) {
+        selPath.append(QJsonObject{{"x", pt.x()}, {"y", pt.y()}});
+    }
+    const SelectionState &sel = document.toolState.selectionState;
+    QJsonObject toolStateJson{
+        {"brushPresets", brushArr},
+        {"activeBrushPresetIndex", document.toolState.activeBrushPresetIndex},
+        {"fillConfig", QJsonObject{
+            {"mode", static_cast<int>(document.toolState.fillConfig.mode)},
+            {"color", document.toolState.fillConfig.color.name(QColor::HexArgb)},
+            {"tolerance", document.toolState.fillConfig.tolerance},
+            {"fillAllPanels", document.toolState.fillConfig.fillAllPanels}
+        }},
+        {"recentColors", recentColorArr},
+        {"selectionState", QJsonObject{
+            {"active", sel.active},
+            {"mode", static_cast<int>(sel.mode)},
+            {"normalizedPath", selPath},
+            {"normalizedRect", serializeRectObj(sel.normalizedRect)},
+            {"closed", sel.closed},
+            {"selectedStrokeIds", QJsonArray::fromStringList(sel.selectedStrokeIds)},
+            {"selectedObjectIds", QJsonArray::fromStringList(sel.selectedObjectIds)},
+            {"selectedBalloonIds", QJsonArray::fromStringList(sel.selectedBalloonIds)},
+            {"selectionPanelIndex", sel.selectionPanelIndex}
+        }}
+    };
+
+    QJsonArray exportProfArr;
+    for (const ExportProfile &ep : document.exportProfiles) {
+        QJsonArray selIdx;
+        for (int idx : ep.selectedPageIndices) {
+            selIdx.append(idx);
+        }
+        exportProfArr.append(QJsonObject{
+            {"id", ep.id}, {"name", ep.name},
+            {"format", static_cast<int>(ep.format)},
+            {"colorMode", static_cast<int>(ep.colorMode)},
+            {"dpi", ep.dpi}, {"colorProfile", ep.colorProfile},
+            {"trimMarginMm", ep.trimMarginMm}, {"bleedMarginMm", ep.bleedMarginMm}, {"safeMarginMm", ep.safeMarginMm},
+            {"exportAllPages", ep.exportAllPages}, {"selectedPageIndices", selIdx},
+            {"outputDirectory", ep.outputDirectory}, {"outputFileName", ep.outputFileName}
+        });
+    }
+
+    QJsonArray wsChars;
+    for (const WorldCharacterState &wc : document.worldState.characters) {
+        wsChars.append(QJsonObject{
+            {"characterId", wc.characterId},
+            {"displayName", wc.displayName},
+            {"canonicalVrmUri", wc.canonicalVrmUri},
+            {"activeLocationId", wc.activeLocationId},
+            {"spatialZone", wc.spatialZone},
+            {"emotionalState", wc.emotionalState},
+            {"poseState", wc.poseState},
+            {"holdingPropKey", wc.holdingPropKey},
+            {"persistentTraits", QJsonArray::fromStringList(wc.persistentTraits)}
+        });
+    }
+    QJsonArray wsLocs;
+    for (const WorldLocationState &wl : document.worldState.locations) {
+        wsLocs.append(QJsonObject{
+            {"locationId", wl.locationId},
+            {"displayName", wl.displayName},
+            {"stageSetKey", wl.stageSetKey},
+            {"timeOfDay", wl.timeOfDay},
+            {"lightingMood", wl.lightingMood},
+            {"weatherMode", wl.weatherMode},
+            {"activeFacts", QJsonArray::fromStringList(wl.activeFacts)}
+        });
+    }
+    QJsonArray wsTimeline;
+    for (const WorldTimelineEvent &ev : document.worldState.timeline) {
+        wsTimeline.append(QJsonObject{
+            {"id", ev.id},
+            {"pageIndex", ev.pageIndex},
+            {"panelIndex", ev.panelIndex},
+            {"locationId", ev.locationId},
+            {"summary", ev.summary},
+            {"mutatedFacts", QJsonArray::fromStringList(ev.mutatedFacts)}
+        });
+    }
+    const QJsonObject worldStateJson{
+        {"storyArcTitle", document.worldState.storyArcTitle},
+        {"activeLocationId", document.worldState.activeLocationId},
+        {"characters", wsChars},
+        {"locations", wsLocs},
+        {"timeline", wsTimeline},
+        {"optInFeedbackEnabled", document.worldState.optInFeedbackEnabled},
+        {"recordedFeedbackCount", document.worldState.recordedFeedbackCount}
+    };
+
     return {
+        {"schemaVersion", 2},
         {"title", document.title},
         {"lane", document.lane},
         {"pageFormat", document.pageFormat},
@@ -1202,13 +1667,18 @@ QJsonObject serializeDocument(const ProjectDocument &document)
         {"snapshotManifest", manifestJson},
         {"history", history},
         {"view", serializeViewState(document.view)},
-        {"styleFormPack", stylePackJson}
+        {"styleFormPack", stylePackJson},
+        {"pageSpec", pageSpecJson},
+        {"worldState", worldStateJson},
+        {"toolState", toolStateJson},
+        {"exportProfiles", exportProfArr}
     };
 }
 
 ProjectDocument deserializeDocument(const QJsonObject &json)
 {
     ProjectDocument document;
+    document.schemaVersion = 2;
     document.title = json["title"].toString();
     document.lane = json["lane"].toString();
     document.pageFormat = json["pageFormat"].toString();
@@ -1274,10 +1744,156 @@ ProjectDocument deserializeDocument(const QJsonObject &json)
         document.styleFormPack.defaultTextStyleId = sp["defaultTextStyleId"].toString();
     }
 
+    if (json["pageSpec"].isObject()) {
+        const QJsonObject p = json["pageSpec"].toObject();
+        PageSpec &ps = document.pageSpec;
+        ps.trimWidthMm = p["trimWidthMm"].toDouble(ps.trimWidthMm);
+        ps.trimHeightMm = p["trimHeightMm"].toDouble(ps.trimHeightMm);
+        ps.bleedMm = p["bleedMm"].toDouble(ps.bleedMm);
+        ps.safeMarginMm = p["safeMarginMm"].toDouble(ps.safeMarginMm);
+        ps.includeBleedCanvas = p["includeBleedCanvas"].toBool(ps.includeBleedCanvas);
+        ps.showCropMarks = p["showCropMarks"].toBool(ps.showCropMarks);
+        ps.showPageNumbers = p["showPageNumbers"].toBool(ps.showPageNumbers);
+        ps.runningHeader = p["runningHeader"].toString();
+    }
+
+    if (json["worldState"].isObject()) {
+        const QJsonObject ws = json["worldState"].toObject();
+        document.worldState.storyArcTitle = ws["storyArcTitle"].toString();
+        document.worldState.activeLocationId = ws["activeLocationId"].toString();
+        document.worldState.optInFeedbackEnabled = ws["optInFeedbackEnabled"].toBool(false);
+        document.worldState.recordedFeedbackCount = ws["recordedFeedbackCount"].toInt(0);
+        document.worldState.characters.clear();
+        for (const QJsonValue &v : ws["characters"].toArray()) {
+            const QJsonObject o = v.toObject();
+            WorldCharacterState wc;
+            wc.characterId = o["characterId"].toString();
+            wc.displayName = o["displayName"].toString();
+            wc.canonicalVrmUri = o["canonicalVrmUri"].toString();
+            wc.activeLocationId = o["activeLocationId"].toString();
+            wc.spatialZone = o["spatialZone"].toString(QStringLiteral("center"));
+            wc.emotionalState = o["emotionalState"].toString(QStringLiteral("determined"));
+            wc.poseState = o["poseState"].toString(QStringLiteral("Hero Confident"));
+            wc.holdingPropKey = o["holdingPropKey"].toString();
+            for (const QJsonValue &t : o["persistentTraits"].toArray()) {
+                wc.persistentTraits.append(t.toString());
+            }
+            document.worldState.characters.append(wc);
+        }
+        document.worldState.locations.clear();
+        for (const QJsonValue &v : ws["locations"].toArray()) {
+            const QJsonObject o = v.toObject();
+            WorldLocationState wl;
+            wl.locationId = o["locationId"].toString();
+            wl.displayName = o["displayName"].toString();
+            wl.stageSetKey = o["stageSetKey"].toString(QStringLiteral("detective_office"));
+            wl.timeOfDay = o["timeOfDay"].toString(QStringLiteral("Night"));
+            wl.lightingMood = o["lightingMood"].toString(QStringLiteral("Noir Detective"));
+            wl.weatherMode = o["weatherMode"].toInt(0);
+            for (const QJsonValue &f : o["activeFacts"].toArray()) {
+                wl.activeFacts.append(f.toString());
+            }
+            document.worldState.locations.append(wl);
+        }
+        document.worldState.timeline.clear();
+        for (const QJsonValue &v : ws["timeline"].toArray()) {
+            const QJsonObject o = v.toObject();
+            WorldTimelineEvent ev;
+            ev.id = o["id"].toString();
+            ev.pageIndex = o["pageIndex"].toInt(0);
+            ev.panelIndex = o["panelIndex"].toInt(0);
+            ev.locationId = o["locationId"].toString();
+            ev.summary = o["summary"].toString();
+            for (const QJsonValue &f : o["mutatedFacts"].toArray()) {
+                ev.mutatedFacts.append(f.toString());
+            }
+            document.worldState.timeline.append(ev);
+        }
+    }
+
+    if (json["toolState"].isObject()) {
+        const QJsonObject ts = json["toolState"].toObject();
+        document.toolState.brushPresets.clear();
+        for (const QJsonValue &bv : ts["brushPresets"].toArray()) {
+            const QJsonObject bo = bv.toObject();
+            BrushPreset b;
+            b.id = bo["id"].toString();
+            b.name = bo["name"].toString();
+            b.tool = bo["tool"].toString(QStringLiteral("Pencil"));
+            b.baseWidth = bo["baseWidth"].toDouble(2.0);
+            b.minWidth = bo["minWidth"].toDouble(0.5);
+            b.maxWidth = bo["maxWidth"].toDouble(8.0);
+            b.opacity = bo["opacity"].toDouble(1.0);
+            b.flow = bo["flow"].toDouble(1.0);
+            b.smoothing = bo["smoothing"].toDouble(0.0);
+            b.pressureCurve = bo["pressureCurve"].toDouble(1.0);
+            b.pressureSize = bo["pressureSize"].toBool(true);
+            b.pressureOpacity = bo["pressureOpacity"].toBool(false);
+            b.pressureFlow = bo["pressureFlow"].toBool(false);
+            b.analogGrain = qBound(0.0, bo["analogGrain"].toDouble(0.0), 1.0);
+            b.color = QColor(bo["color"].toString(QStringLiteral("#1a1410")));
+            if (!b.color.isValid()) b.color = QColor("#1a1410");
+            b.baseWidthMm = bo["baseWidthMm"].toDouble(0.0);
+            document.toolState.brushPresets.append(b);
+        }
+        document.toolState.activeBrushPresetIndex = std::clamp(
+            ts["activeBrushPresetIndex"].toInt(0), 0,
+            qMax(0, static_cast<int>(document.toolState.brushPresets.size()) - 1));
+        if (ts["fillConfig"].isObject()) {
+            const QJsonObject fc = ts["fillConfig"].toObject();
+            document.toolState.fillConfig.mode = static_cast<FillMode>(std::clamp(fc["mode"].toInt(0), 0, 2));
+            document.toolState.fillConfig.color = QColor(fc["color"].toString(QStringLiteral("#1a1410")));
+            if (!document.toolState.fillConfig.color.isValid()) document.toolState.fillConfig.color = QColor("#1a1410");
+            document.toolState.fillConfig.tolerance = fc["tolerance"].toDouble(0.0);
+            document.toolState.fillConfig.fillAllPanels = fc["fillAllPanels"].toBool(false);
+        }
+        for (const QJsonValue &cv : ts["recentColors"].toArray()) {
+            QColor c(cv.toString());
+            if (c.isValid()) document.toolState.recentColors.append(c);
+        }
+        if (ts["selectionState"].isObject()) {
+            const QJsonObject so = ts["selectionState"].toObject();
+            SelectionState &sel = document.toolState.selectionState;
+            sel.active = so["active"].toBool(false);
+            sel.mode = static_cast<SelectionMode>(std::clamp(so["mode"].toInt(0), 0, 2));
+            sel.normalizedRect = readRectObj(so["normalizedRect"].toObject(), QRectF());
+            sel.closed = so["closed"].toBool(false);
+            for (const QJsonValue &v : so["selectedStrokeIds"].toArray()) sel.selectedStrokeIds.append(v.toString());
+            for (const QJsonValue &v : so["selectedObjectIds"].toArray()) sel.selectedObjectIds.append(v.toString());
+            for (const QJsonValue &v : so["selectedBalloonIds"].toArray()) sel.selectedBalloonIds.append(v.toString());
+            sel.selectionPanelIndex = so["selectionPanelIndex"].toInt(-1);
+            for (const QJsonValue &pv : so["normalizedPath"].toArray()) {
+                const QJsonObject po = pv.toObject();
+                sel.normalizedPath.append(QPointF(po["x"].toDouble(), po["y"].toDouble()));
+            }
+        }
+    }
+
+    for (const QJsonValue &ev : json["exportProfiles"].toArray()) {
+        const QJsonObject eo = ev.toObject();
+        ExportProfile ep;
+        ep.id = eo["id"].toString();
+        ep.name = eo["name"].toString();
+        ep.format = static_cast<ExportFormat>(std::clamp(eo["format"].toInt(0), 0, static_cast<int>(ExportFormat::Jpeg)));
+        ep.colorMode = static_cast<ColorMode>(std::clamp(eo["colorMode"].toInt(0), 0, static_cast<int>(ColorMode::Grayscale)));
+        ep.dpi = eo["dpi"].toInt(600);
+        ep.colorProfile = eo["colorProfile"].toString();
+        ep.trimMarginMm = eo["trimMarginMm"].toDouble(3.0);
+        ep.bleedMarginMm = eo["bleedMarginMm"].toDouble(5.0);
+        ep.safeMarginMm = eo["safeMarginMm"].toDouble(5.0);
+        ep.exportAllPages = eo["exportAllPages"].toBool(true);
+        for (const QJsonValue &iv : eo["selectedPageIndices"].toArray()) {
+            ep.selectedPageIndices.append(iv.toInt());
+        }
+        ep.outputDirectory = eo["outputDirectory"].toString();
+        ep.outputFileName = eo["outputFileName"].toString();
+        document.exportProfiles.append(ep);
+    }
+
     return document;
 }
 
-ProjectStore::ProjectStore() = default;
+ProjectStore::ProjectStore(const QString &projectRootDir) : m_projectRootOverride(projectRootDir) {}
 
 StudioBootstrapState ProjectStore::deserializeSessionRoot(const QJsonObject &root) const
 {
@@ -1331,23 +1947,27 @@ StudioBootstrapState ProjectStore::ensureStudioSession(bool prefer3DStarter) con
     const QJsonDocument json = QJsonDocument::fromJson(sessionFile.readAll());
     sessionFile.close();
 
-    if (!json.isObject()) {
+    const QJsonObject root = json.isObject() ? json.object() : QJsonObject();
+    const int loadedVersion = json.isObject() ? json.object()["version"].toInt(0) : 0;
+    const bool versionOk = (loadedVersion == 1 || loadedVersion == currentSessionVersion());
+    if (!json.isObject() || !versionOk) {
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        QString backupPath = defaultProjectRootPath() + QStringLiteral("/studio-session.corrupt-") + stamp + QStringLiteral(".json");
+        int suffix = 2;
+        while (QFile::exists(backupPath)) {
+            backupPath = defaultProjectRootPath() + QStringLiteral("/studio-session.corrupt-") + stamp
+                + QStringLiteral("-") + QString::number(suffix++) + QStringLiteral(".json");
+        }
+        QFile::rename(sessionPath(), backupPath);
         state.document = makeInitialDoc();
         state.sessionVersion = currentSessionVersion();
-        saveStudioSession(state.document, state.activePageIndex, state.activePanelIndex, nullptr);
-        return state;
-    }
-
-    const QJsonObject root = json.object();
-    const int loadedVersion = root["version"].toInt(0);
-    if (loadedVersion != currentSessionVersion()) {
-        state.document = makeInitialDoc();
-        state.sessionVersion = currentSessionVersion();
-        saveStudioSession(state.document, state.activePageIndex, state.activePanelIndex, nullptr);
+        state.recoveredCorruptSession = true;
         return state;
     }
 
     state = deserializeSessionRoot(root);
+    state.projectRootPath = defaultProjectRootPath();
+    state.sessionVersion = currentSessionVersion();
     return state;
 }
 
@@ -1477,7 +2097,8 @@ bool ProjectStore::loadAutosave(StudioBootstrapState *outState, QString *errorMe
     }
 
     const QJsonObject root = json.object();
-    if (root["version"].toInt(0) != currentSessionVersion()) {
+    const int v = root["version"].toInt(0);
+    if (v != 1 && v != currentSessionVersion()) {
         if (errorMessage != nullptr) {
             *errorMessage = QStringLiteral("Autosave version mismatch.");
         }
@@ -1491,7 +2112,12 @@ bool ProjectStore::loadAutosave(StudioBootstrapState *outState, QString *errorMe
 
 bool ProjectStore::hasNewerAutosave(qint64 *ageSeconds) const
 {
-    const QFileInfo sessionInfo(sessionPath());
+    return hasNewerAutosave(ageSeconds, QString());
+}
+
+bool ProjectStore::hasNewerAutosave(qint64 *ageSeconds, const QString &referenceFilePath) const
+{
+    const QFileInfo sessionInfo(referenceFilePath.trimmed().isEmpty() ? sessionPath() : referenceFilePath);
     QDateTime newestAutosave;
     QString newestPath = autosavePath();
     if (!QFile::exists(newestPath)) {
@@ -1629,7 +2255,8 @@ bool ProjectStore::loadSnapshot(
     }
 
     const QJsonObject root = json.object();
-    if (root["version"].toInt(0) != currentSessionVersion()) {
+    const int v = root["version"].toInt(0);
+    if (v != 1 && v != currentSessionVersion()) {
         if (errorMessage != nullptr) {
             *errorMessage = QStringLiteral("Snapshot version mismatch.");
         }
@@ -1779,11 +2406,17 @@ bool ProjectStore::loadSnapshotManifest(SnapshotManifest *outManifest, QString *
 
 QString ProjectStore::appProjectsRootPath() const
 {
+    if (!m_projectRootOverride.trimmed().isEmpty()) {
+        return QDir(m_projectRootOverride).absolutePath();
+    }
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/projects");
 }
 
 QString ProjectStore::defaultProjectRootPath() const
 {
+    if (!m_projectRootOverride.trimmed().isEmpty()) {
+        return QDir(m_projectRootOverride).absolutePath();
+    }
     return appProjectsRootPath() + QStringLiteral("/untitled-story");
 }
 
@@ -1814,42 +2447,26 @@ bool ProjectStore::ensureProjectFolders(QString *errorMessage) const
 
 bool ProjectStore::writeAtomic(const QString &finalPath, const QByteArray &payload, QString *errorMessage) const
 {
-    const QString tempPath = finalPath + QStringLiteral(".tmp");
-    QFile tempFile(tempPath);
-    if (!tempFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile out(finalPath);
+    if (!out.open(QIODevice::WriteOnly)) {
         if (errorMessage != nullptr) {
-            *errorMessage = tempFile.errorString();
+            *errorMessage = out.errorString();
         }
         return false;
     }
-
-    const qint64 written = tempFile.write(payload);
-    tempFile.close();
-    if (written <= 0) {
+    const qint64 written = out.write(payload);
+    if (written != payload.size()) {
+        out.cancelWriting();
         if (errorMessage != nullptr) {
-            *errorMessage = QStringLiteral("Failed to write temp file: %1").arg(tempPath);
+            *errorMessage = QStringLiteral("Short write to %1 (%2 of %3 bytes).").arg(finalPath).arg(written).arg(payload.size());
         }
-        QFile::remove(tempPath);
         return false;
     }
-
-    if (QFile::exists(finalPath)) {
-        if (!QFile::remove(finalPath)) {
-            if (errorMessage != nullptr) {
-                *errorMessage = QStringLiteral("Failed to remove existing file before rename: %1").arg(finalPath);
-            }
-            QFile::remove(tempPath);
-            return false;
-        }
-    }
-
-    if (!QFile::rename(tempPath, finalPath)) {
+    if (!out.commit()) {
         if (errorMessage != nullptr) {
-            *errorMessage = QStringLiteral("Failed to rename temp file: %1 -> %2").arg(tempPath, finalPath);
+            *errorMessage = out.errorString();
         }
-        QFile::remove(tempPath);
         return false;
     }
-
     return true;
 }

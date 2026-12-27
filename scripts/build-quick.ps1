@@ -80,7 +80,7 @@ if ($Action -eq "build") {
     } else {
         $cacheText = Get-Content $cacheFile -Raw
         $normRepo = $repoRoot.Replace('\', '/')
-        if (($cacheText -notmatch [regex]::Escape($normRepo)) -or ($cacheText -match "Expert Gaming") -or ($cacheText -match "C:/Program Files/Microsoft Visual Studio/2022/Community")) {
+        if ($cacheText -notmatch [regex]::Escape($normRepo)) {
             $needsCleanConfigure = $true
         }
     }

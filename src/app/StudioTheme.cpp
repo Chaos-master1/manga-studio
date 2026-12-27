@@ -127,7 +127,7 @@ QDockWidget::title {
     letter-spacing: 0.4px;
 }
 
-QDockWidget QWidget {
+QDockWidget > QWidget {
     background-color: #181c24;
     color: #eef1f6;
 }
@@ -142,8 +142,8 @@ QTabBar::tab {
     background-color: #14171e;
     color: #9ca6b8;
     border: 1px solid #242a37;
-    padding: 5px 9px;
-    margin-right: 2px;
+    padding: 5px 6px;
+    margin-right: 1px;
     border-top-left-radius: 4px;
     border-top-right-radius: 4px;
 }

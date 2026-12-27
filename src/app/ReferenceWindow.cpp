@@ -67,6 +67,7 @@ void ReferenceWindow::buildUi()
     m_imageLabel = new QLabel(
         QStringLiteral("Drop any PNG / JPEG / WebP reference sheet here\nor click Grab 3D Panel"), this);
     m_imageLabel->setAlignment(Qt::AlignCenter);
+    m_imageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_imageLabel->setMinimumSize(280, 320);
     m_imageLabel->setStyleSheet(QStringLiteral(
         "QLabel { background: #101319; border: 1px dashed #394357; border-radius: 6px; color: #9ca6b8; padding: 10px; }"));
@@ -121,7 +122,8 @@ void ReferenceWindow::updatePreview()
     if (!m_imageLabel) return;
     const QImage proc = processedPreview();
     if (proc.isNull()) return;
-    const QSize box = m_imageLabel->size().boundedTo(QSize(720, 920));
+    const QSize box = m_imageLabel->contentsRect().size().boundedTo(QSize(720, 920));
+    if (box.isEmpty()) return;
     const QPixmap pm = QPixmap::fromImage(proc).scaled(box, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     m_imageLabel->setPixmap(pm);
 }

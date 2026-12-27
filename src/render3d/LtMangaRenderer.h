@@ -10,6 +10,8 @@
 namespace Render3D
 {
 
+struct SpringSimulationCache;
+
 /* 4-pass HLSL Direct3D 11 3D -> 2D Manga LT Renderer:
  *   Pass 0: 2048x2048 directional PCF Shadow Map
  *   Pass 1: Opaque + MASK G-Buffer MRT (Albedo/Toon, View Normal+Depth, MatID/Rim) + Inverted-Hull Silhouette
@@ -32,7 +34,8 @@ public:
     LtRenderOutput renderScene(
         const std::vector<PosedCharacterInstance> &characters,
         const Camera3DParams &camera,
-        const LtRenderParams &params);
+        const LtRenderParams &params,
+        SpringSimulationCache *springCache = nullptr);
 
     bool renderSceneToTexture(
         const std::vector<PosedCharacterInstance> &characters,
@@ -44,6 +47,9 @@ public:
     void evictModelFromGpuCache(const QString &contentSha256);
     void clearGpuCache();
 
+    quint64 morphVbCacheHits() const;
+    quint64 morphVbCacheMisses() const;
+
 private:
     bool renderGpuPasses(
         const std::vector<PosedCharacterInstance> &characters,
@@ -51,7 +57,8 @@ private:
         const LtRenderParams &params,
         int width,
         int height,
-        QString &errOut);
+        QString &errOut,
+        SpringSimulationCache *springCache = nullptr);
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;

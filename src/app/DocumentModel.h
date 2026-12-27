@@ -2,11 +2,15 @@
 
 #include <QColor>
 #include <QDateTime>
+#include <QImage>
+#include <QJsonObject>
 #include <QList>
 #include <QPointF>
+#include <QQuaternion>
 #include <QRectF>
 #include <QString>
 #include <QStringList>
+#include <QVector3D>
 
 #include "provider/ProviderTypes.h"
 
@@ -62,6 +66,7 @@ struct SpeechBalloonNode
     QString textOutlineColor;
     bool autoFitText = false;
     bool verticalText = false;
+    QString layerId;
 };
 
 struct SceneObjectNode
@@ -78,6 +83,7 @@ struct SceneObjectNode
     qreal opacity = 1.0;
     QString materialAssetId;
     bool snappedToEdge = false;
+    QString layerId;
 };
 
 struct StrokePoint
@@ -97,8 +103,17 @@ struct StrokeNode
     QColor color = QColor("#1a1410");
     qreal baseWidth = 2.0;
     qreal pressureCurve = 1.0; /* 1.0=linear, <1.0=soft start, >1.0=hard start */
+    qreal opacity = 1.0;
+    bool pressureSize = true;
+    bool pressureOpacity = false;
+    qreal minWidthFactor = 0.25;
+    qreal analogGrain = 0.0; // Wave 15C: deterministic analog paper tooth & nib wobble (0..1)
     QList<StrokePoint> points;
     QRectF normalizedRect;
+    QString layerId;
+    QString coordSpace = QStringLiteral("panelNorm");
+    qreal widthMm = 0.0;
+    QString brushPresetId;
 };
 
 struct BrushPreset
@@ -117,6 +132,8 @@ struct BrushPreset
     bool pressureOpacity = false;
     bool pressureFlow = false;
     QColor color = QColor("#1a1410");
+    qreal baseWidthMm = 0.0;
+    qreal analogGrain = 0.0;
 };
 
 enum class SelectionMode
@@ -133,6 +150,11 @@ struct SelectionState
     QList<QPointF> normalizedPath;
     QRectF normalizedRect;
     bool closed = false;
+    QStringList selectedStrokeIds;
+    QStringList selectedObjectIds;
+    QStringList selectedBalloonIds;
+    int selectionPanelIndex = -1;
+    QImage pixelMask; // 8-bit grayscale/alpha mask for Magic Wand pixel selections (transient)
 };
 
 enum class FillMode
@@ -199,6 +221,15 @@ struct Panel3DCharacter
     QString skinTintHex;
     qreal skinTintStrength = 0.0;
     qreal outlineWidthScale = 1.0;
+    QMap<QString, qreal> expressionWeights;
+    QMap<QString, QQuaternion> boneQuaternions; // Local delta quaternions (no Euler ±160° clamp)
+    QMap<QString, QVector3D> ikTargets; // World-space 2-bone IK targets ("leftHand", "rightHand", "leftFoot", "rightFoot")
+    bool pinFeetToFloor = false;
+    bool enableHeadLookAt = false;
+    qreal lookAtX = 0.0;
+    qreal lookAtY = 1.45;
+    qreal lookAtZ = 1.8;
+    QString lookCharacterId; // Explicit link to CharacterDefinition.id for §17 Look version tracking
 };
 
 struct Panel3DCamera
@@ -211,6 +242,7 @@ struct Panel3DCamera
     qreal targetOffsetX = 0.0;
     qreal targetOffsetY = 0.0;
     qreal targetOffsetZ = 0.0;
+    qreal rollDeg = 0.0;
 };
 
 struct PanelLtSettings
@@ -236,6 +268,40 @@ struct PanelLtSettings
     bool enableFaceSdf = true;
     bool enableHairAngelRing = true;
     int backdropMode = 0; // 0=PaperWhite, 1=MangaSky, 2=ShojoSakura, 3=NoirVignette, 4=CyberHorizon
+    QString speedlinesFocusBone = QStringLiteral("head");
+    bool ssaa2x = false;
+    qreal betaNuriThreshold = 0.14;
+    int weatherMode = 0; // 0=None, 1=MangaRain, 2=SakuraPetals, 3=EmbersSparks, 4=NoirBlinds
+    bool enableStudioAo = false;
+    qreal inkWeightModulation = 0.0;
+    bool enableJoltPhysics = false;
+    bool enableAnimeNprV5 = false;
+    bool enableDualQuatSkinning = false;
+};
+
+struct StagePropItem
+{
+    QString id;
+    QString propKey; // e.g. "katana", "classroom_desk"
+    QString characterId; // owning character when attached to socketBone; empty for free-standing
+    QString socketBone = QStringLiteral("floor"); // "floor" (free-standing), "rightHand", "leftHand", "head", "back", or canonical bone
+    QVector3D gripOffset = QVector3D(0.0f, 0.0f, 0.0f); // local offset in socket bone space (meters)
+    QVector3D worldPos = QVector3D(0.0f, 0.0f, 0.0f); // world anchor when socketBone is floor
+    qreal yawDeg = 0.0;
+    qreal pitchDeg = 0.0;
+    qreal rollDeg = 0.0;
+    qreal scale = 1.0;
+    bool floorSnap = true;
+};
+
+struct StageSetPreset
+{
+    QString id;
+    QString name;
+    QList<StagePropItem> props;
+    qreal lightYawDeg = 38.0;
+    qreal lightPitchDeg = 32.0;
+    int backdropMode = 0;
 };
 
 struct PanelScene3D
@@ -255,6 +321,8 @@ struct PanelScene3D
     qreal windStrength = 0.45;
     qreal windAzimuthDeg = 45.0;
     qreal windGustPhase = 0.0;
+    bool overrideStylePack = false;
+    QList<StagePropItem> props;
 };
 
 struct PanelNode
@@ -478,6 +546,9 @@ enum class LayerBlendMode
     Exclusion
 };
 
+QString layerBlendModeName(LayerBlendMode mode);
+LayerBlendMode layerBlendModeFromName(const QString &name, LayerBlendMode fallback = LayerBlendMode::Normal);
+
 struct LayerNode
 {
     QString name;
@@ -487,6 +558,25 @@ struct LayerNode
     bool locked = false;
     QString groupName;
     int sortOrder = 0;
+    QString id;
+    QString layerGroupId;
+    bool clipped = false;
+    bool lockTransparency = false;
+    QString maskBlobId;
+    QString rasterImagePath;
+    QString aiProvenanceTag;
+    QString rasterPanelId;
+};
+
+struct LayerGroup
+{
+    QString id;
+    QString name;
+    bool visible = true;
+    qreal opacity = 1.0;
+    LayerBlendMode blendMode = LayerBlendMode::Normal;
+    bool collapsed = false;
+    QString parentGroupId;
 };
 
 struct PerspectiveRulerConfig
@@ -514,6 +604,7 @@ struct PageNode
     QList<StrokeNode> looseStrokes;
     QList<SpeechBalloonNode> looseBalloons;
     PerspectiveRulerConfig perspectiveRuler;
+    QList<LayerGroup> layerGroups;
 };
 
 enum class CharacterApprovalState
@@ -555,6 +646,14 @@ struct CharacterVersion
     QString notes;
 };
 
+struct CharacterLookSnapshot
+{
+    QString versionTag;
+    QJsonObject lookJson;
+    QDateTime createdAt;
+    QString notes;
+};
+
 struct CharacterDefinition
 {
     QString id;
@@ -574,6 +673,7 @@ struct CharacterDefinition
     QString source;
     QString tags;
     QString vrmFilePath;
+    QList<CharacterLookSnapshot> lookHistory;
 };
 
 using CharacterCard = CharacterDefinition;
@@ -747,6 +847,9 @@ struct StudioViewState
     qreal canvasRotation = 0.0;
     bool canvasFlippedH = false;
     bool canvasFlippedV = false;
+    bool softProofCmyk = false;
+    bool gamutWarning = false;
+    QString softProofIccPath;
 };
 
 enum class ExportFormat
@@ -754,7 +857,8 @@ enum class ExportFormat
     Png,
     Pdf,
     Tiff,
-    Psd
+    Psd,
+    Jpeg
 };
 
 enum class ColorMode
@@ -778,6 +882,7 @@ struct ExportProfile
     bool exportAllPages = true;
     QList<int> selectedPageIndices;
     QString outputDirectory;
+    QString outputFileName;
 };
 
 struct ExportPreflightResult
@@ -791,6 +896,7 @@ struct ExportPreflightResult
     int panelsWithNoObjects = 0;
     int balloonsWithEmptyText = 0;
     bool textNotBurned = false;
+    int balloonsOverflowing = 0;
 };
 
 struct DocumentStats
@@ -833,6 +939,64 @@ struct StyleFormPack
     QString defaultTextStyleId;
 };
 
+struct PageSpec
+{
+    qreal trimWidthMm = 127.0;
+    qreal trimHeightMm = 182.0;
+    qreal bleedMm = 3.0;
+    qreal safeMarginMm = 5.0;
+    bool includeBleedCanvas = false;
+    bool showCropMarks = false;
+    bool showPageNumbers = false;
+    QString runningHeader;
+};
+
+/* Wave 24A: MangaMind Persistent World State (Characters, Locations, Facts, Timeline, Opt-in Feedback) */
+struct WorldCharacterState
+{
+    QString characterId;
+    QString displayName;
+    QString canonicalVrmUri;
+    QString activeLocationId;
+    QString spatialZone = QStringLiteral("center");
+    QString emotionalState = QStringLiteral("determined");
+    QString poseState = QStringLiteral("Hero Confident");
+    QString holdingPropKey;
+    QStringList persistentTraits;
+};
+
+struct WorldLocationState
+{
+    QString locationId;
+    QString displayName;
+    QString stageSetKey = QStringLiteral("detective_office");
+    QString timeOfDay = QStringLiteral("Night");
+    QString lightingMood = QStringLiteral("Noir Detective");
+    int weatherMode = 0;
+    QStringList activeFacts;
+};
+
+struct WorldTimelineEvent
+{
+    QString id;
+    int pageIndex = 0;
+    int panelIndex = 0;
+    QString locationId;
+    QString summary;
+    QStringList mutatedFacts;
+};
+
+struct WorldStateGraph
+{
+    QString storyArcTitle;
+    QString activeLocationId;
+    QList<WorldCharacterState> characters;
+    QList<WorldLocationState> locations;
+    QList<WorldTimelineEvent> timeline;
+    bool optInFeedbackEnabled = false;
+    int recordedFeedbackCount = 0;
+};
+
 struct ProjectDocument
 {
     QString title;
@@ -853,6 +1017,9 @@ struct ProjectDocument
     QList<ExportProfile> exportProfiles;
     ReadingDirection readingDirection = ReadingDirection::Rtl;
     StyleFormPack styleFormPack;
+    int schemaVersion = 2;
+    PageSpec pageSpec;
+    WorldStateGraph worldState;
 };
 
 ProjectDocument makeDefaultProjectDocument();

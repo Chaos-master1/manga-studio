@@ -29,6 +29,7 @@ public:
     int stitchedHeightPx() const { return m_stitchedHeightPx; }
     int estimatedReadSeconds() const { return m_estimatedReadSeconds; }
     int sliceCount() const { return m_sliceCount; }
+    QList<int> sliceCutEndPositions800() const { return m_sliceCutEndPositions800; }
     QImage stripImageWithGuides() const;
 
 private Q_SLOTS:
@@ -45,6 +46,7 @@ private:
 
     QImage m_mobileStrip;
     QList<int> m_sliceCutYMobilePx;
+    QList<int> m_sliceCutEndPositions800;
     int m_stitchedHeightPx = 0;
     int m_estimatedReadSeconds = 0;
     int m_sliceCount = 0;

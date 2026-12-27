@@ -21,6 +21,7 @@ public:
 
     void load();
     void clear();
+    void copyStylesFrom(const BalloonStyleLibrary &other) { m_styles = other.m_styles; }
 
     int count() const { return m_styles.size(); }
     const QList<BalloonStyle> &all() const { return m_styles; }

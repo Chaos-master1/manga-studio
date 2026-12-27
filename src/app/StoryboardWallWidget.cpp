@@ -102,7 +102,14 @@ void StoryboardWallWidget::setContext(StudioSession *session, Panel3DManager *ma
 void StoryboardWallWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    rebuildThumbnails();
+    constexpr int kCardW = 236;
+    const int availW = std::max(
+        kCardW + 32,
+        std::max(width(), m_scroll && m_scroll->viewport() ? m_scroll->viewport()->width() : 0));
+    const int cols = std::clamp((availW - 24) / (kCardW + 16), 1, 5);
+    if (cols != m_lastColumnCount) {
+        rebuildThumbnails();
+    }
 }
 
 void StoryboardWallWidget::showEvent(QShowEvent *event)
@@ -137,6 +144,7 @@ void StoryboardWallWidget::rebuildThumbnails()
         kCardW + 32,
         std::max(width(), m_scroll && m_scroll->viewport() ? m_scroll->viewport()->width() : 0));
     const int kCols = std::clamp((availW - 24) / (kCardW + 16), 1, 5);
+    m_lastColumnCount = kCols;
     for (int c = 0; c <= 6; ++c) {
         m_grid->setColumnStretch(c, 0);
     }

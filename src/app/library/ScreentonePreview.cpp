@@ -11,7 +11,15 @@ namespace {
 
 void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal density, qreal angleDeg, qreal scale, const QColor &color)
 {
+    if (r.width() < 1.0 || r.height() < 1.0) {
+        return;
+    }
+    const int rw = qMax(1, static_cast<int>(r.width()));
+    const int rh = qMax(1, static_cast<int>(r.height()));
     const int cellPx = qMax(8, static_cast<int>(20 * scale));
+    const qreal diagPad = (std::abs(angleDeg) > 0.1) ? (std::hypot(r.width(), r.height()) * 0.5) : 0.0;
+    const QRectF pr = r.adjusted(-diagPad, -diagPad, diagPad, diagPad);
+    QRandomGenerator detRng(0xC0FFEEu);
     p.save();
     p.setClipRect(r);
     p.translate(r.center());
@@ -26,8 +34,8 @@ void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal
 
     switch (pattern) {
         case ScreentonePattern::Dots: {
-            for (int y = static_cast<int>(r.top()) - cellPx; y < r.bottom() + cellPx; y += cellPx) {
-                for (int x = static_cast<int>(r.left()) - cellPx; x < r.right() + cellPx; x += cellPx) {
+            for (int y = static_cast<int>(pr.top()) - cellPx; y < pr.bottom() + cellPx; y += cellPx) {
+                for (int x = static_cast<int>(pr.left()) - cellPx; x < pr.right() + cellPx; x += cellPx) {
                     const qreal radius = cellPx * 0.35 * density;
                     p.setBrush(dot);
                     p.drawEllipse(QPointF(x, y), radius, radius);
@@ -38,19 +46,19 @@ void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal
         case ScreentonePattern::Hatch: {
             p.setPen(QPen(dot, qMax(1.0, cellPx * 0.20)));
             const int spacing = qMax(3, static_cast<int>(cellPx * 0.6 * (1.0 - density * 0.5 + 0.5)));
-            for (int y = static_cast<int>(r.top()) - cellPx; y < r.bottom() + cellPx; y += spacing) {
-                p.drawLine(QPointF(r.left() - cellPx, y), QPointF(r.right() + cellPx, y));
+            for (int y = static_cast<int>(pr.top()) - cellPx; y < pr.bottom() + cellPx; y += spacing) {
+                p.drawLine(QPointF(pr.left() - cellPx, y), QPointF(pr.right() + cellPx, y));
             }
             break;
         }
         case ScreentonePattern::CrossHatch: {
             p.setPen(QPen(dot, qMax(1.0, cellPx * 0.20)));
             const int spacing = qMax(3, static_cast<int>(cellPx * 0.6 * (1.0 - density * 0.5 + 0.5)));
-            for (int y = static_cast<int>(r.top()) - cellPx; y < r.bottom() + cellPx; y += spacing) {
-                p.drawLine(QPointF(r.left() - cellPx, y), QPointF(r.right() + cellPx, y));
+            for (int y = static_cast<int>(pr.top()) - cellPx; y < pr.bottom() + cellPx; y += spacing) {
+                p.drawLine(QPointF(pr.left() - cellPx, y), QPointF(pr.right() + cellPx, y));
             }
-            for (int x = static_cast<int>(r.left()) - cellPx; x < r.right() + cellPx; x += spacing) {
-                p.drawLine(QPointF(x, r.top() - cellPx), QPointF(x, r.bottom() + cellPx));
+            for (int x = static_cast<int>(pr.left()) - cellPx; x < pr.right() + cellPx; x += spacing) {
+                p.drawLine(QPointF(x, pr.top() - cellPx), QPointF(x, pr.bottom() + cellPx));
             }
             break;
         }
@@ -58,8 +66,8 @@ void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal
             const int n = static_cast<int>(r.width() * r.height() * density * 0.04);
             p.setBrush(dot);
             for (int i = 0; i < n; ++i) {
-                const qreal x = r.left() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.width()));
-                const qreal y = r.top() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.height()));
+                const qreal x = r.left() + detRng.bounded(rw);
+                const qreal y = r.top() + detRng.bounded(rh);
                 p.drawEllipse(QPointF(x, y), 0.6, 0.6);
             }
             break;
@@ -150,8 +158,8 @@ void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal
             p.setBrush(dot);
             const int n = static_cast<int>(r.width() * r.height() * density * 0.01);
             for (int i = 0; i < n; ++i) {
-                const qreal x = r.left() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.width()));
-                const qreal y = r.top() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.height()));
+                const qreal x = r.left() + detRng.bounded(rw);
+                const qreal y = r.top() + detRng.bounded(rh);
                 p.drawEllipse(QPointF(x, y), 0.8, 0.8);
             }
             break;
@@ -182,9 +190,9 @@ void paintPattern(QPainter &p, const QRectF &r, ScreentonePattern pattern, qreal
             p.setPen(Qt::NoPen);
             const int n = static_cast<int>(r.width() * r.height() * density * 0.005);
             for (int i = 0; i < n; ++i) {
-                const qreal x = r.left() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.width()));
-                const qreal y = r.top() + (QRandomGenerator::global()->bounded(RAND_MAX) % static_cast<int>(r.height()));
-                const qreal sz = 2.0 + (QRandomGenerator::global()->bounded(RAND_MAX) % 6) * density;
+                const qreal x = r.left() + detRng.bounded(rw);
+                const qreal y = r.top() + detRng.bounded(rh);
+                const qreal sz = 2.0 + detRng.bounded(6) * density;
                 p.drawEllipse(QPointF(x, y), sz, sz);
             }
             break;
@@ -232,12 +240,20 @@ void ScreentonePreview::paintEvent(QPaintEvent *event)
         p.drawRect(bg.adjusted(2, 2, -2, -2));
     }
 
-    const QRectF body = bg.adjusted(6, 16, -6, -6);
+    const QRectF body = bg.adjusted(4.0, 4.0, -4.0, -24.0);
     paintPattern(p, body, m_style.pattern, m_style.density, m_style.angle, m_style.scale, QColor(m_style.color));
 
+    /* Crisp dark Obsidian footer bar so every screentone label is 100% legible over dense/dark patterns */
+    const QRectF footer(1.0, bg.height() - 23.0, bg.width() - 2.0, 22.0);
+    p.fillRect(footer, QColor(QStringLiteral("#181c24")));
+    p.setPen(QPen(QColor(QStringLiteral("#2a3242")), 1.0));
+    p.drawLine(footer.topLeft(), footer.topRight());
+
     QFont f = p.font();
-    f.setPointSize(qMax(7, qMin(10, static_cast<int>(bg.height() * 0.10))));
+    f.setPointSize(8);
+    f.setBold(true);
     p.setFont(f);
-    p.setPen(QColor("#1d1a16"));
-    p.drawText(bg.adjusted(6, 2, -6, -2), Qt::AlignTop | Qt::AlignHCenter | Qt::TextWordWrap, m_style.name);
+    p.setPen(QColor(QStringLiteral("#eef1f6")));
+    const QString label = QFontMetrics(f).elidedText(m_style.name, Qt::ElideRight, qRound(footer.width()) - 10);
+    p.drawText(footer.adjusted(5.0, 0.0, -5.0, 0.0), Qt::AlignCenter, label);
 }

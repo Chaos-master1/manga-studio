@@ -64,7 +64,7 @@ void PanelTemplatePreview::paintEvent(QPaintEvent *event)
     painter.drawRect(rect().adjusted(0, 0, -1, -1));
 
     constexpr qreal padding = 8.0;
-    const QRectF pageRect = rect().adjusted(padding, padding + 16, -padding, -padding - 14);
+    const QRectF pageRect = rect().adjusted(padding, 25.0, -padding, -22.0);
     painter.fillRect(pageRect, QColor("#fcfbf7"));
     QPen pagePen(QColor("#2f241c"), 2);
     painter.setPen(pagePen);
@@ -76,19 +76,28 @@ void PanelTemplatePreview::paintEvent(QPaintEvent *event)
         painter.setFont(font);
         painter.setPen(QColor("#7f6b56"));
         painter.drawText(pageRect, Qt::AlignCenter, "(empty)");
-        return;
-    }
-
-    QPen panelPen(QColor("#2f241c"), 1);
-    painter.setPen(panelPen);
-    painter.setBrush(Qt::NoBrush);
-    for (const PanelTemplatePanel &panel : m_template.panels) {
-        const QRectF panelRect(
-            pageRect.left() + panel.normalizedRect.left() * pageRect.width(),
-            pageRect.top() + panel.normalizedRect.top() * pageRect.height(),
-            panel.normalizedRect.width() * pageRect.width(),
-            panel.normalizedRect.height() * pageRect.height());
-        painter.drawRect(panelRect);
+    } else {
+        QPen panelPen(QColor("#2f241c"), 1.2);
+        painter.setPen(panelPen);
+        painter.setBrush(Qt::NoBrush);
+        QFont numFont = painter.font();
+        numFont.setPointSize(7);
+        numFont.setBold(true);
+        for (int pi = 0; pi < m_template.panels.size(); ++pi) {
+            const PanelTemplatePanel &panel = m_template.panels[pi];
+            const QRectF panelRect(
+                pageRect.left() + panel.normalizedRect.left() * pageRect.width(),
+                pageRect.top() + panel.normalizedRect.top() * pageRect.height(),
+                panel.normalizedRect.width() * pageRect.width(),
+                panel.normalizedRect.height() * pageRect.height());
+            painter.setPen(panelPen);
+            painter.drawRect(panelRect);
+            if (panelRect.width() >= 18.0 && panelRect.height() >= 14.0) {
+                painter.setFont(numFont);
+                painter.setPen(QColor(100, 108, 124, 190));
+                painter.drawText(panelRect, Qt::AlignCenter, QString::number(pi + 1));
+            }
+        }
     }
 
     QFont titleFont = painter.font();
@@ -96,17 +105,19 @@ void PanelTemplatePreview::paintEvent(QPaintEvent *event)
     titleFont.setBold(true);
     painter.setFont(titleFont);
     painter.setPen(QColor("#fff6dd"));
-    painter.drawText(QRectF(0, 0, width(), 18), Qt::AlignCenter, m_template.name);
+    const QString titleText = QFontMetrics(titleFont).elidedText(m_template.name, Qt::ElideRight, width() - 10);
+    painter.drawText(QRectF(5, 3, width() - 10, 20), Qt::AlignCenter, titleText);
 
     QFont captionFont = painter.font();
     captionFont.setPointSize(7);
     captionFont.setBold(false);
     painter.setFont(captionFont);
-    painter.setPen(QColor("#a3a3a3"));
-    const QString caption = QStringLiteral("%1  -  %2 panels")
+    painter.setPen(QColor("#bcc6d8"));
+    const QString caption = QStringLiteral("%1 · %2p")
         .arg(m_template.category)
         .arg(m_template.panels.size());
-    painter.drawText(QRectF(0, height() - 14, width(), 14), Qt::AlignCenter, caption);
+    const QString elidedCap = QFontMetrics(captionFont).elidedText(caption, Qt::ElideRight, width() - 10);
+    painter.drawText(QRectF(5, height() - 20, width() - 10, 18), Qt::AlignCenter, elidedCap);
 }
 
 void PanelTemplatePreview::mousePressEvent(QMouseEvent *event)

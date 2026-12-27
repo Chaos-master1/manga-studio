@@ -25,7 +25,7 @@ public:
         m_preview = new CastPreview(this);
         m_preview->setEntry(entry);
         m_preview->setGeometry(8, 8, 152, 100);
-        m_label = new QLabel(entry.name, this);
+        m_label = new QLabel(this);
         m_label->setGeometry(8, 112, 152, 18);
         m_label->setAlignment(Qt::AlignCenter);
         m_label->setStyleSheet("color: #eef1f6; background: transparent; border: none;");
@@ -33,6 +33,8 @@ public:
         f.setPointSize(9);
         f.setBold(true);
         m_label->setFont(f);
+        m_label->setText(QFontMetrics(f).elidedText(entry.name, Qt::ElideRight, 148));
+        m_label->setToolTip(entry.name);
         m_category = new QLabel(entry.category, this);
         m_category->setGeometry(8, 130, 152, 16);
         m_category->setAlignment(Qt::AlignCenter);
@@ -68,7 +70,9 @@ CastDialog::CastDialog(CastLibrary *library, QWidget *parent)
     m_search->setClearButtonEnabled(true);
     m_category = new QComboBox(this);
     m_category->addItem("All roles");
-    for (const auto &c : m_library->categories()) m_category->addItem(c);
+    if (m_library) {
+        for (const auto &c : m_library->categories()) m_category->addItem(c);
+    }
 
     topRow->addWidget(m_search, 1);
     topRow->addWidget(m_category);
@@ -106,7 +110,7 @@ CastDialog::CastDialog(CastLibrary *library, QWidget *parent)
 
 const CastLibraryEntry *CastDialog::selectedEntry() const
 {
-    if (!m_hasSelection) return nullptr;
+    if (!m_hasSelection || !m_library) return nullptr;
     return m_library->byId(m_selectedId);
 }
 
@@ -118,8 +122,10 @@ void CastDialog::rebuildGrid()
     while (m_grid->count() > 0) {
         auto *it = m_grid->takeAt(0);
         if (it->widget()) it->widget()->deleteLater();
+        delete it;
     }
     m_cards.clear();
+    if (!m_library) return;
     const QString cat = m_category->currentIndex() == 0 ? QString() : m_category->currentText();
     const auto entries = m_library->search(m_search->text(), cat);
     int row = 0, col = 0;
@@ -139,7 +145,7 @@ void CastDialog::rebuildGrid()
 
 bool CastDialog::eventFilter(QObject *obj, QEvent *event)
 {
-    auto *card = static_cast<CastCard *>(obj);
+    auto *card = dynamic_cast<CastCard *>(obj);
     if (!card) return QDialog::eventFilter(obj, event);
     if (event->type() == QEvent::MouseButtonPress) {
         auto *me = static_cast<QMouseEvent *>(event);

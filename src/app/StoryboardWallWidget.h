@@ -32,4 +32,5 @@ private:
     QScrollArea *m_scroll = nullptr;
     QWidget *m_gridHost = nullptr;
     QGridLayout *m_grid = nullptr;
+    int m_lastColumnCount = -1;
 };

@@ -14,6 +14,8 @@ struct StudioBootstrapState
     QString projectRootPath;
     int sessionVersion = 0;
     QString savedAt;
+    bool recoveredCorruptSession = false;
+    QStringList missingOrCorruptBlobs;
 };
 
 QJsonObject serializeDocument(const ProjectDocument &document);
@@ -24,7 +26,7 @@ SnapshotManifest deserializeSnapshotManifest(const QJsonObject &json);
 class ProjectStore
 {
 public:
-    ProjectStore();
+    explicit ProjectStore(const QString &projectRootDir = QString());
 
     StudioBootstrapState ensureStudioSession(bool prefer3DStarter = false) const;
     QString blobsRootPath() const;
@@ -64,12 +66,14 @@ public:
 
     bool saveSnapshotManifest(const SnapshotManifest &manifest, QString *errorMessage = nullptr) const;
     bool loadSnapshotManifest(SnapshotManifest *outManifest, QString *errorMessage = nullptr) const;
+    bool hasNewerAutosave(qint64 *ageSeconds, const QString &referenceFilePath) const;
 
-    static constexpr int currentSessionVersion() { return 1; }
+    static constexpr int currentSessionVersion() { return 2; }
     static constexpr int maxSnapshotRetained() { return 10; }
     static constexpr int maxAutosaveRotations() { return 5; }
 
 private:
+    QString m_projectRootOverride;
     QString appProjectsRootPath() const;
     QString defaultProjectRootPath() const;
     bool ensureProjectFolders(QString *errorMessage = nullptr) const;

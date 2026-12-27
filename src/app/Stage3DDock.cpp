@@ -1,7 +1,9 @@
 #include "Stage3DDock.h"
+#include "CharacterForgeDialog.h"
 #include "CrowCharProfile.h"
 #include "Panel3DManager.h"
 #include "StudioSession.h"
+#include "../render3d/AnimeCharacterBuilder.h"
 #include "../render3d/GizmoController.h"
 #include "../render3d/PoseEngine.h"
 #include "../render3d/Stage3DRhiViewport.h"
@@ -10,6 +12,8 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileDialog>
@@ -27,6 +31,8 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSignalBlocker>
+#include <QUuid>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -53,6 +59,7 @@ bool queryBoneGizmoState(
     const PanelScene3D &scene,
     Panel3DManager &mgr,
     const QString &boneName,
+    int charIndex,
     float aspect,
     Render3D::CameraMatrices &outCam,
     float &outFovDeg,
@@ -64,15 +71,17 @@ bool queryBoneGizmoState(
         return false;
     }
     const std::vector<Render3D::PosedCharacterInstance> instances = Panel3DManager::toRenderInstances(scene, mgr);
-    if (instances.empty() || !instances[0].model || !instances[0].model->valid) {
+    const size_t ci = (charIndex >= 0 && static_cast<size_t>(charIndex) < instances.size())
+        ? static_cast<size_t>(charIndex) : static_cast<size_t>(0);
+    if (instances.empty() || !instances[ci].model || !instances[ci].model->valid) {
         return false;
     }
     const Render3D::Camera3DParams camParams = Panel3DManager::toRenderCamera(scene.camera);
     outFovDeg = camParams.fovDeg;
     outCam = Render3D::PoseEngine::computeCameraMatrices(instances, camParams, aspect);
 
-    const Render3D::EvaluatedCharacter eval = Render3D::PoseEngine::evaluateCharacter(instances[0]);
-    const auto &map = instances[0].model->humanoid.boneNameToNodeIndex;
+    const Render3D::EvaluatedCharacter eval = Render3D::PoseEngine::evaluateCharacter(instances[ci]);
+    const auto &map = instances[ci].model->humanoid.boneNameToNodeIndex;
     const int nodeIdx = map.value(boneName, -1);
     if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= eval.nodeWorldMatrices.size()) {
         return false;
@@ -81,7 +90,7 @@ bool queryBoneGizmoState(
     outPos = bm.column(3).toVector3D();
     outWorldRot = rotationFromMatrixCol3(bm);
 
-    const int parentIdx = instances[0].model->nodes[static_cast<size_t>(nodeIdx)].parentIndex;
+    const int parentIdx = instances[ci].model->nodes[static_cast<size_t>(nodeIdx)].parentIndex;
     if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < eval.nodeWorldMatrices.size()) {
         outParentRot = rotationFromMatrixCol3(eval.nodeWorldMatrices[static_cast<size_t>(parentIdx)]);
     } else {
@@ -154,6 +163,52 @@ void Stage3DPreviewWidget::refreshPreview()
     update();
 }
 
+void Stage3DPreviewWidget::setTargetCharacterIndex(int idx)
+{
+    m_targetCharIndex = std::max(0, idx);
+    update();
+}
+
+bool Stage3DPreviewWidget::applyBoneQuaternionDelta(
+    PanelScene3D &scene, int charIndex, const QString &boneName, const QQuaternion &deltaLocal)
+{
+    if (charIndex < 0 || charIndex >= scene.characters.size()) return false;
+    if (boneName.trimmed().isEmpty() || boneName == QLatin1String("Off")) return false;
+    if (deltaLocal.isNull()) return false;
+    const QQuaternion cur = scene.characters[charIndex].boneQuaternions.value(boneName, QQuaternion());
+    const QQuaternion next = (deltaLocal.normalized() * cur.normalized()).normalized();
+    if (next.isNull() || !std::isfinite(next.scalar())) return false;
+    scene.characters[charIndex].boneQuaternions.insert(boneName, next);
+    return true;
+}
+
+bool Stage3DPreviewWidget::applyIkTargetDelta(
+    PanelScene3D &scene, int charIndex, const QString &ikBoneName, const QVector3D &deltaWorld, Panel3DManager *mgr)
+{
+    if (charIndex < 0 || charIndex >= scene.characters.size()) return false;
+    const QString b = ikBoneName.trimmed();
+    if (b != QLatin1String("leftHand") && b != QLatin1String("rightHand")
+        && b != QLatin1String("leftFoot") && b != QLatin1String("rightFoot")) {
+        return false;
+    }
+    Panel3DCharacter &ch = scene.characters[charIndex];
+    QVector3D curTarget;
+    if (ch.ikTargets.contains(b)) {
+        curTarget = ch.ikTargets.value(b);
+    } else if (mgr) {
+        const auto instances = Panel3DManager::toRenderInstances(scene, *mgr);
+        if (static_cast<size_t>(charIndex) < instances.size() && instances[static_cast<size_t>(charIndex)].model) {
+            const Render3D::EvaluatedCharacter ev = Render3D::PoseEngine::evaluateCharacter(instances[static_cast<size_t>(charIndex)]);
+            const int bIdx = instances[static_cast<size_t>(charIndex)].model->humanoid.boneNameToNodeIndex.value(b, -1);
+            if (bIdx >= 0 && static_cast<size_t>(bIdx) < ev.nodeWorldMatrices.size()) {
+                curTarget = ev.nodeWorldMatrices[static_cast<size_t>(bIdx)].column(3).toVector3D();
+            }
+        }
+    }
+    ch.ikTargets.insert(b, curTarget + deltaWorld);
+    return true;
+}
+
 void Stage3DPreviewWidget::setActiveGizmoBone(const QString &boneName)
 {
     m_activeGizmoBone = boneName.isEmpty() ? QStringLiteral("Off") : boneName;
@@ -203,12 +258,13 @@ void Stage3DPreviewWidget::paintEvent(QPaintEvent *event)
 
     QElapsedTimer timer;
     timer.start();
-    const int w = std::max(128, width());
-    const int h = std::max(128, height());
+    const int w = std::max(128, qRound(width() * std::max<qreal>(1.0, devicePixelRatioF())));
+    const int h = std::max(128, qRound(height() * std::max<qreal>(1.0, devicePixelRatioF())));
     const Render3D::LtRenderOutput out = m_panel3DManager->renderPanelScene(panel->scene3d, w, h, false);
     m_lastRenderMs = timer.elapsed();
 
     if (out.success && !out.compositePreview.isNull()) {
+        const qreal dpr = std::max<qreal>(1.0, devicePixelRatioF());
         const QImage &img = out.compositePreview;
         const QSize fitted = img.size().scaled(size(), Qt::KeepAspectRatio);
         const QRect targetRect(
@@ -216,7 +272,11 @@ void Stage3DPreviewWidget::paintEvent(QPaintEvent *event)
             (height() - fitted.height()) / 2,
             fitted.width(),
             fitted.height());
+        Q_UNUSED(dpr);
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         painter.drawImage(targetRect, img);
+        painter.restore();
         painter.setPen(QPen(QColor(180, 176, 168), 1));
         painter.drawRect(targetRect.adjusted(0, 0, -1, -1));
     } else {
@@ -234,7 +294,7 @@ void Stage3DPreviewWidget::paintEvent(QPaintEvent *event)
         QVector3D bonePos;
         QQuaternion boneRot, parentRot;
         const float aspect = static_cast<float>(std::max(1, width())) / static_cast<float>(std::max(1, height()));
-        if (queryBoneGizmoState(panel->scene3d, *m_panel3DManager, m_activeGizmoBone, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
+        if (queryBoneGizmoState(panel->scene3d, *m_panel3DManager, m_activeGizmoBone, m_targetCharIndex, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
             m_gizmo->setViewportSize(std::max(1, width()), std::max(1, height()));
             m_gizmo->setCamera(cam, fovDeg);
             m_gizmo->setTargetTransform(bonePos, boneRot);
@@ -292,12 +352,21 @@ void Stage3DPreviewWidget::mousePressEvent(QMouseEvent *event)
     m_lastHoverPos = event->position();
 
     if (event->button() == Qt::LeftButton && m_gizmo && m_panel3DManager && m_activeGizmoBone != QLatin1String("Off")) {
+        /* Wave 17: Live 2-Bone IK Drag Mode when bone starts with "IK: " */
+        if (m_activeGizmoBone.startsWith(QLatin1String("IK: "))) {
+            m_gizmoDragging = true;
+            m_lastPos = event->pos();
+            setCursor(Qt::SizeAllCursor);
+            m_session->captureUndoPoint(QStringLiteral("Drag 2-Bone IK Target"));
+            update();
+            return;
+        }
         Render3D::CameraMatrices cam;
         float fovDeg = 35.0f;
         QVector3D bonePos;
         QQuaternion boneRot, parentRot;
         const float aspect = static_cast<float>(std::max(1, width())) / static_cast<float>(std::max(1, height()));
-        if (queryBoneGizmoState(panel->scene3d, *m_panel3DManager, m_activeGizmoBone, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
+        if (queryBoneGizmoState(panel->scene3d, *m_panel3DManager, m_activeGizmoBone, m_targetCharIndex, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
             m_gizmo->setViewportSize(std::max(1, width()), std::max(1, height()));
             m_gizmo->setCamera(cam, fovDeg);
             m_gizmo->setTargetTransform(bonePos, boneRot);
@@ -331,13 +400,29 @@ void Stage3DPreviewWidget::mouseMoveEvent(QMouseEvent *event)
 
     if (m_gizmoDragging && m_session && m_panel3DManager && m_gizmo && m_activeGizmoBone != QLatin1String("Off")) {
         PanelScene3D scene = m_session->activePanel3DScene();
+        if (scene.enabled && m_activeGizmoBone.startsWith(QLatin1String("IK: "))) {
+            const QPoint dPx = event->pos() - m_lastPos;
+            m_lastPos = event->pos();
+            const QString ikBone = m_activeGizmoBone.mid(4).trimmed();
+            const float sens = 0.0045f * static_cast<float>(std::max(0.5, scene.camera.distance));
+            const float yawRad = qDegreesToRadians(static_cast<float>(scene.camera.yawDeg));
+            const QVector3D camRight(std::cos(yawRad), 0.0f, -std::sin(yawRad));
+            const QVector3D deltaWorld = camRight * (static_cast<float>(dPx.x()) * sens)
+                + QVector3D(0.0f, -static_cast<float>(dPx.y()) * sens, 0.0f);
+            if (applyIkTargetDelta(scene, m_targetCharIndex, ikBone, deltaWorld, m_panel3DManager)) {
+                m_session->updateActivePanel3DScene(scene, false);
+                update();
+                Q_EMIT sceneInteracted();
+            }
+            return;
+        }
         if (scene.enabled) {
             Render3D::CameraMatrices cam;
             float fovDeg = 35.0f;
             QVector3D bonePos;
             QQuaternion boneRot, parentRot;
             const float aspect = static_cast<float>(std::max(1, width())) / static_cast<float>(std::max(1, height()));
-            if (queryBoneGizmoState(scene, *m_panel3DManager, m_activeGizmoBone, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
+            if (queryBoneGizmoState(scene, *m_panel3DManager, m_activeGizmoBone, m_targetCharIndex, aspect, cam, fovDeg, bonePos, boneRot, parentRot)) {
                 m_gizmo->setViewportSize(std::max(1, width()), std::max(1, height()));
                 m_gizmo->setCamera(cam, fovDeg);
                 QQuaternion newWorldRot;
@@ -349,33 +434,7 @@ void Stage3DPreviewWidget::mouseMoveEvent(QMouseEvent *event)
                     if (scene.characters.isEmpty()) {
                         scene.characters.append(Panel3DCharacter());
                     }
-                    if (scene.renderState == PanelRenderState::Baked) {
-                        scene.renderState = PanelRenderState::Live;
-                    }
-                    auto &rots = scene.characters[0].boneRotations;
-                    int foundIdx = -1;
-                    for (int i = 0; i < rots.size(); ++i) {
-                        if (rots[i].boneName == m_activeGizmoBone) {
-                            foundIdx = i;
-                            break;
-                        }
-                    }
-                    if (foundIdx < 0) {
-                        Panel3DBoneRotation nb;
-                        nb.boneName = m_activeGizmoBone;
-                        rots.append(nb);
-                        foundIdx = rots.size() - 1;
-                    }
-                    const QQuaternion curQ = QQuaternion::fromEulerAngles(
-                        static_cast<float>(rots[foundIdx].pitchDeg),
-                        static_cast<float>(rots[foundIdx].yawDeg),
-                        static_cast<float>(rots[foundIdx].rollDeg));
-                    const QQuaternion nextQ = (deltaLocal * curQ).normalized();
-                    float p = 0.0f, y = 0.0f, r = 0.0f;
-                    nextQ.getEulerAngles(&p, &y, &r);
-                    rots[foundIdx].pitchDeg = std::clamp(static_cast<double>(p), -160.0, 160.0);
-                    rots[foundIdx].yawDeg = std::clamp(static_cast<double>(y), -160.0, 160.0);
-                    rots[foundIdx].rollDeg = std::clamp(static_cast<double>(r), -160.0, 160.0);
+                    applyBoneQuaternionDelta(scene, m_targetCharIndex, m_activeGizmoBone, deltaLocal);
                     m_session->updateActivePanel3DScene(scene, false);
                     update();
                     Q_EMIT sceneInteracted();
@@ -396,9 +455,6 @@ void Stage3DPreviewWidget::mouseMoveEvent(QMouseEvent *event)
     PanelScene3D scene = m_session->activePanel3DScene();
     if (!scene.enabled) {
         return;
-    }
-    if (scene.renderState == PanelRenderState::Baked) {
-        scene.renderState = PanelRenderState::Live;
     }
 
     const QPoint delta = event->pos() - m_lastPos;
@@ -444,16 +500,15 @@ void Stage3DPreviewWidget::wheelEvent(QWheelEvent *event)
     if (!scene.enabled) {
         return;
     }
-    if (scene.renderState == PanelRenderState::Baked) {
-        scene.renderState = PanelRenderState::Live;
-    }
     const qreal steps = event->angleDelta().y() / 120.0;
     if (std::abs(steps) < 0.01) {
         return;
     }
+    m_session->captureUndoPoint(QStringLiteral("Zoom 3D Camera"));
     scene.camera.distance = std::clamp(scene.camera.distance * std::pow(0.90, steps), 0.40, 8.0);
     m_session->updateActivePanel3DScene(scene, false);
-    update();
+    refreshPreview();
+    Q_EMIT sceneInteracted();
     event->accept();
 }
 
@@ -542,25 +597,46 @@ void Stage3DDock::buildUi()
     sceneRow1->addWidget(m_loadVrmBtn);
     stageLay->addLayout(sceneRow1);
 
-    auto *sceneRow2 = new QHBoxLayout();
-    m_mannequinBtn = new QPushButton(QStringLiteral("Mannequin"), stageBody);
+    auto *sceneRow2a = new QHBoxLayout();
+    m_animeBuilderBtn = new QPushButton(QStringLiteral("Character Forge..."), stageBody);
+    m_animeBuilderBtn->setObjectName(QStringLiteral("stage3dAnimeBuilderBtn"));
     m_twoCharBtn = new QPushButton(QStringLiteral("2-Char Scene"), stageBody);
+    sceneRow2a->addWidget(m_animeBuilderBtn);
+    sceneRow2a->addWidget(m_twoCharBtn);
+    stageLay->addLayout(sceneRow2a);
+
+    auto *sceneRow2b = new QHBoxLayout();
+    m_mannequinBtn = new QPushButton(QStringLiteral("Mannequin"), stageBody);
     m_reverseShotBtn = new QPushButton(QStringLiteral("Shot-Rev-Shot"), stageBody);
-    sceneRow2->addWidget(m_mannequinBtn);
-    sceneRow2->addWidget(m_twoCharBtn);
-    sceneRow2->addWidget(m_reverseShotBtn);
-    stageLay->addLayout(sceneRow2);
+    sceneRow2b->addWidget(m_mannequinBtn);
+    sceneRow2b->addWidget(m_reverseShotBtn);
+    stageLay->addLayout(sceneRow2b);
 
     auto *propGroup = new QGroupBox(QStringLiteral("Built-In 3D Props"), stageBody);
     auto *propRow = new QHBoxLayout(propGroup);
     m_propCombo = new QComboBox(propGroup);
+    m_propCombo->setObjectName(QStringLiteral("stage3dPropCombo"));
     for (const QString &key : Render3D::StagePropFactory::availablePropKeys()) {
         m_propCombo->addItem(Render3D::StagePropFactory::displayNameForKey(key), key);
     }
     m_stagePropBtn = new QPushButton(QStringLiteral("Stage Prop"), propGroup);
+    m_stagePropBtn->setObjectName(QStringLiteral("stage3dStagePropBtn"));
     propRow->addWidget(m_propCombo, 1);
     propRow->addWidget(m_stagePropBtn);
     stageLay->addWidget(propGroup);
+
+    auto *setGroup = new QGroupBox(QStringLiteral("3D Manga Stage Sets (Architecture)"), stageBody);
+    auto *setRow = new QHBoxLayout(setGroup);
+    m_stageSetCombo = new QComboBox(setGroup);
+    m_stageSetCombo->setObjectName(QStringLiteral("stage3dStageSetCombo"));
+    for (const QString &key : Render3D::StagePropFactory::availableStageSetKeys()) {
+        m_stageSetCombo->addItem(Render3D::StagePropFactory::displayNameForSetKey(key), key);
+    }
+    m_loadStageSetBtn = new QPushButton(QStringLiteral("Load 3D Set"), setGroup);
+    m_loadStageSetBtn->setObjectName(QStringLiteral("stage3dLoadSetBtn"));
+    setRow->addWidget(m_stageSetCombo, 1);
+    setRow->addWidget(m_loadStageSetBtn);
+    stageLay->addWidget(setGroup);
 
     auto *camGroup = new QGroupBox(QStringLiteral("Camera / Bone Gizmo"), stageBody);
     auto *camForm = new QFormLayout(camGroup);
@@ -580,11 +656,29 @@ void Stage3DDock::buildUi()
         QStringLiteral("rightUpperArm"),
         QStringLiteral("rightLowerArm"),
         QStringLiteral("leftUpperLeg"),
-        QStringLiteral("rightUpperLeg")
+        QStringLiteral("rightUpperLeg"),
+        QStringLiteral("leftHand"),
+        QStringLiteral("rightHand"),
+        QStringLiteral("IK: rightHand"),
+        QStringLiteral("IK: leftHand"),
+        QStringLiteral("IK: rightFoot"),
+        QStringLiteral("IK: leftFoot")
     });
+    m_targetCharCombo = new QComboBox(camGroup);
+    m_targetCharCombo->setObjectName(QStringLiteral("stage3dTargetCharacterCombo"));
+    m_cameraRollSpin = new QDoubleSpinBox(camGroup);
+    m_cameraRollSpin->setObjectName(QStringLiteral("stage3dCameraRollSpin"));
+    m_cameraRollSpin->setRange(-45.0, 45.0);
+    m_cameraRollSpin->setSingleStep(1.0);
+    m_cameraRollSpin->setSuffix(QStringLiteral("°"));
+    camForm->addRow(QStringLiteral("Target Character"), m_targetCharCombo);
     camForm->addRow(QStringLiteral("Camera Framing"), m_cameraCombo);
+    camForm->addRow(QStringLiteral("Dutch Roll"), m_cameraRollSpin);
     camForm->addRow(QStringLiteral("Character Yaw"), m_charYawSlider);
     camForm->addRow(QStringLiteral("Bone Gizmo"), m_gizmoBoneCombo);
+    m_syncRulerBtn = new QPushButton(QStringLiteral("Sync 2D Perspective Ruler to 3D Camera"), camGroup);
+    m_syncRulerBtn->setObjectName(QStringLiteral("stage3dSyncRulerBtn"));
+    camForm->addRow(m_syncRulerBtn);
     stageLay->addWidget(camGroup);
 
     m_zeroCopyCheck = new QCheckBox(QStringLiteral("Zero-Copy QRhiViewport (D3D11)"), stageBody);
@@ -617,6 +711,12 @@ void Stage3DDock::buildUi()
     poseForm->addRow(QStringLiteral("Right Hand"), m_rightHandPoseCombo);
     poseForm->addRow(QStringLiteral("Expression"), m_exprCombo);
     poseForm->addRow(QStringLiteral("Expr Strength"), m_exprWeightSlider);
+    m_pinFeetCheck = new QCheckBox(QStringLiteral("Pin Feet to Floor (2-Bone IK)"), poseGroup);
+    m_pinFeetCheck->setObjectName(QStringLiteral("stage3dPinFeetCheck"));
+    poseForm->addRow(m_pinFeetCheck);
+    m_ozzLookAtCheck = new QCheckBox(QStringLiteral("Head Look-At Target (ozz IK)"), poseGroup);
+    m_ozzLookAtCheck->setObjectName(QStringLiteral("stage3dOzzLookAtCheck"));
+    poseForm->addRow(m_ozzLookAtCheck);
     poseLay->addWidget(poseGroup);
 
     auto *windGroup = new QGroupBox(QStringLiteral("Hair & Cloth Wind Physics (SpringBone)"), poseBody);
@@ -674,6 +774,10 @@ void Stage3DDock::buildUi()
     m_loadCrowCharBtn = new QPushButton(QStringLiteral("Load .crowchar..."), lookGroup);
     charBtnRow->addWidget(m_saveCrowCharBtn);
     charBtnRow->addWidget(m_loadCrowCharBtn);
+    m_updateLookBtn = new QPushButton(QStringLiteral("Migrate to Latest Look"), lookGroup);
+    m_updateLookBtn->setObjectName(QStringLiteral("stage3dMigrateLookBtn"));
+    m_updateLookBtn->setEnabled(false);
+    lookLayout->addRow(QStringLiteral("Look Version"), m_updateLookBtn);
 
     lookLayout->addRow(QStringLiteral("Hair Dye Color"), m_hairTintBtn);
     lookLayout->addRow(QStringLiteral("Hair Dye Strength"), m_hairTintStrengthSpin);
@@ -749,22 +853,61 @@ void Stage3DDock::buildUi()
         QStringLiteral("Noir Vignette"),
         QStringLiteral("Cyber Horizon")
     });
+    m_lightingMoodCombo = new QComboBox(ltGroup);
+    m_lightingMoodCombo->setObjectName(QStringLiteral("stage3dLightingMoodCombo"));
+    m_lightingMoodCombo->addItem(QStringLiteral("Custom Lighting"));
+    m_lightingMoodCombo->addItems(Render3D::PoseEngine::availableLightingMoods());
+    m_ssaa2xCheck = new QCheckBox(QStringLiteral("2x Supersampled Ink (SSAA)"), ltGroup);
+    m_ssaa2xCheck->setObjectName(QStringLiteral("stage3dSsaa2xCheck"));
+    m_studioAoCheck = new QCheckBox(QStringLiteral("Studio GTAO && Variable G-Pen Ink"), ltGroup);
+    m_studioAoCheck->setObjectName(QStringLiteral("stage3dStudioAoCheck"));
+    m_joltPhysicsCheck = new QCheckBox(QStringLiteral("Jolt Physics Hair/Cloth"), ltGroup);
+    m_joltPhysicsCheck->setObjectName(QStringLiteral("stage3dJoltPhysicsCheck"));
+    m_animeNprV5Check = new QCheckBox(QStringLiteral("Anime NPR v5.0 (Hair Shadow && Depth Rim)"), ltGroup);
+    m_animeNprV5Check->setObjectName(QStringLiteral("stage3dAnimeNprV5Check"));
+    m_dqsCheck = new QCheckBox(QStringLiteral("Dual-Quaternion Skinning (Zero Joint Collapse)"), ltGroup);
+    m_dqsCheck->setObjectName(QStringLiteral("stage3dDqsCheck"));
+    m_extractVectorInkBtn = new QPushButton(QStringLiteral("Extract 3D -> Vector Ink"), ltGroup);
+    m_extractVectorInkBtn->setObjectName(QStringLiteral("stage3dExtractVectorInkBtn"));
+    m_betaNuriSpin = new QDoubleSpinBox(ltGroup);
+    m_betaNuriSpin->setObjectName(QStringLiteral("stage3dBetaNuriSpin"));
+    m_betaNuriSpin->setRange(0.0, 0.45);
+    m_betaNuriSpin->setSingleStep(0.02);
+    m_betaNuriSpin->setValue(0.14);
+    m_weatherCombo = new QComboBox(ltGroup);
+    m_weatherCombo->setObjectName(QStringLiteral("stage3dWeatherCombo"));
+    m_weatherCombo->addItems({
+        QStringLiteral("Off"),
+        QStringLiteral("Manga Rain"),
+        QStringLiteral("Sakura Petals"),
+        QStringLiteral("Embers / Sparks"),
+        QStringLiteral("Noir Venetian Blinds")
+    });
     m_faceSdfCheck = new QCheckBox(QStringLiteral("Anime Face SDF Shading"), ltGroup);
     m_angelRingCheck = new QCheckBox(QStringLiteral("Hair Angel-Ring Specular"), ltGroup);
 
     ltForm->addRow(QStringLiteral("Style"), m_ltStyleCombo);
+    ltForm->addRow(QStringLiteral("Lighting Mood"), m_lightingMoodCombo);
     ltForm->addRow(QStringLiteral("Light Yaw"), m_lightYawSlider);
     ltForm->addRow(QStringLiteral("Light Pitch"), m_lightPitchSlider);
     ltForm->addRow(QStringLiteral("Line Width"), m_lineThicknessSpin);
     ltForm->addRow(QStringLiteral("Tone Bands"), m_toneBandsSpin);
     ltForm->addRow(QStringLiteral("Tone Density"), m_densitySpin);
     ltForm->addRow(QStringLiteral("Dot Pitch (px)"), m_pitchPxSpin);
+    ltForm->addRow(QStringLiteral("Beta-Nuri Cut"), m_betaNuriSpin);
     ltForm->addRow(QStringLiteral("Depth Fog"), m_depthFogSpin);
     ltForm->addRow(QStringLiteral("Crosshatch"), m_crosshatchSpin);
     ltForm->addRow(QStringLiteral("Foreshorten Lie"), m_foreshortenSpin);
     ltForm->addRow(QStringLiteral("3D Speedlines"), m_speedlinesCombo);
     ltForm->addRow(QStringLiteral("Speedline Strength"), m_speedlinesStrengthSpin);
+    ltForm->addRow(QStringLiteral("Weather / Atmo FX"), m_weatherCombo);
     ltForm->addRow(QStringLiteral("Backdrop"), m_backdropCombo);
+    ltForm->addRow(m_ssaa2xCheck);
+    ltForm->addRow(m_studioAoCheck);
+    ltForm->addRow(m_joltPhysicsCheck);
+    ltForm->addRow(m_animeNprV5Check);
+    ltForm->addRow(m_dqsCheck);
+    ltForm->addRow(m_extractVectorInkBtn);
     ltForm->addRow(m_hullCheck);
     ltForm->addRow(m_rimKnockoutCheck);
     ltForm->addRow(m_shadowsCheck);
@@ -780,9 +923,11 @@ void Stage3DDock::buildUi()
         m_stylePackCombo->addItem(sp.name, sp.id);
     }
     m_stylePackLockCheck = new QCheckBox(QStringLiteral("Lock Chapter Style Automatically"), packGroup);
+    m_overrideStylePackCheck = new QCheckBox(QStringLiteral("Override Pack on Active Panel"), packGroup);
     m_applyStylePackBtn = new QPushButton(QStringLiteral("Apply Pack to Chapter"), packGroup);
     packForm->addRow(QStringLiteral("Genre Pack"), m_stylePackCombo);
     packForm->addRow(m_stylePackLockCheck);
+    packForm->addRow(m_overrideStylePackCheck);
     packForm->addRow(m_applyStylePackBtn);
     ltLay->addWidget(packGroup);
 
@@ -790,18 +935,28 @@ void Stage3DDock::buildUi()
     m_bakeBtn = new QPushButton(QStringLiteral("Freeze to Raster (Bake)"), ltBody);
     m_bakeBtn->setProperty("accent", true);
     m_liveBtn = new QPushButton(QStringLiteral("Return to Live 3D"), ltBody);
+    m_diffOverlayBtn = new QPushButton(QStringLiteral("Diff Preview"), ltBody);
+    m_diffOverlayBtn->setCheckable(true);
+    m_diffOverlayBtn->setToolTip(QStringLiteral("Compare old Baked 3D pixels (Cyan) vs new Live 3D pose/camera (Magenta) before re-baking (§22)."));
     bakeRow->addWidget(m_bakeBtn);
     bakeRow->addWidget(m_liveBtn);
+    bakeRow->addWidget(m_diffOverlayBtn);
+    connect(m_diffOverlayBtn, &QPushButton::toggled, this, &Stage3DDock::diffOverlayToggled);
     ltLay->addLayout(bakeRow);
     ltLay->addStretch(1);
 
     /* Signal connections */
     connect(m_enableBtn, &QPushButton::clicked, this, &Stage3DDock::handleToggle3D);
     connect(m_loadVrmBtn, &QPushButton::clicked, this, &Stage3DDock::handleLoadVrm);
+    connect(m_animeBuilderBtn, &QPushButton::clicked, this, &Stage3DDock::handleAnimeBuilder);
     connect(m_mannequinBtn, &QPushButton::clicked, this, &Stage3DDock::handleUseMannequin);
     connect(m_twoCharBtn, &QPushButton::clicked, this, &Stage3DDock::handleTwoCharStaging);
     connect(m_reverseShotBtn, &QPushButton::clicked, this, &Stage3DDock::handleShotReverseShot);
+    connect(m_syncRulerBtn, &QPushButton::clicked, this, &Stage3DDock::handleSyncPerspectiveRuler);
+    connect(m_pinFeetCheck, &QCheckBox::toggled, this, &Stage3DDock::handlePoseOrExprChanged);
+    connect(m_ozzLookAtCheck, &QCheckBox::toggled, this, &Stage3DDock::handlePoseOrExprChanged);
     connect(m_stagePropBtn, &QPushButton::clicked, this, &Stage3DDock::handleStageProp);
+    connect(m_loadStageSetBtn, &QPushButton::clicked, this, &Stage3DDock::handleLoadStageSet);
     connect(m_gizmoBoneCombo, &QComboBox::currentTextChanged, this, [this](const QString &bone) {
         if (m_preview) {
             m_preview->setActiveGizmoBone(bone);
@@ -817,9 +972,38 @@ void Stage3DDock::buildUi()
     bindCoalescedSlider(m_windStrengthSlider, &Stage3DDock::handleWindChanged);
     bindCoalescedSlider(m_windAzimuthSlider, &Stage3DDock::handleWindChanged);
     connect(m_applyStylePackBtn, &QPushButton::clicked, this, &Stage3DDock::handleApplyStyleFormPack);
+    connect(m_stylePackLockCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_session) return;
+        StyleFormPack sp = m_session->activeStyleFormPack();
+        if (sp.locked == checked) return;
+        sp.locked = checked;
+        m_session->applyStyleFormPack(sp, true);
+    });
+    connect(m_overrideStylePackCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!m_session) return;
+        PanelScene3D s = m_session->activePanel3DScene();
+        if (!s.enabled || s.overrideStylePack == checked) return;
+        s.overrideStylePack = checked;
+        applySceneUpdate(s, true);
+    });
     connect(m_cameraCombo, &QComboBox::currentTextChanged, this, &Stage3DDock::handleCameraPresetChanged);
+    connect(m_cameraRollSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleCameraRollChanged);
+    connect(m_targetCharCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx < 0) return;
+        if (m_preview) m_preview->setTargetCharacterIndex(idx);
+        syncFromSession();
+    });
 
     connect(m_ltStyleCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_lightingMoodCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &Stage3DDock::handleLightingMoodChanged);
+    connect(m_ssaa2xCheck, &QCheckBox::toggled, this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_studioAoCheck, &QCheckBox::toggled, this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_joltPhysicsCheck, &QCheckBox::toggled, this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_animeNprV5Check, &QCheckBox::toggled, this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_dqsCheck, &QCheckBox::toggled, this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_extractVectorInkBtn, &QPushButton::clicked, this, &Stage3DDock::handleExtractVectorInk);
+    connect(m_betaNuriSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleLtSettingsChanged);
+    connect(m_weatherCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &Stage3DDock::handleLtSettingsChanged);
     bindCoalescedSlider(m_lightYawSlider, &Stage3DDock::handleLtSettingsChanged);
     bindCoalescedSlider(m_lightPitchSlider, &Stage3DDock::handleLtSettingsChanged);
     connect(m_lineThicknessSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleLtSettingsChanged);
@@ -850,6 +1034,17 @@ void Stage3DDock::buildUi()
     connect(m_outlineScaleSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleLookChanged);
     connect(m_saveCrowCharBtn, &QPushButton::clicked, this, &Stage3DDock::handleSaveCrowChar);
     connect(m_loadCrowCharBtn, &QPushButton::clicked, this, &Stage3DDock::handleLoadCrowChar);
+    if (m_updateLookBtn) {
+        connect(m_updateLookBtn, &QPushButton::clicked, this, [this]() {
+            if (!m_session) return;
+            const PanelScene3D s = m_session->activePanel3DScene();
+            if (!s.enabled) return;
+            if (m_session->migratePanelCharacterLook(selectedCharacterIndex(s), QString())) {
+                syncFromSession();
+                if (m_preview) m_preview->refreshPreview();
+            }
+        });
+    }
     connect(m_zeroCopyCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (m_preview) {
             m_preview->setZeroCopyEnabled(checked);
@@ -871,12 +1066,28 @@ void Stage3DDock::syncFromSession()
     m_enableBtn->setEnabled(hasPanel);
     m_enableBtn->setText(enabled ? QStringLiteral("Disable 3D") : QStringLiteral("Enable 3D Stage"));
     m_loadVrmBtn->setEnabled(hasPanel);
+    if (m_animeBuilderBtn) m_animeBuilderBtn->setEnabled(hasPanel);
     m_mannequinBtn->setEnabled(hasPanel);
     m_twoCharBtn->setEnabled(hasPanel);
     m_reverseShotBtn->setEnabled(enabled);
+    if (m_syncRulerBtn) m_syncRulerBtn->setEnabled(enabled);
+    if (m_pinFeetCheck) m_pinFeetCheck->setEnabled(enabled);
+    if (m_ozzLookAtCheck) m_ozzLookAtCheck->setEnabled(enabled);
     if (m_stagePropBtn) {
         m_stagePropBtn->setEnabled(hasPanel);
     }
+    if (m_loadStageSetBtn) {
+        m_loadStageSetBtn->setEnabled(hasPanel);
+    }
+    if (m_lightingMoodCombo) m_lightingMoodCombo->setEnabled(enabled);
+    if (m_ssaa2xCheck) m_ssaa2xCheck->setEnabled(enabled);
+    if (m_studioAoCheck) m_studioAoCheck->setEnabled(enabled);
+    if (m_joltPhysicsCheck) m_joltPhysicsCheck->setEnabled(enabled);
+    if (m_animeNprV5Check) m_animeNprV5Check->setEnabled(enabled);
+    if (m_dqsCheck) m_dqsCheck->setEnabled(enabled);
+    if (m_extractVectorInkBtn) m_extractVectorInkBtn->setEnabled(enabled);
+    if (m_betaNuriSpin) m_betaNuriSpin->setEnabled(enabled);
+    if (m_weatherCombo) m_weatherCombo->setEnabled(enabled);
     m_poseCombo->setEnabled(enabled);
     m_leftHandPoseCombo->setEnabled(enabled);
     m_rightHandPoseCombo->setEnabled(enabled);
@@ -884,6 +1095,8 @@ void Stage3DDock::syncFromSession()
     m_windStrengthSlider->setEnabled(enabled);
     m_windAzimuthSlider->setEnabled(enabled);
     m_cameraCombo->setEnabled(enabled);
+    if (m_cameraRollSpin) m_cameraRollSpin->setEnabled(enabled);
+    if (m_targetCharCombo) m_targetCharCombo->setEnabled(enabled);
     m_exprCombo->setEnabled(enabled);
     m_gizmoBoneCombo->setEnabled(enabled);
     m_exprWeightSlider->setEnabled(enabled);
@@ -917,8 +1130,19 @@ void Stage3DDock::syncFromSession()
     m_outlineScaleSpin->setEnabled(enabled);
     m_saveCrowCharBtn->setEnabled(enabled);
     m_loadCrowCharBtn->setEnabled(enabled);
-    m_bakeBtn->setEnabled(enabled && panel->scene3d.renderState != PanelRenderState::Baked);
-    m_liveBtn->setEnabled(enabled && panel->scene3d.renderState == PanelRenderState::Baked);
+    if (m_updateLookBtn) m_updateLookBtn->setEnabled(false);
+    const bool isBaked = enabled && panel->scene3d.renderState == PanelRenderState::Baked;
+    const bool isStale = enabled && Panel3DManager::isBakeStale(panel->scene3d);
+    m_bakeBtn->setEnabled(enabled && (!isBaked || isStale));
+    m_bakeBtn->setText(isStale ? QStringLiteral("Re-bake (Stale)") : QStringLiteral("Freeze to Raster (Bake)"));
+    m_liveBtn->setEnabled(isBaked);
+    if (m_diffOverlayBtn) {
+        m_diffOverlayBtn->setEnabled(isBaked);
+        if (!isBaked && m_diffOverlayBtn->isChecked()) {
+            m_diffOverlayBtn->setChecked(false);
+        }
+    }
+    if (m_overrideStylePackCheck) m_overrideStylePackCheck->setEnabled(enabled);
 
     if (!enabled) {
         m_statusLabel->setText(hasPanel
@@ -930,14 +1154,44 @@ void Stage3DDock::syncFromSession()
     }
 
     const PanelScene3D &s = panel->scene3d;
-    const Panel3DCharacter lead = s.characters.isEmpty() ? Panel3DCharacter() : s.characters[0];
+    if (m_targetCharCombo) {
+        const int prevTarget = m_preview ? m_preview->targetCharacterIndex() : 0;
+        const QSignalBlocker bTc(m_targetCharCombo);
+        m_targetCharCombo->clear();
+        for (int ci = 0; ci < s.characters.size(); ++ci) {
+            const Panel3DCharacter &c = s.characters[ci];
+            const QString label = c.displayName.isEmpty()
+                ? (c.vrmFilePath.startsWith(QLatin1String("builtin://prop/"))
+                    ? QFileInfo(c.vrmFilePath).fileName()
+                    : QStringLiteral("Character %1").arg(ci + 1))
+                : c.displayName;
+            m_targetCharCombo->addItem(QStringLiteral("%1. %2").arg(ci + 1).arg(label), ci);
+        }
+        const int safeIdx = std::clamp(prevTarget, 0, std::max(0, static_cast<int>(s.characters.size()) - 1));
+        m_targetCharCombo->setCurrentIndex(s.characters.isEmpty() ? -1 : safeIdx);
+        if (m_preview) m_preview->setTargetCharacterIndex(s.characters.isEmpty() ? 0 : safeIdx);
+    }
+    if (m_cameraRollSpin) {
+        const QSignalBlocker brs(m_cameraRollSpin);
+        m_cameraRollSpin->setValue(s.camera.rollDeg);
+    }
+    const int leadIdx = selectedCharacterIndex(s);
+    const Panel3DCharacter lead = s.characters.isEmpty() ? Panel3DCharacter() : s.characters[leadIdx];
     const QString path = lead.vrmFilePath.trimmed().isEmpty() ? QStringLiteral("builtin://mannequin") : lead.vrmFilePath;
     const QString dispModel = (path == QLatin1String("builtin://mannequin")) ? path : QFileInfo(path).fileName();
 
+    QString stateDesc = panelRenderStateName(s.renderState);
+    if (isStale) stateDesc += QStringLiteral(" — Stale Bake — Update");
+    if (s.overrideStylePack) stateDesc += QStringLiteral(" [Override Pack]");
     m_statusLabel->setText(QStringLiteral("%1 | State: %2 | Chars: %3")
                                .arg(panel->label,
-                                    panelRenderStateName(s.renderState),
+                                    stateDesc,
                                     QString::number(std::max<qsizetype>(1, s.characters.size()))));
+    if (m_updateLookBtn && m_session) {
+        const bool hasNewer = CrowCharProfile::hasNewerLookVersion(m_session->document(), lead);
+        m_updateLookBtn->setEnabled(hasNewer);
+        m_updateLookBtn->setText(hasNewer ? QStringLiteral("Update Look Available — Migrate") : QStringLiteral("Look Up to Date"));
+    }
     m_modelLabel->setText(QStringLiteral("Model: %1").arg(dispModel));
 
     const QSignalBlocker b1(m_poseCombo);
@@ -969,6 +1223,16 @@ void Stage3DDock::syncFromSession()
     const QSignalBlocker b20(m_speedlinesCombo);
     const QSignalBlocker b21(m_speedlinesStrengthSpin);
     const QSignalBlocker b21b(m_backdropCombo);
+    const QSignalBlocker b21c(m_ssaa2xCheck);
+    const QSignalBlocker b21ao(m_studioAoCheck);
+    const QSignalBlocker b21jp(m_joltPhysicsCheck);
+    const QSignalBlocker b21npr(m_animeNprV5Check);
+    const QSignalBlocker b21dqs(m_dqsCheck);
+    const QSignalBlocker b21ozz(m_ozzLookAtCheck);
+    const QSignalBlocker b21pf(m_pinFeetCheck);
+    const QSignalBlocker b21d(m_betaNuriSpin);
+    const QSignalBlocker b21e(m_weatherCombo);
+    const QSignalBlocker b21lm(m_lightingMoodCombo);
     const QSignalBlocker b22(m_faceSdfCheck);
     const QSignalBlocker b23(m_angelRingCheck);
     const QSignalBlocker b24(m_vrmaScrubSlider);
@@ -988,10 +1252,19 @@ void Stage3DDock::syncFromSession()
         if (spIdx >= 0) m_stylePackCombo->setCurrentIndex(spIdx);
         m_stylePackLockCheck->setChecked(sp.locked);
     }
+    if (m_overrideStylePackCheck) {
+        const QSignalBlocker bOv(m_overrideStylePackCheck);
+        m_overrideStylePackCheck->setChecked(s.overrideStylePack);
+    }
     m_cameraCombo->setCurrentText(s.camera.preset);
     m_exprCombo->setCurrentText(lead.expressionPreset);
     m_exprWeightSlider->setValue(qRound(lead.expressionWeight * 100.0));
     m_charYawSlider->setValue(qRound(lead.yawDeg));
+    if (m_lightingMoodCombo) {
+        m_lightingMoodCombo->setCurrentIndex(0);
+    }
+    if (m_pinFeetCheck) m_pinFeetCheck->setChecked(lead.pinFeetToFloor);
+    if (m_ozzLookAtCheck) m_ozzLookAtCheck->setChecked(lead.enableHeadLookAt);
     m_ltStyleCombo->setCurrentIndex(std::clamp(s.lt.styleMode, 0, 2));
     m_lightYawSlider->setValue(qRound(s.lt.lightYawDeg));
     m_lightPitchSlider->setValue(qRound(s.lt.lightPitchDeg));
@@ -1005,6 +1278,13 @@ void Stage3DDock::syncFromSession()
     m_speedlinesCombo->setCurrentIndex(std::clamp(s.lt.speedlinesMode, 0, 3));
     m_speedlinesStrengthSpin->setValue(s.lt.speedlinesStrength);
     m_backdropCombo->setCurrentIndex(std::clamp(s.lt.backdropMode, 0, 4));
+    m_ssaa2xCheck->setChecked(s.lt.ssaa2x);
+    m_studioAoCheck->setChecked(s.lt.enableStudioAo);
+    m_joltPhysicsCheck->setChecked(s.lt.enableJoltPhysics);
+    m_animeNprV5Check->setChecked(s.lt.enableAnimeNprV5);
+    if (m_dqsCheck) m_dqsCheck->setChecked(s.lt.enableDualQuatSkinning);
+    m_betaNuriSpin->setValue(s.lt.betaNuriThreshold);
+    m_weatherCombo->setCurrentIndex(std::clamp(s.lt.weatherMode, 0, 4));
     m_hullCheck->setChecked(s.lt.invertHullOutline);
     m_rimKnockoutCheck->setChecked(s.lt.rimWhiteKnockout);
     m_shadowsCheck->setChecked(s.lt.shadowsEnabled);
@@ -1032,6 +1312,15 @@ void Stage3DDock::syncFromSession()
     if (m_preview) {
         m_preview->refreshPreview();
     }
+}
+
+int Stage3DDock::selectedCharacterIndex(const PanelScene3D &s) const
+{
+    if (s.characters.isEmpty()) return 0;
+    const int idx = m_targetCharCombo && m_targetCharCombo->currentIndex() >= 0
+        ? m_targetCharCombo->currentIndex()
+        : (m_preview ? m_preview->targetCharacterIndex() : 0);
+    return std::clamp(idx, 0, static_cast<int>(s.characters.size()) - 1);
 }
 
 void Stage3DDock::applySceneUpdate(const PanelScene3D &scene, bool pushUndo)
@@ -1080,6 +1369,37 @@ void Stage3DDock::handleUseMannequin()
     m_session->enable3DOnActivePanel(QStringLiteral("builtin://mannequin"));
 }
 
+void Stage3DDock::handleSyncPerspectiveRuler()
+{
+    if (!m_session || !m_panel3DManager) return;
+    m_session->syncPerspectiveRulerTo3DCamera(m_panel3DManager);
+}
+
+void Stage3DDock::handleAnimeBuilder()
+{
+    if (!m_session) return;
+    PanelScene3D curScene = m_session->activePanel3DScene();
+    const int ci = selectedCharacterIndex(curScene);
+    const QString existingUri = (!curScene.characters.isEmpty() && ci < curScene.characters.size())
+        ? curScene.characters[ci].vrmFilePath : QString();
+    Render3D::AnimeParametricParams params = Render3D::AnimeCharacterBuilder::isAnimeBuiltinUri(existingUri)
+        ? Render3D::AnimeCharacterBuilder::fromUri(existingUri)
+        : Render3D::AnimeCharacterBuilder::presetParams(QStringLiteral("shonen_hero"));
+
+    CharacterForgeDialog dlg(m_panel3DManager, params, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const Render3D::AnimeParametricParams forged = dlg.resultParams();
+    const QString uri = Render3D::AnimeCharacterBuilder::toUri(forged);
+    if (!curScene.enabled || curScene.characters.isEmpty()) {
+        m_session->enable3DOnActivePanel(uri);
+    } else {
+        curScene.characters[ci].vrmFilePath = uri;
+        curScene.characters[ci].displayName = QStringLiteral("Anime (%1)").arg(forged.presetName);
+        applySceneUpdate(curScene, true);
+    }
+}
+
 void Stage3DDock::handleTwoCharStaging()
 {
     if (!m_session) return;
@@ -1101,44 +1421,92 @@ void Stage3DDock::handleStageProp()
     if (!m_session || !m_propCombo) return;
     const QString propKey = m_propCombo->currentData().toString();
     if (propKey.isEmpty()) return;
-    const QString propPath = QStringLiteral("builtin://prop/") + propKey;
 
     PanelScene3D s = m_session->activePanel3DScene();
-    if (!s.enabled || s.characters.isEmpty()) {
-        m_session->enable3DOnActivePanel(propPath);
-        syncFromSession();
-        return;
+    if (!s.enabled) {
+        m_session->enable3DOnActivePanel(QStringLiteral("builtin://mannequin"));
+        s = m_session->activePanel3DScene();
     }
 
-    Panel3DCharacter propChar;
-    propChar.id = QStringLiteral("prop-%1").arg(propKey);
-    propChar.displayName = Render3D::StagePropFactory::displayNameForKey(propKey);
-    propChar.vrmFilePath = propPath;
+    StagePropItem p;
+    p.id = QStringLiteral("prop-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
+    p.propKey = propKey;
     if (propKey == QLatin1String("katana")) {
-        propChar.posX = 0.24;
-        propChar.posY = 0.86;
-        propChar.posZ = 0.36;
-        propChar.yawDeg = -32.0;
-    } else if (propKey == QLatin1String("rooftop_fence") || propKey == QLatin1String("torii_gate") || propKey == QLatin1String("city_blocks")) {
-        propChar.posZ = -0.65;
+        p.socketBone = QStringLiteral("rightHand");
+        p.characterId = s.characters.isEmpty() ? QString() : s.characters[selectedCharacterIndex(s)].id;
+        p.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
     } else {
-        propChar.posX = 0.48;
-        propChar.posZ = 0.10;
-    }
-
-    int existingPropIdx = -1;
-    for (int i = 0; i < s.characters.size(); ++i) {
-        if (s.characters[i].vrmFilePath.startsWith(QLatin1String("builtin://prop/"))) {
-            existingPropIdx = i;
-            break;
+        p.socketBone = QStringLiteral("floor");
+        p.floorSnap = true;
+        const int n = s.props.size();
+        if (propKey == QLatin1String("rooftop_fence") || propKey == QLatin1String("torii_gate") || propKey == QLatin1String("city_blocks") || propKey == QLatin1String("cyber_arch")) {
+            p.worldPos = QVector3D(0.0f, 0.0f, static_cast<float>(-0.85 - 0.35 * n));
+        } else {
+            p.worldPos = QVector3D(static_cast<float>(-0.6 + 0.55 * (n % 4)), 0.0f, static_cast<float>(0.25 + 0.12 * n));
         }
     }
-    if (existingPropIdx >= 0) {
-        s.characters[existingPropIdx] = propChar;
-    } else {
-        s.characters.append(propChar);
+    s.props.append(p);
+    applySceneUpdate(s, true);
+    syncFromSession();
+}
+
+void Stage3DDock::handleLoadStageSet()
+{
+    if (!m_session || !m_stageSetCombo) return;
+    const QString setKey = m_stageSetCombo->currentData().toString();
+    if (setKey.isEmpty()) return;
+
+    PanelScene3D s = m_session->activePanel3DScene();
+    if (!s.enabled) {
+        m_session->enable3DOnActivePanel(Render3D::AnimeCharacterBuilder::toUri(
+            Render3D::AnimeCharacterBuilder::presetParams(QStringLiteral("shonen_hero"))));
+        s = m_session->activePanel3DScene();
     }
-    s.renderState = PanelRenderState::Live;
+
+    /* Replace any previously staged full architectural set so sets don't overlap. */
+    for (int i = s.props.size() - 1; i >= 0; --i) {
+        if (s.props[i].propKey.startsWith(QLatin1String("set/"))) {
+            s.props.removeAt(i);
+        }
+    }
+
+    StagePropItem setProp;
+    setProp.id = QStringLiteral("set-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
+    setProp.propKey = QStringLiteral("set/") + setKey;
+    setProp.socketBone = QStringLiteral("floor");
+    setProp.floorSnap = false;
+    setProp.worldPos = QVector3D(0.0f, 0.0f, 0.0f);
+    s.props.append(setProp);
+    applySceneUpdate(s, true);
+    syncFromSession();
+}
+
+void Stage3DDock::handleLightingMoodChanged()
+{
+    if (!m_session || !m_lightingMoodCombo) return;
+    const int idx = m_lightingMoodCombo->currentIndex();
+    if (idx <= 0) return; // Index 0 = "Custom Lighting"
+    const QString mood = m_lightingMoodCombo->currentText();
+    PanelScene3D s = m_session->activePanel3DScene();
+    if (!s.enabled) return;
+
+    float yaw = static_cast<float>(s.lt.lightYawDeg);
+    float pitch = static_cast<float>(s.lt.lightPitchDeg);
+    float beta = static_cast<float>(s.lt.betaNuriThreshold);
+    float hatch = static_cast<float>(s.lt.crosshatchStrength);
+    int backdrop = s.lt.backdropMode;
+    int weather = s.lt.weatherMode;
+    bool rim = s.lt.rimWhiteKnockout;
+    if (!Render3D::PoseEngine::applyLightingMood(mood, yaw, pitch, beta, hatch, backdrop, weather, rim)) {
+        return;
+    }
+    s.lt.lightYawDeg = yaw;
+    s.lt.lightPitchDeg = pitch;
+    s.lt.betaNuriThreshold = beta;
+    s.lt.crosshatchStrength = hatch;
+    s.lt.backdropMode = backdrop;
+    s.lt.weatherMode = weather;
+    s.lt.rimWhiteKnockout = rim;
     applySceneUpdate(s, true);
     syncFromSession();
 }
@@ -1148,7 +1516,7 @@ void Stage3DDock::handleWindChanged()
     if (!m_session) return;
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
-    s.renderState = PanelRenderState::Live;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
     s.windEnabled = m_windEnableCheck && m_windEnableCheck->isChecked();
     s.windStrength = m_windStrengthSlider ? (m_windStrengthSlider->value() / 100.0) : 0.45;
     s.windAzimuthDeg = m_windAzimuthSlider ? static_cast<qreal>(m_windAzimuthSlider->value()) : 45.0;
@@ -1180,13 +1548,16 @@ void Stage3DDock::handlePoseOrExprChanged()
     if (s.characters.isEmpty()) {
         s.characters.append(Panel3DCharacter());
     }
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].posePreset = m_poseCombo->currentText();
-    if (m_leftHandPoseCombo) s.characters[0].handPoseLeft = m_leftHandPoseCombo->currentText();
-    if (m_rightHandPoseCombo) s.characters[0].handPoseRight = m_rightHandPoseCombo->currentText();
-    s.characters[0].expressionPreset = m_exprCombo->currentText();
-    s.characters[0].expressionWeight = m_exprWeightSlider->value() / 100.0;
-    s.characters[0].yawDeg = m_charYawSlider->value();
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    const int ciPose = selectedCharacterIndex(s);
+    s.characters[ciPose].posePreset = m_poseCombo->currentText();
+    if (m_leftHandPoseCombo) s.characters[ciPose].handPoseLeft = m_leftHandPoseCombo->currentText();
+    if (m_rightHandPoseCombo) s.characters[ciPose].handPoseRight = m_rightHandPoseCombo->currentText();
+    s.characters[ciPose].expressionPreset = m_exprCombo->currentText();
+    s.characters[ciPose].expressionWeight = m_exprWeightSlider->value() / 100.0;
+    s.characters[ciPose].yawDeg = m_charYawSlider->value();
+    if (m_pinFeetCheck) s.characters[ciPose].pinFeetToFloor = m_pinFeetCheck->isChecked();
+    if (m_ozzLookAtCheck) s.characters[ciPose].enableHeadLookAt = m_ozzLookAtCheck->isChecked();
     const bool pushUndo = (qobject_cast<QSlider *>(sender()) == nullptr);
     applySceneUpdate(s, pushUndo);
 }
@@ -1196,7 +1567,7 @@ void Stage3DDock::handleCameraPresetChanged()
     if (!m_session) return;
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
-    s.renderState = PanelRenderState::Live;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
     const Render3D::Camera3DParams defCam = Render3D::PoseEngine::presetCameraDefaults(m_cameraCombo->currentText());
     s.camera.preset = defCam.preset;
     s.camera.yawDeg = defCam.yawDeg;
@@ -1206,6 +1577,17 @@ void Stage3DDock::handleCameraPresetChanged()
     s.camera.targetOffsetX = 0.0;
     s.camera.targetOffsetY = 0.0;
     s.camera.targetOffsetZ = 0.0;
+    s.camera.rollDeg = defCam.rollDeg;
+    applySceneUpdate(s, true);
+    syncFromSession();
+}
+
+void Stage3DDock::handleCameraRollChanged()
+{
+    if (!m_session || !m_cameraRollSpin) return;
+    PanelScene3D s = m_session->activePanel3DScene();
+    if (!s.enabled || qAbs(s.camera.rollDeg - m_cameraRollSpin->value()) < 1e-6) return;
+    s.camera.rollDeg = m_cameraRollSpin->value();
     applySceneUpdate(s, true);
 }
 
@@ -1214,7 +1596,7 @@ void Stage3DDock::handleLtSettingsChanged()
     if (!m_session) return;
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
-    s.renderState = PanelRenderState::Live;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
     s.lt.styleMode = m_ltStyleCombo->currentIndex();
     s.lt.lightYawDeg = m_lightYawSlider->value();
     s.lt.lightPitchDeg = m_lightPitchSlider->value();
@@ -1228,6 +1610,14 @@ void Stage3DDock::handleLtSettingsChanged()
     s.lt.speedlinesMode = m_speedlinesCombo->currentIndex();
     s.lt.speedlinesStrength = m_speedlinesStrengthSpin->value();
     s.lt.backdropMode = std::clamp(m_backdropCombo->currentIndex(), 0, 4);
+    s.lt.ssaa2x = m_ssaa2xCheck && m_ssaa2xCheck->isChecked();
+    s.lt.enableStudioAo = m_studioAoCheck && m_studioAoCheck->isChecked();
+    s.lt.inkWeightModulation = s.lt.enableStudioAo ? 0.75 : 0.0;
+    s.lt.enableJoltPhysics = m_joltPhysicsCheck && m_joltPhysicsCheck->isChecked();
+    s.lt.enableAnimeNprV5 = m_animeNprV5Check && m_animeNprV5Check->isChecked();
+    s.lt.enableDualQuatSkinning = m_dqsCheck && m_dqsCheck->isChecked();
+    s.lt.betaNuriThreshold = m_betaNuriSpin ? m_betaNuriSpin->value() : 0.14;
+    s.lt.weatherMode = m_weatherCombo ? std::clamp(m_weatherCombo->currentIndex(), 0, 4) : 0;
     s.lt.invertHullOutline = m_hullCheck->isChecked();
     s.lt.rimWhiteKnockout = m_rimKnockoutCheck->isChecked();
     s.lt.shadowsEnabled = m_shadowsCheck->isChecked();
@@ -1265,6 +1655,17 @@ void Stage3DDock::handleReturnToLive()
     m_session->returnActivePanel3DToLive(m_panel3DManager);
 }
 
+void Stage3DDock::handleExtractVectorInk()
+{
+    if (!m_session || !m_panel3DManager) return;
+    QString summary;
+    const int added = m_session->extractActivePanel3DToVectorInk(m_panel3DManager, &summary);
+    if (m_statusLabel && !summary.isEmpty()) {
+        m_statusLabel->setText(summary);
+    }
+    (void)added;
+}
+
 void Stage3DDock::handleLoadVrma()
 {
     if (!m_session || !m_panel3DManager) return;
@@ -1282,9 +1683,10 @@ void Stage3DDock::handleLoadVrma()
         return;
     }
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].vrmaFilePath = file;
-    s.characters[0].vrmaTimeSec = 0.0;
+    const int ci = selectedCharacterIndex(s);
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    s.characters[ci].vrmaFilePath = file;
+    s.characters[ci].vrmaTimeSec = 0.0;
     applySceneUpdate(s, true);
     syncFromSession();
 }
@@ -1295,9 +1697,10 @@ void Stage3DDock::handleDemoVrma()
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].vrmaFilePath = QStringLiteral("builtin://vrma/hero_slash");
-    s.characters[0].vrmaTimeSec = 0.75;
+    const int ci = selectedCharacterIndex(s);
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    s.characters[ci].vrmaFilePath = QStringLiteral("builtin://vrma/hero_slash");
+    s.characters[ci].vrmaTimeSec = 0.75;
     applySceneUpdate(s, true);
     syncFromSession();
 }
@@ -1306,12 +1709,14 @@ void Stage3DDock::handleVrmaTimeChanged()
 {
     if (!m_session || !m_panel3DManager) return;
     PanelScene3D s = m_session->activePanel3DScene();
-    if (!s.enabled || s.characters.isEmpty() || s.characters[0].vrmaFilePath.isEmpty()) return;
-    const auto *clip = m_panel3DManager->loadOrGetVrma(s.characters[0].vrmaFilePath);
+    if (!s.enabled || s.characters.isEmpty()) return;
+    const int ci = selectedCharacterIndex(s);
+    if (s.characters[ci].vrmaFilePath.isEmpty()) return;
+    const auto *clip = m_panel3DManager->loadOrGetVrma(s.characters[ci].vrmaFilePath);
     if (!clip || !clip->valid) return;
     const double t = (m_vrmaScrubSlider->value() / 1000.0) * static_cast<double>(clip->durationSec);
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].vrmaTimeSec = t;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    s.characters[ci].vrmaTimeSec = t;
     m_vrmaTimeLabel->setText(QStringLiteral("%1s / %2s")
         .arg(t, 0, 'f', 2)
         .arg(static_cast<double>(clip->durationSec), 0, 'f', 2));
@@ -1325,13 +1730,14 @@ void Stage3DDock::handlePickHairTint()
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
-    const QColor init(s.characters[0].hairTintHex.isEmpty() ? QStringLiteral("#4f86ff") : s.characters[0].hairTintHex);
+    const int ci = selectedCharacterIndex(s);
+    const QColor init(s.characters[ci].hairTintHex.isEmpty() ? QStringLiteral("#4f86ff") : s.characters[ci].hairTintHex);
     const QColor picked = QColorDialog::getColor(init, this, QStringLiteral("Pick Hair Dye Tint"));
     if (!picked.isValid()) return;
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].hairTintHex = picked.name();
-    if (s.characters[0].hairTintStrength < 0.05) {
-        s.characters[0].hairTintStrength = 0.65;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    s.characters[ci].hairTintHex = picked.name();
+    if (s.characters[ci].hairTintStrength < 0.05) {
+        s.characters[ci].hairTintStrength = 0.65;
     }
     applySceneUpdate(s, true);
     syncFromSession();
@@ -1343,13 +1749,14 @@ void Stage3DDock::handlePickClothTint()
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
-    const QColor init(s.characters[0].clothTintHex.isEmpty() ? QStringLiteral("#c93d5a") : s.characters[0].clothTintHex);
+    const int ci = selectedCharacterIndex(s);
+    const QColor init(s.characters[ci].clothTintHex.isEmpty() ? QStringLiteral("#c93d5a") : s.characters[ci].clothTintHex);
     const QColor picked = QColorDialog::getColor(init, this, QStringLiteral("Pick Cloth Dye Tint"));
     if (!picked.isValid()) return;
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].clothTintHex = picked.name();
-    if (s.characters[0].clothTintStrength < 0.05) {
-        s.characters[0].clothTintStrength = 0.65;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    s.characters[ci].clothTintHex = picked.name();
+    if (s.characters[ci].clothTintStrength < 0.05) {
+        s.characters[ci].clothTintStrength = 0.65;
     }
     applySceneUpdate(s, true);
     syncFromSession();
@@ -1361,10 +1768,11 @@ void Stage3DDock::handleLookChanged()
     PanelScene3D s = m_session->activePanel3DScene();
     if (!s.enabled) return;
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
-    s.renderState = PanelRenderState::Live;
-    s.characters[0].hairTintStrength = m_hairTintStrengthSpin->value();
-    s.characters[0].clothTintStrength = m_clothTintStrengthSpin->value();
-    s.characters[0].outlineWidthScale = m_outlineScaleSpin->value();
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
+    const int ci = selectedCharacterIndex(s);
+    s.characters[ci].hairTintStrength = m_hairTintStrengthSpin->value();
+    s.characters[ci].clothTintStrength = m_clothTintStrengthSpin->value();
+    s.characters[ci].outlineWidthScale = m_outlineScaleSpin->value();
     applySceneUpdate(s, true);
 }
 
@@ -1380,7 +1788,7 @@ void Stage3DDock::handleSaveCrowChar()
         QStringLiteral("Crow Character Profile (*.crowchar);;All Files (*.*)"));
     if (out.isEmpty()) return;
     QString err;
-    if (!CrowCharProfile::saveProfile(out, s.characters[0], &err)) {
+    if (!CrowCharProfile::saveProfile(out, s.characters[selectedCharacterIndex(s)], &err)) {
         QMessageBox::warning(this, QStringLiteral("Save .crowchar"), err);
     }
 }
@@ -1398,11 +1806,11 @@ void Stage3DDock::handleLoadCrowChar()
     if (file.isEmpty()) return;
     if (s.characters.isEmpty()) s.characters.append(Panel3DCharacter());
     QString err;
-    if (!CrowCharProfile::loadProfile(file, &s.characters[0], &err)) {
+    if (!CrowCharProfile::loadProfile(file, &s.characters[selectedCharacterIndex(s)], &err)) {
         QMessageBox::warning(this, QStringLiteral("Load .crowchar"), err);
         return;
     }
-    s.renderState = PanelRenderState::Live;
+    /* Preserve PanelRenderState::Baked across edits so stale-bake badge alerts artist instead of silent unbake. */
     applySceneUpdate(s, true);
     syncFromSession();
 }

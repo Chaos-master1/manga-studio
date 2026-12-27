@@ -1,9 +1,20 @@
 #include "PageRenderer.h"
+#include "core/text/JapaneseTextShaper.h"
 #include "Panel3DManager.h"
+#include "drawing/Blend2DCanvasBridge.h"
+#include "drawing/MyPaintBrushEngine.h"
 #include "drawing/StrokeEngine.h"
 #include "library/BalloonStyleLibrary.h"
 #include "library/ScreentoneLibrary.h"
 #include "library/TextStyleLibrary.h"
+#include "../render3d/WicImageCodec.h"
+
+#include <QCache>
+#include <QDir>
+#include <QFileInfo>
+#include <QMutex>
+#include <QMutexLocker>
+#include <functional>
 
 #include <QCoreApplication>
 #include <QFontMetricsF>
@@ -170,6 +181,11 @@ QList<VerticalToken> tokenizeVerticalCells(const QString &text)
             tokens.append({QString(), false, true});
             continue;
         }
+        if (c.isHighSurrogate() && i + 1 < n && text[i + 1].isLowSurrogate()) {
+            tokens.append({text.mid(i, 2), false, false});
+            ++i;
+            continue;
+        }
         if (i + 1 < n) {
             const QChar nextC = text[i + 1];
             const bool twoDigitRun = c.isDigit() && nextC.isDigit()
@@ -268,7 +284,7 @@ void drawVerticalMangaText(
 
             if (tok.isTateChuYoko) {
                 QFont tcyFont = mainFont;
-                tcyFont.setPointSizeF(std::max(5.5, mainFont.pointSizeF() * 0.80));
+                tcyFont.setPixelSize(qMax(4, qRound(mainFont.pixelSize() * 0.80)));
                 painter.save();
                 painter.setFont(tcyFont);
                 painter.drawText(cellRect, Qt::AlignCenter, tok.text);
@@ -299,7 +315,7 @@ void drawVerticalMangaText(
     /* Optional Vertical Furigana (Ruby) along the right shoulder of the first (rightmost) column */
     if (rubyEnabled && !rubyText.trimmed().isEmpty()) {
         QFont rubyFont = mainFont;
-        rubyFont.setPointSizeF(std::max(5.0, mainFont.pointSizeF() * 0.52));
+        rubyFont.setPixelSize(qMax(4, qRound(mainFont.pixelSize() * 0.52)));
         const QFontMetricsF rfm(rubyFont);
         const qreal rCellH = std::max(6.0, rfm.height() * 0.88);
         const qreal rx = startRightX;
@@ -317,11 +333,40 @@ void drawVerticalMangaText(
     }
 }
 
+
+QImage loadImageCached(const QString &rawPath, const QString &blobsRoot);
+
+int defaultManualLayerIndex(const PageNode &page)
+{
+    for (int i = 0; i < page.layers.size(); ++i) {
+        if (page.layers[i].name.compare(QStringLiteral("Drawing"), Qt::CaseInsensitive) == 0) return i;
+    }
+    return page.layers.isEmpty() ? -1 : 0;
+}
+
+int resolveItemLayerIndex(const PageNode &page, const QString &layerId, const QString &layerName)
+{
+    if (!layerId.isEmpty()) {
+        for (int i = 0; i < page.layers.size(); ++i) {
+            if (page.layers[i].id == layerId) return i;
+        }
+    }
+    if (!layerName.isEmpty()) {
+        for (int i = 0; i < page.layers.size(); ++i) {
+            if (page.layers[i].name.compare(layerName, Qt::CaseInsensitive) == 0) return i;
+        }
+    }
+    return defaultManualLayerIndex(page);
+}
+
 void drawPanelObjects(
     QPainter &painter,
     const PageNode &page,
     const PanelNode &panel,
-    const QRectF &pageRect)
+    const QRectF &pageRect,
+    const PageRenderOptions &options,
+    int filterLayerIndex,
+    bool filterByLayer)
 {
     QList<SceneObjectNode> sorted = panel.objects;
     std::stable_sort(sorted.begin(), sorted.end(), [](const SceneObjectNode &a, const SceneObjectNode &b) {
@@ -330,8 +375,14 @@ void drawPanelObjects(
 
     for (const SceneObjectNode &obj : sorted) {
         qreal layerOpacity = 1.0;
-        if (!isLayerVisible(page, obj.layerName, &layerOpacity)) {
-            continue;
+        if (filterByLayer) {
+            if (resolveItemLayerIndex(page, obj.layerId, obj.layerName) != filterLayerIndex) {
+                continue;
+            }
+        } else {
+            if (!isLayerVisible(page, obj.layerName, &layerOpacity)) {
+                continue;
+            }
         }
         const QRectF objRect(
             pageRect.x() + obj.normalizedRect.x() * pageRect.width(),
@@ -341,7 +392,7 @@ void drawPanelObjects(
 
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setOpacity(qBound(0.05, obj.opacity * layerOpacity, 1.0));
+        painter.setOpacity(qBound(0.0, obj.opacity * layerOpacity, 1.0));
         if (std::abs(obj.rotation) > 0.01 || std::abs(obj.scale - 1.0) > 0.01) {
             painter.translate(objRect.center());
             painter.rotate(obj.rotation);
@@ -355,6 +406,16 @@ void drawPanelObjects(
             || obj.label.contains(QLatin1String("DOOM"), Qt::CaseInsensitive);
         const bool isGuiApp = (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr);
 
+        QImage materialImage;
+        if (!obj.materialAssetId.isEmpty() && options.materialAssets) {
+            for (const MaterialAsset &ma : *options.materialAssets) {
+                if (ma.id == obj.materialAssetId && !ma.filePath.isEmpty()) {
+                    materialImage = loadImageCached(ma.filePath, options.blobsRootPath);
+                    break;
+                }
+            }
+        }
+
         if (isSfx) {
             const QString key = obj.label.toLower() + QLatin1Char(' ') + obj.sourceName.toLower();
             const QPointF c = objRect.center();
@@ -363,7 +424,6 @@ void drawPanelObjects(
             const qreal inkW = std::max(1.4, pageRect.width() * 0.0028);
 
             if (key.contains(QLatin1String("slash")) || key.contains(QLatin1String("shing"))) {
-                /* Expressive tapered curved sword gleam */
                 QPainterPath swoosh;
                 swoosh.moveTo(objRect.left() + objRect.width() * 0.05, objRect.bottom() - objRect.height() * 0.16);
                 swoosh.quadTo(QPointF(c.x() - rx * 0.15, objRect.top() + objRect.height() * 0.10),
@@ -378,8 +438,8 @@ void drawPanelObjects(
                     QPainterPath st;
                     st.moveTo(sc.x(), sc.y() - rad);
                     st.quadTo(sc.x(), sc.y(), sc.x() + rad, sc.y());
-                    st.quadTo(sc.x(), sc.y(), sc.x(), sc.y() + rad);
                     st.quadTo(sc.x(), sc.y(), sc.x() - rad, sc.y());
+                    st.quadTo(sc.x(), sc.y(), sc.x(), sc.y() + rad);
                     st.quadTo(sc.x(), sc.y(), sc.x(), sc.y() - rad);
                     painter.drawPath(st);
                 };
@@ -389,7 +449,6 @@ void drawPanelObjects(
                 draw4PtStar(QPointF(c.x() - rx * 0.65, c.y() - ry * 0.45), std::min(rx, ry) * 0.38);
                 draw4PtStar(QPointF(c.x() + rx * 0.68, c.y() + ry * 0.42), std::min(rx, ry) * 0.34);
             } else {
-                /* Multi-layered jagged impact starburst */
                 QPolygonF burst;
                 const int pts = 16;
                 for (int k = 0; k < pts; ++k) {
@@ -403,28 +462,78 @@ void drawPanelObjects(
             }
 
             if (isGuiApp && !obj.label.isEmpty() && objRect.width() > 14.0 && objRect.height() > 10.0) {
-                QFont f(QStringLiteral("Impact"));
-                f.setBold(true);
-                f.setItalic(true);
-                f.setPointSizeF(std::clamp(objRect.height() * 0.30, 8.0, 28.0));
-                painter.setFont(f);
-                painter.save();
-                painter.translate(c);
-                painter.rotate(-6.0);
-                painter.translate(-c);
-                /* White rim + crimson/ink punch fill */
-                painter.setPen(QColor(Qt::white));
-                for (int dx = -1; dx <= 1; ++dx) {
-                    for (int dy = -1; dy <= 1; ++dy) {
-                        if (dx != 0 || dy != 0) {
-                            painter.drawText(objRect.translated(dx * 1.6, dy * 1.6), Qt::AlignCenter, obj.label);
+                /* Render curved vector SFX lettering via HarfBuzz + FreeType outlines along an arc path */
+                QPainterPath sfxArc;
+                sfxArc.moveTo(objRect.left() + objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.14);
+                sfxArc.quadTo(
+                    QPointF(objRect.center().x(), objRect.center().y() - objRect.height() * 0.14),
+                    QPointF(objRect.right() - objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.06));
+                JapaneseTextShaper::VerticalLayoutOptions sfxOpts;
+                sfxOpts.fontFamily = QStringLiteral("Impact");
+                sfxOpts.bold = true;
+                sfxOpts.italic = true;
+                sfxOpts.fontSizePx = qMax(8.0, objRect.height() * 0.30);
+                const JapaneseTextShaper::ShapedPathText shapedSfx =
+                    JapaneseTextShaper::layoutTextOnPath(obj.label, sfxArc, sfxOpts);
+                const QColor fillInk = obj.label.contains(QLatin1String("DOOM"), Qt::CaseInsensitive)
+                    ? QColor("#dc3d34") : QColor("#141210");
+                if (shapedSfx.usedHarfBuzz && !shapedSfx.glyphPath.isEmpty()) {
+                    painter.save();
+                    painter.setRenderHint(QPainter::Antialiasing, true);
+                    const qreal whiteW = qMax(2.8, objRect.height() * 0.056);
+                    const qreal outerInkW = whiteW + qMax(1.8, objRect.height() * 0.032);
+                    /* Wave 44: Bold double-stroked SFX (outer dark ink -> white halo -> solid fill) */
+                    painter.setPen(QPen(QColor("#0a0a0c"), outerInkW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(shapedSfx.glyphPath);
+                    painter.setPen(QPen(QColor(Qt::white), whiteW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(shapedSfx.glyphPath);
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(fillInk);
+                    painter.drawPath(shapedSfx.glyphPath);
+                    painter.restore();
+                } else {
+                    QFont f(QStringLiteral("Impact"));
+                    f.setBold(true);
+                    f.setItalic(true);
+                    f.setPixelSize(qMax(6, qRound(objRect.height() * 0.30)));
+                    painter.setFont(f);
+                    painter.save();
+                    painter.translate(c);
+                    painter.rotate(-6.0);
+                    painter.translate(-c);
+                    const qreal dOut = qMax(1.8, objRect.height() * 0.024);
+                    const qreal dWht = qMax(1.0, objRect.height() * 0.013);
+                    painter.setPen(QColor("#0a0a0c"));
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            if (dx != 0 || dy != 0) {
+                                painter.drawText(objRect.translated(dx * dOut, dy * dOut), Qt::AlignCenter, obj.label);
+                            }
                         }
                     }
+                    painter.setPen(QColor(Qt::white));
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            if (dx != 0 || dy != 0) {
+                                painter.drawText(objRect.translated(dx * dWht, dy * dWht), Qt::AlignCenter, obj.label);
+                            }
+                        }
+                    }
+                    painter.setPen(fillInk);
+                    painter.drawText(objRect, Qt::AlignCenter, obj.label);
+                    painter.restore();
                 }
-                painter.setPen(obj.label.contains(QLatin1String("DOOM"), Qt::CaseInsensitive) ? QColor("#dc3d34") : QColor("#141210"));
-                painter.drawText(objRect, Qt::AlignCenter, obj.label);
-                painter.restore();
             }
+        } else if (!materialImage.isNull()) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            QSizeF fitSize = materialImage.size();
+            fitSize.scale(objRect.size(), Qt::KeepAspectRatio);
+            const QRectF dst(
+                QPointF(objRect.center().x() - fitSize.width() * 0.5, objRect.center().y() - fitSize.height() * 0.5),
+                fitSize);
+            painter.drawImage(dst, materialImage);
         } else {
             const QColor fillColor = (obj.category == QLatin1String("Cast"))
                 ? QColor(235, 238, 245, 225)
@@ -446,7 +555,7 @@ void drawPanelObjects(
 
             if (isGuiApp && !obj.label.isEmpty() && objRect.width() > 16.0 && objRect.height() > 12.0) {
                 QFont f = painter.font();
-                f.setPointSizeF(std::max(6.5, std::min(12.0, objRect.height() * 0.18)));
+                f.setPixelSize(qMax(5, qRound(objRect.height() * 0.18)));
                 painter.setFont(f);
                 painter.setPen(QColor("#1f1b17"));
                 painter.drawText(objRect.adjusted(3.0, 2.0, -3.0, -2.0), Qt::AlignCenter | Qt::TextWordWrap, obj.label);
@@ -456,26 +565,563 @@ void drawPanelObjects(
     }
 }
 
+
+
 void drawPanelStrokes(
     QPainter &painter,
     const PageNode &page,
     const QList<StrokeNode> &strokes,
-    const QRectF &targetRect)
+    const QRectF &targetRect,
+    int filterLayerIndex,
+    bool filterByLayer,
+    qreal pxPerMm = 0.0,
+    bool useBlend2D = true)
 {
+    const bool lockAlpha = filterByLayer && filterLayerIndex >= 0
+        && filterLayerIndex < page.layers.size()
+        && page.layers[filterLayerIndex].lockTransparency;
+    bool drewAlphaBase = false;
+    if (lockAlpha && !page.layers[filterLayerIndex].rasterImagePath.trimmed().isEmpty()) {
+        drewAlphaBase = true;
+    }
+
+    const int tw = qRound(targetRect.width());
+    const int th = qRound(targetRect.height());
+    const bool canBuffer = (tw >= 4 && th >= 4 && tw <= 4096 && th <= 4096);
+
+    QList<StrokeNode> visibleStrokes;
+    QList<qreal> visibleOpacities;
+    visibleStrokes.reserve(strokes.size());
+    visibleOpacities.reserve(strokes.size());
     for (const StrokeNode &stroke : strokes) {
         qreal layerOpacity = 1.0;
-        if (!isLayerVisible(page, stroke.layerName, &layerOpacity)) {
+        if (filterByLayer) {
+            if (resolveItemLayerIndex(page, stroke.layerId, stroke.layerName) != filterLayerIndex) {
+                continue;
+            }
+        } else {
+            if (!isLayerVisible(page, stroke.layerName, &layerOpacity)) {
+                continue;
+            }
+        }
+        visibleStrokes.append(stroke);
+        visibleOpacities.append(layerOpacity);
+    }
+
+    int idx = 0;
+    while (idx < visibleStrokes.size()) {
+        const StrokeNode &cur = visibleStrokes[idx];
+        const qreal layerOpacity = visibleOpacities[idx];
+
+        if (cur.tool.compare(QLatin1String("Eraser"), Qt::CaseInsensitive) == 0) {
+            if (!lockAlpha) {
+                StrokeEngine::paintEraserTo(painter, cur, targetRect, pxPerMm);
+            }
+            ++idx;
             continue;
         }
-        if (stroke.tool.compare(QLatin1String("Eraser"), Qt::CaseInsensitive) == 0) {
-            StrokeEngine::paintEraserTo(painter, stroke, targetRect);
-        } else {
-            StrokeEngine::paintToWithOpacity(painter, stroke, targetRect, layerOpacity);
+
+        /* Wave 42: Batch contiguous MyPaint strokes onto one shared premultiplied canvas so smudging interacts! */
+        if (canBuffer && MyPaintBrushEngine::isMyPaintPreset(cur.brushPresetId)) {
+            QImage mpBuf(tw, th, QImage::Format_ARGB32_Premultiplied);
+            mpBuf.fill(Qt::transparent);
+            const QRectF localRect(0.0, 0.0, tw, th);
+            while (idx < visibleStrokes.size()
+                   && visibleStrokes[idx].tool.compare(QLatin1String("Eraser"), Qt::CaseInsensitive) != 0
+                   && MyPaintBrushEngine::isMyPaintPreset(visibleStrokes[idx].brushPresetId)) {
+                StrokeNode sc = visibleStrokes[idx];
+                sc.opacity = qBound(0.0, sc.opacity * visibleOpacities[idx], 1.0);
+                MyPaintBrushEngine::renderStrokeWithMyPaint(mpBuf, sc, localRect, pxPerMm);
+                ++idx;
+            }
+            painter.save();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            if (lockAlpha && drewAlphaBase) {
+                painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+            }
+            painter.drawImage(targetRect, mpBuf);
+            painter.restore();
+            drewAlphaBase = true;
+            continue;
+        }
+
+        /* Wave 42: Route contiguous runs of >= 4 standard vector strokes through Blend2D AVX2 JIT! */
+        auto isB2dEligible = [](const StrokeNode &s) {
+            return s.points.size() >= 2
+                && s.tool.compare(QLatin1String("Eraser"), Qt::CaseInsensitive) != 0
+                && s.tool.compare(QLatin1String("Fill"), Qt::CaseInsensitive) != 0
+                && s.tool.compare(QLatin1String("Gradient"), Qt::CaseInsensitive) != 0
+                && !MyPaintBrushEngine::isMyPaintPreset(s.brushPresetId)
+                && s.brushPresetId != QLatin1String("organic_sumie")
+                && s.brushPresetId != QLatin1String("dry_brush");
+        };
+        if (useBlend2D && !lockAlpha && canBuffer && isB2dEligible(cur)) {
+            int endIdx = idx;
+            while (endIdx < visibleStrokes.size() && isB2dEligible(visibleStrokes[endIdx])) {
+                ++endIdx;
+            }
+            if ((endIdx - idx) >= 4) {
+                QList<StrokeNode> batch;
+                batch.reserve(endIdx - idx);
+                for (int k = idx; k < endIdx; ++k) {
+                    StrokeNode sc = visibleStrokes[k];
+                    sc.opacity = qBound(0.0, sc.opacity * visibleOpacities[k], 1.0);
+                    batch.append(std::move(sc));
+                }
+                QImage b2dBuf(tw, th, QImage::Format_ARGB32_Premultiplied);
+                b2dBuf.fill(Qt::transparent);
+                if (Blend2DCanvasBridge::renderStrokesToImage(b2dBuf, batch, QRectF(0.0, 0.0, tw, th), pxPerMm)) {
+                    painter.save();
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    painter.drawImage(targetRect, b2dBuf);
+                    painter.restore();
+                    drewAlphaBase = true;
+                    idx = endIdx;
+                    continue;
+                }
+            }
+        }
+
+        painter.save();
+        if (lockAlpha && drewAlphaBase) {
+            painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+        }
+        StrokeEngine::paintToWithOpacity(painter, cur, targetRect, layerOpacity * qBound(0.0, cur.opacity, 1.0), pxPerMm);
+        painter.restore();
+        drewAlphaBase = true;
+        ++idx;
+    }
+}
+
+bool hasEraserOnLayer(const QList<StrokeNode> &strokes, const PageNode &page, int layerIndex, bool filterByLayer)
+{
+    for (const StrokeNode &s : strokes) {
+        if (s.tool.compare(QLatin1String("Eraser"), Qt::CaseInsensitive) != 0) continue;
+        if (!filterByLayer) return true;
+        if (resolveItemLayerIndex(page, s.layerId, s.layerName) == layerIndex) return true;
+    }
+    return false;
+}
+
+QImage loadImageCached(const QString &rawPath, const QString &blobsRoot)
+{
+    if (rawPath.trimmed().isEmpty()) {
+        return QImage();
+    }
+    QString resolved = rawPath;
+    if (!QFileInfo::exists(resolved) && !blobsRoot.isEmpty()) {
+        const QString candidate = QDir(blobsRoot).filePath(rawPath);
+        if (QFileInfo::exists(candidate)) resolved = candidate;
+    }
+    const QFileInfo fi(resolved);
+    if (!fi.exists() || !fi.isFile()) {
+        return QImage();
+    }
+    const QString absPath = fi.absoluteFilePath();
+    const QString key = absPath + QLatin1Char('|') + QString::number(fi.lastModified().toMSecsSinceEpoch());
+    static QMutex s_imgCacheMutex;
+    static QCache<QString, QImage> s_imgCache(64);
+    {
+        QMutexLocker lock(&s_imgCacheMutex);
+        if (const QImage *hit = s_imgCache.object(key)) {
+            return *hit;
+        }
+    }
+    QImage img = Render3D::WicImageCodec::loadFromFile(absPath);
+    if (img.isNull()) {
+        img = QImage(absPath);
+    }
+    if (img.isNull()) {
+        return QImage();
+    }
+    if (static_cast<qint64>(img.width()) * img.height() <= 40000000LL) {
+        QMutexLocker lock(&s_imgCacheMutex);
+        s_imgCache.insert(key, new QImage(img));
+    }
+    return img;
+}
+
+QImage buildAlphaMaskFromLuminance(const QImage &src, int w, int h)
+{
+    QImage out(w, h, QImage::Format_Alpha8);
+    if (src.isNull()) {
+        out.fill(255);
+        return out;
+    }
+    const QImage scaled = src.convertToFormat(QImage::Format_RGB32).scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    for (int y = 0; y < h; ++y) {
+        uchar *dst = out.scanLine(y);
+        const QRgb *srcLine = reinterpret_cast<const QRgb *>(scaled.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            dst[x] = static_cast<uchar>(qGray(srcLine[x]));
+        }
+    }
+    return out;
+}
+
+QImage tintedInkImage(const QImage &ink, const QColor &color, qreal alphaScale)
+{
+    if (ink.isNull()) return QImage();
+    QImage out = ink.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&out);
+    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    QColor c = color;
+    c.setAlphaF(qBound(0.0, alphaScale, 1.0));
+    p.fillRect(out.rect(), c);
+    p.end();
+    return out;
+}
+
+struct LayerBatchItem
+{
+    int layerIndex = -1;
+    const LayerNode *layer = nullptr;
+    bool forceSurface = false;
+    std::function<void(QPainter &)> draw;
+};
+
+struct ScopeEntry
+{
+    bool isGroup = false;
+    int groupIndex = -1;
+    int batchIndex = -1;
+};
+
+const LayerGroup *findGroupById(const PageNode &page, const QString &groupId)
+{
+    for (const LayerGroup &g : page.layerGroups) {
+        if (g.id == groupId) return &g;
+    }
+    return nullptr;
+}
+
+int indexOfGroup(const PageNode &page, const QString &groupId)
+{
+    for (int i = 0; i < page.layerGroups.size(); ++i) {
+        if (page.layerGroups[i].id == groupId) return i;
+    }
+    return -1;
+}
+
+QList<ScopeEntry> buildScopeEntries(const PageNode &page, const QList<LayerBatchItem> &batches, const QString &parentGroupId)
+{
+    QList<ScopeEntry> out;
+    QSet<QString> emittedGroups;
+    auto bubbleTopAncestorInScope = [&](const QString &groupId) -> int {
+        QString cur = groupId;
+        QSet<QString> seen;
+        while (!cur.isEmpty() && !seen.contains(cur)) {
+            seen.insert(cur);
+            const LayerGroup *g = findGroupById(page, cur);
+            if (!g) {
+                return -1;
+            }
+            if (g->parentGroupId == parentGroupId) {
+                return indexOfGroup(page, g->id);
+            }
+            cur = g->parentGroupId;
+        }
+        return -1;
+    };
+    for (int bi = 0; bi < batches.size(); ++bi) {
+        const LayerBatchItem &b = batches[bi];
+        const QString lg = b.layer ? b.layer->layerGroupId : QString();
+        if (lg == parentGroupId) {
+            ScopeEntry e;
+            e.batchIndex = bi;
+            out.append(e);
+        } else if (!lg.isEmpty()) {
+            const int topGroupIdx = bubbleTopAncestorInScope(lg);
+            if (topGroupIdx >= 0 && topGroupIdx < page.layerGroups.size()) {
+                const QString &topId = page.layerGroups[topGroupIdx].id;
+                if (!emittedGroups.contains(topId)) {
+                    emittedGroups.insert(topId);
+                    ScopeEntry ge;
+                    ge.isGroup = true;
+                    ge.groupIndex = topGroupIdx;
+                    out.append(ge);
+                }
+            } else if (parentGroupId.isEmpty() && !findGroupById(page, lg)) {
+                /* Orphan layer referencing a deleted/missing group still renders at root scope */
+                ScopeEntry e;
+                e.batchIndex = bi;
+                out.append(e);
+            }
+        }
+    }
+    return out;
+}
+
+bool entriesContainClipped(const QList<ScopeEntry> &entries, const QList<LayerBatchItem> &batches, const PageNode &page, int depth = 0)
+{
+    if (depth > 32) return false;
+    for (const ScopeEntry &e : entries) {
+        if (!e.isGroup) {
+            const LayerNode *l = batches[e.batchIndex].layer;
+            if (l && l->clipped) return true;
+        } else if (e.groupIndex >= 0 && e.groupIndex < page.layerGroups.size()) {
+            const QList<ScopeEntry> child = buildScopeEntries(page, batches, page.layerGroups[e.groupIndex].id);
+            if (entriesContainClipped(child, batches, page, depth + 1)) return true;
+        }
+    }
+    return false;
+}
+
+void setupSurfacePainter(QPainter &p, const QRectF &pageRect, int imgW, int imgH)
+{
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setWindow(QRect(0, 0, imgW, imgH));
+    p.setViewport(QRect(0, 0, imgW, imgH));
+    p.translate(-pageRect.left(), -pageRect.top());
+}
+
+void renderScopeEntries(
+    QPainter &outPainter,
+    const QList<ScopeEntry> &entries,
+    const QList<LayerBatchItem> &batches,
+    const PageNode &page,
+    const QRectF &pageRect,
+    int imgW,
+    int imgH,
+    const PageRenderOptions &options);
+
+void renderLayerBatchToSurface(
+    QImage &layerImg,
+    const LayerBatchItem &b,
+    const PageNode &page,
+    const QRectF &pageRect,
+    const PageRenderOptions &options,
+    int imgW,
+    int imgH)
+{
+    Q_UNUSED(page);
+    {
+        QPainter lp(&layerImg);
+        setupSurfacePainter(lp, pageRect, imgW, imgH);
+        b.draw(lp);
+        lp.end();
+    }
+    const LayerNode *L = b.layer;
+    if (L && !L->maskBlobId.isEmpty()) {
+        const QImage msrc = loadImageCached(L->maskBlobId, options.blobsRootPath);
+        if (!msrc.isNull()) {
+            const QImage alphaMask = buildAlphaMaskFromLuminance(msrc, imgW, imgH);
+            QPainter mp(&layerImg);
+            mp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+            mp.drawImage(0, 0, alphaMask);
+            mp.end();
         }
     }
 }
 
+void compositeLayerSurface(
+    QPainter &outPainter,
+    const QImage &surface,
+    const QRectF &pageRect,
+    LayerBlendMode blendMode,
+    qreal opacity)
+{
+    outPainter.save();
+    outPainter.setCompositionMode(PageRenderer::layerBlendCompositionMode(blendMode));
+    outPainter.setOpacity(qBound(0.0, opacity, 1.0));
+    outPainter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    outPainter.drawImage(pageRect, surface);
+    outPainter.restore();
+}
+
+void renderScopeEntries(
+    QPainter &outPainter,
+    const QList<ScopeEntry> &entries,
+    const QList<LayerBatchItem> &batches,
+    const PageNode &page,
+    const QRectF &pageRect,
+    int imgW,
+    int imgH,
+    const PageRenderOptions &options)
+{
+    QVector<bool> hasClippedAfter(entries.size(), false);
+    auto isDirectClippedEntry = [&](const ScopeEntry &e) -> bool {
+        if (e.isGroup) return false;
+        const LayerNode *l = batches[e.batchIndex].layer;
+        return l && l->clipped;
+    };
+    for (int i = 0; i < entries.size(); ++i) {
+        if (isDirectClippedEntry(entries[i])) {
+            continue;
+        }
+        bool clippedInRun = false;
+        for (int j = i + 1; j < entries.size(); ++j) {
+            if (!isDirectClippedEntry(entries[j])) {
+                break;
+            }
+            clippedInRun = true;
+        }
+        hasClippedAfter[i] = clippedInRun;
+    }
+
+    QImage clipBaseImg;
+    for (int idx = 0; idx < entries.size(); ++idx) {
+        const ScopeEntry &e = entries[idx];
+        if (e.isGroup) {
+            if (e.groupIndex < 0 || e.groupIndex >= page.layerGroups.size()) continue;
+            const LayerGroup &g = page.layerGroups[e.groupIndex];
+            if (!g.visible) {
+                clipBaseImg = QImage();
+                continue;
+            }
+            const QList<ScopeEntry> child = buildScopeEntries(page, batches, g.id);
+            if (child.isEmpty()) {
+                clipBaseImg = QImage();
+                continue;
+            }
+
+            const bool childClipped = entriesContainClipped(child, batches, page);
+            const bool needGroupSurface = (g.blendMode != LayerBlendMode::Normal || g.opacity < 0.999
+                || hasClippedAfter[idx] || childClipped);
+            if (!needGroupSurface) {
+                renderScopeEntries(outPainter, child, batches, page, pageRect, imgW, imgH, options);
+                clipBaseImg = QImage();
+                continue;
+            }
+            QImage groupImg(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
+            groupImg.fill(Qt::transparent);
+            {
+                QPainter gp(&groupImg);
+                setupSurfacePainter(gp, pageRect, imgW, imgH);
+                renderScopeEntries(gp, child, batches, page, pageRect, imgW, imgH, options);
+                gp.end();
+            }
+            compositeLayerSurface(outPainter, groupImg, pageRect, g.blendMode, g.opacity);
+            if (hasClippedAfter[idx]) {
+                clipBaseImg = groupImg;
+            } else {
+                clipBaseImg = QImage();
+            }
+        } else {
+            const LayerBatchItem &b = batches[e.batchIndex];
+            const LayerNode *L = b.layer;
+            if (L && !PageRenderer::isLayerAndGroupVisible(page, L)) {
+                if (!L->clipped) {
+                    clipBaseImg = QImage();
+                }
+                continue;
+            }
+
+            const bool needSurface = b.forceSurface
+                || (L && (L->blendMode != LayerBlendMode::Normal || L->opacity < 0.999
+                          || L->clipped || L->lockTransparency || !L->maskBlobId.isEmpty()))
+                || hasClippedAfter[idx];
+
+            if (!needSurface) {
+                outPainter.save();
+                if (L) {
+                    outPainter.setOpacity(qBound(0.0, L->opacity, 1.0));
+                    outPainter.setCompositionMode(PageRenderer::layerBlendCompositionMode(L->blendMode));
+                }
+                b.draw(outPainter);
+                outPainter.restore();
+            } else {
+                QImage layerImg(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
+                layerImg.fill(Qt::transparent);
+                renderLayerBatchToSurface(layerImg, b, page, pageRect, options, imgW, imgH);
+
+                if (L && L->clipped) {
+                    if (clipBaseImg.isNull()) {
+                        layerImg.fill(Qt::transparent);
+                    } else {
+                        QPainter clp(&layerImg);
+                        clp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+                        clp.drawImage(0, 0, clipBaseImg);
+                        clp.end();
+                    }
+                }
+
+                compositeLayerSurface(
+                    outPainter,
+                    layerImg,
+                    pageRect,
+                    L ? L->blendMode : LayerBlendMode::Normal,
+                    L ? L->opacity : 1.0);
+
+                if (hasClippedAfter[idx] && !(L && L->clipped)) {
+                    clipBaseImg = layerImg;
+                }
+            }
+        }
+    }
+}
+
+QImage renderIsolatedStrokes(
+    const PageNode &page,
+    const QList<StrokeNode> &strokes,
+    const QRectF &pageRect,
+    const QRectF &strokeTargetRect,
+    int imgW,
+    int imgH,
+    bool applyEraserClear,
+    qreal pxPerMm = 0.0,
+    bool useBlend2D = true)
+{
+    QImage img(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    setupSurfacePainter(p, pageRect, imgW, imgH);
+    drawPanelStrokes(p, page, strokes, strokeTargetRect, -1, false, pxPerMm, useBlend2D);
+    p.end();
+    Q_UNUSED(applyEraserClear);
+    return img;
+}
 } // namespace
+
+QPainter::CompositionMode PageRenderer::layerBlendCompositionMode(LayerBlendMode mode)
+{
+    switch (mode) {
+    case LayerBlendMode::Normal:     return QPainter::CompositionMode_SourceOver;
+    case LayerBlendMode::Multiply:   return QPainter::CompositionMode_Multiply;
+    case LayerBlendMode::Screen:     return QPainter::CompositionMode_Screen;
+    case LayerBlendMode::Overlay:    return QPainter::CompositionMode_Overlay;
+    case LayerBlendMode::Darken:     return QPainter::CompositionMode_Darken;
+    case LayerBlendMode::Lighten:    return QPainter::CompositionMode_Lighten;
+    case LayerBlendMode::ColorDodge: return QPainter::CompositionMode_ColorDodge;
+    case LayerBlendMode::ColorBurn:  return QPainter::CompositionMode_ColorBurn;
+    case LayerBlendMode::HardLight:  return QPainter::CompositionMode_HardLight;
+    case LayerBlendMode::SoftLight:  return QPainter::CompositionMode_SoftLight;
+    case LayerBlendMode::Difference: return QPainter::CompositionMode_Difference;
+    case LayerBlendMode::Exclusion:  return QPainter::CompositionMode_Exclusion;
+    }
+    return QPainter::CompositionMode_SourceOver;
+}
+
+const LayerNode *PageRenderer::findLayerForItem(const PageNode &page, const QString &layerId, const QString &layerName)
+{
+    if (!layerId.isEmpty()) {
+        for (const LayerNode &l : page.layers) {
+            if (l.id == layerId) return &l;
+        }
+    }
+    if (!layerName.isEmpty()) {
+        for (const LayerNode &l : page.layers) {
+            if (l.name.compare(layerName, Qt::CaseInsensitive) == 0) return &l;
+        }
+    }
+    return nullptr;
+}
+
+bool PageRenderer::isLayerAndGroupVisible(const PageNode &page, const LayerNode *layer)
+{
+    if (!layer || !layer->visible || layer->opacity <= 0.005) {
+        return false;
+    }
+    QString gid = layer->layerGroupId;
+    int guard = 0;
+    while (!gid.isEmpty() && guard++ < 32) {
+        const LayerGroup *g = findGroupById(page, gid);
+        if (!g) break;
+        if (!g->visible) return false;
+        gid = g->parentGroupId;
+    }
+    return true;
+}
 
 QRectF PageRenderer::panelRectInPage(const QRectF &pageRect, const PanelNode &panel)
 {
@@ -522,7 +1168,8 @@ void PageRenderer::renderTonePattern(
     QPainter &painter,
     const QRectF &rect,
     const PanelNode &panel,
-    const ScreentoneLibrary *library)
+    const ScreentoneLibrary *library,
+    qreal pagePxPerMm)
 {
     if (panel.tonePreset.isEmpty() || panel.tonePreset.compare(QLatin1String("None"), Qt::CaseInsensitive) == 0) {
         return;
@@ -582,7 +1229,9 @@ void PageRenderer::renderTonePattern(
 
     density = qBound(0.05, density, 0.95);
     scale = qBound(0.4, scale, 4.0);
-    const qreal spacing = std::max(5.0, rect.width() * 0.022 * scale);
+    const qreal spacing = pagePxPerMm > 0.0
+        ? qMax(3.0, 1.1 * pagePxPerMm * scale)
+        : std::max(5.0, rect.width() * 0.022 * scale);
 
     painter.save();
     painter.setClipRect(rect);
@@ -720,25 +1369,221 @@ void PageRenderer::renderTonePattern(
             painter.drawLine(QPointF(segStart, y), QPointF(rect.right(), y));
         }
     } else {
-        /* Classic ordered manga halftone dot matrix */
-        QColor dotCol = color;
-        dotCol.setAlpha(qRound(135 + 100 * density));
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(dotCol);
-        const qreal r = std::max(0.8, spacing * 0.24 * std::sqrt(density));
-        const QPointF c = rect.center();
-        const qreal diag = std::hypot(rect.width(), rect.height()) * 0.58;
-        painter.translate(c);
-        painter.rotate(angle);
-        for (qreal y = -diag; y <= diag; y += spacing) {
-            for (qreal x = -diag; x <= diag; x += spacing) {
-                painter.drawEllipse(QPointF(x, y), r, r);
+        /* Classic ordered manga halftone screen: exact integer lattice anchored to page origin,
+         * physical LPI pitch (pagePxPerMm), opaque dots with area-correct radius (pi*r^2/s^2 = density).
+         * Rendered via a cached supersampled periodic tile brush so viewport & 600 DPI stay sub-millisecond. */
+        const QColor dotCol(color.red(), color.green(), color.blue(), 255);
+        const qreal r = qMax(0.4, spacing * std::sqrt(qBound(0.01, density, 0.95) / M_PI) * 0.92);
+        const int cellPx = qBound(16, qRound(spacing * 2.0), 128);
+        const qreal relR = r / spacing;
+        const QString tileKey = QStringLiteral("%1|%2|%3")
+            .arg(cellPx)
+            .arg(qRound(relR * 1000.0))
+            .arg(static_cast<quint32>(dotCol.rgb()), 8, 16, QLatin1Char('0'));
+
+        static QMutex s_toneTileMutex;
+        static QCache<QString, QImage> s_toneTileCache(128);
+        QImage tile;
+        {
+            QMutexLocker lock(&s_toneTileMutex);
+            if (const QImage *hit = s_toneTileCache.object(tileKey)) {
+                tile = *hit;
             }
         }
+        if (tile.isNull()) {
+            tile = QImage(cellPx, cellPx, QImage::Format_ARGB32_Premultiplied);
+            tile.fill(Qt::transparent);
+            QPainter tp(&tile);
+            tp.setRenderHint(QPainter::Antialiasing, true);
+            tp.setPen(Qt::NoPen);
+            tp.setBrush(dotCol);
+            const qreal tileR = relR * cellPx;
+            const qreal half = cellPx * 0.5;
+            tp.drawEllipse(QPointF(half, half), tileR, tileR);
+            if (tileR > half - 0.5) {
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        tp.drawEllipse(QPointF(half + dx * cellPx, half + dy * cellPx), tileR, tileR);
+                    }
+                }
+            }
+            tp.end();
+            QMutexLocker lock(&s_toneTileMutex);
+            s_toneTileCache.insert(tileKey, new QImage(tile));
+        }
+
+        const qreal rad = qDegreesToRadians(angle);
+        const QPointF uVec(std::cos(rad), std::sin(rad));
+        const QPointF vVec(-std::sin(rad), std::cos(rad));
+        const QPointF corners[4] = {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()};
+        qreal uMin = 1e18, uMax = -1e18, vMin = 1e18, vMax = -1e18;
+        for (const QPointF &cpt : corners) {
+            const qreal u = cpt.x() * uVec.x() + cpt.y() * uVec.y();
+            const qreal v = cpt.x() * vVec.x() + cpt.y() * vVec.y();
+            uMin = qMin(uMin, u); uMax = qMax(uMax, u);
+            vMin = qMin(vMin, v); vMax = qMax(vMax, v);
+        }
+
+        QBrush brush(tile);
+        QTransform bt;
+        bt.translate(-0.5 * spacing, -0.5 * spacing);
+        bt.scale(spacing / static_cast<qreal>(cellPx), spacing / static_cast<qreal>(cellPx));
+        brush.setTransform(bt);
+
+        painter.save();
+        painter.rotate(angle);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.fillRect(
+            QRectF(uMin - spacing, vMin - spacing, (uMax - uMin) + 2.0 * spacing, (vMax - vMin) + 2.0 * spacing),
+            brush);
+        painter.restore();
     }
 
     painter.restore();
 }
+
+namespace
+{
+
+QRectF balloonBodyRectPx(const SpeechBalloonNode &balloon, const QRectF &pageRect)
+{
+    return QRectF(
+        pageRect.x() + balloon.normalizedRect.x() * pageRect.width(),
+        pageRect.y() + balloon.normalizedRect.y() * pageRect.height(),
+        std::max(18.0, balloon.normalizedRect.width() * pageRect.width()),
+        std::max(14.0, balloon.normalizedRect.height() * pageRect.height()));
+}
+
+BalloonShape resolveBalloonShapeOnly(const SpeechBalloonNode &balloon, const BalloonStyleLibrary *lib)
+{
+    BalloonShape shape = BalloonShape::Rounded;
+    if (lib && !balloon.styleLibraryId.isEmpty()) {
+        if (const BalloonStyle *style = lib->byId(balloon.styleLibraryId)) {
+            shape = style->shape;
+        }
+    } else if (balloon.styleName.contains(QLatin1String("Shout"), Qt::CaseInsensitive)
+               || balloon.styleName.contains(QLatin1String("Burst"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Burst;
+    } else if (balloon.styleName.contains(QLatin1String("Thought"), Qt::CaseInsensitive)
+               || balloon.styleName.contains(QLatin1String("Cloud"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Cloud;
+    } else if (balloon.styleName.contains(QLatin1String("Whisper"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Whisper;
+    } else if (balloon.styleName.contains(QLatin1String("Caption"), Qt::CaseInsensitive)
+               || balloon.styleName.contains(QLatin1String("Narration"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Caption;
+    }
+    if (balloon.styleCustomized && balloon.shapeOverride >= 0) {
+        shape = static_cast<BalloonShape>(balloon.shapeOverride);
+    }
+    return shape;
+}
+
+QString effectiveBalloonFontFamilyImpl(const SpeechBalloonNode &balloon, const TextStyleLibrary *lib)
+{
+    QString fontFamily = QStringLiteral("Segoe UI");
+    if (lib && !balloon.textStyleLibraryId.isEmpty()) {
+        if (const TextStyle *ts = lib->byId(balloon.textStyleLibraryId)) {
+            fontFamily = ts->fontFamily;
+        }
+    }
+    if (balloon.textCustomized && !balloon.textFontFamilyOverride.isEmpty()) {
+        fontFamily = balloon.textFontFamilyOverride;
+    }
+    return fontFamily;
+}
+
+struct BalloonTextLayoutInfo
+{
+    QFont font;
+    QRectF textRect;
+    QColor textColor = QColor(0x1a, 0x14, 0x10);
+    qreal scaleFactor = 1.0;
+    bool useVertical = false;
+};
+
+BalloonTextLayoutInfo computeBalloonTextLayout(
+    const SpeechBalloonNode &balloon,
+    const QRectF &pageRect,
+    const PageRenderOptions &options,
+    BalloonShape shape)
+{
+    const QRectF br = balloonBodyRectPx(balloon, pageRect);
+    QString fontFamily = QStringLiteral("Segoe UI");
+    const qreal scaleFactor = std::max(0.05, pageRect.width() / 720.0);
+    qreal fontSizePt = std::clamp(br.height() * 0.105 / scaleFactor, 7.5, 13.0);
+    bool bold = false;
+    bool italic = false;
+    qreal letterSpacing = 0.0;
+    bool hasLetterSpacing = false;
+    QColor textColor(QStringLiteral("#1a1410"));
+
+    if (options.textStyleLibrary && !balloon.textStyleLibraryId.isEmpty()) {
+        if (const TextStyle *ts = options.textStyleLibrary->byId(balloon.textStyleLibraryId)) {
+            fontFamily = ts->fontFamily;
+            fontSizePt = std::max(7.0, static_cast<qreal>(ts->fontSize));
+            bold = ts->bold;
+            italic = ts->italic;
+            if (std::abs(ts->letterSpacing) > 1e-4) {
+                letterSpacing = ts->letterSpacing;
+                hasLetterSpacing = true;
+            }
+            if (!ts->color.isEmpty()) textColor = QColor(ts->color);
+        }
+    }
+    if (balloon.textCustomized) {
+        if (!balloon.textFontFamilyOverride.isEmpty()) fontFamily = balloon.textFontFamilyOverride;
+        if (balloon.textFontSizeOverride > 0) fontSizePt = balloon.textFontSizeOverride;
+        if (balloon.textBoldOverrideSet) bold = balloon.textBoldOverride;
+        if (balloon.textItalicOverrideSet) italic = balloon.textItalicOverride;
+        if (balloon.textLetterSpacingOverride > -900.0) {
+            letterSpacing = balloon.textLetterSpacingOverride;
+            hasLetterSpacing = true;
+        }
+        if (!balloon.textColorOverride.isEmpty()) textColor = QColor(balloon.textColorOverride);
+    }
+
+    BalloonTextLayoutInfo info;
+    info.scaleFactor = scaleFactor;
+    info.textColor = textColor;
+    info.font = QFont(fontFamily);
+    info.font.setPixelSize(qMax(4, qRound(fontSizePt * (96.0 / 72.0) * scaleFactor)));
+    info.font.setBold(bold);
+    info.font.setItalic(italic);
+    if (hasLetterSpacing) {
+        info.font.setLetterSpacing(QFont::AbsoluteSpacing, letterSpacing * scaleFactor);
+    }
+
+    const bool isSpikyShape = (shape == BalloonShape::Burst || shape == BalloonShape::Jagged
+        || shape == BalloonShape::Spike || shape == BalloonShape::Spiked);
+    const qreal insetFactor = isSpikyShape ? 0.21 : 0.10;
+    info.textRect = br.adjusted(
+        br.width() * insetFactor,
+        br.height() * insetFactor,
+        -br.width() * insetFactor,
+        -br.height() * insetFactor);
+    info.useVertical = balloon.verticalText || balloon.styleName.contains(QLatin1String("Vertical"), Qt::CaseInsensitive);
+    return info;
+}
+
+QImage desaturateLtPreserveAlpha(const QImage &src)
+{
+    if (src.isNull()) return src;
+    const QImage c = src.convertToFormat(QImage::Format_ARGB32);
+    QImage out(c.size(), QImage::Format_ARGB32);
+    for (int y = 0; y < c.height(); ++y) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(c.constScanLine(y));
+        QRgb *d = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < c.width(); ++x) {
+            const int l = (qRed(s[x]) * 299 + qGreen(s[x]) * 587 + qBlue(s[x]) * 114 + 500) / 1000;
+            d[x] = qRgba(l, l, l, qAlpha(s[x]));
+        }
+    }
+    return out;
+}
+
+} // namespace
 
 void PageRenderer::renderBalloon(
     QPainter &painter,
@@ -757,6 +1602,7 @@ void PageRenderer::renderBalloon(
     qreal borderWidthNorm = 0.004;
     qreal cornerRadiusNorm = 0.03;
     BalloonTailPosition tailPos = BalloonTailPosition::Auto;
+    qreal tailSizeNorm = 0.08;
     bool dashed = false;
     QColor fillCol(Qt::white);
     QColor borderCol(QStringLiteral("#1a1410"));
@@ -767,6 +1613,7 @@ void PageRenderer::renderBalloon(
             borderWidthNorm = style->borderWidth;
             cornerRadiusNorm = style->cornerRadius;
             tailPos = style->tailPosition;
+            tailSizeNorm = style->tailSize > 0.0 ? style->tailSize : 0.08;
             dashed = style->dashed;
             if (!style->fillColor.isEmpty()) fillCol = QColor(style->fillColor);
             if (!style->borderColor.isEmpty()) borderCol = QColor(style->borderColor);
@@ -791,6 +1638,7 @@ void PageRenderer::renderBalloon(
         if (balloon.borderWidthOverride > 0.0) borderWidthNorm = balloon.borderWidthOverride;
         if (balloon.cornerRadiusOverride >= 0.0) cornerRadiusNorm = balloon.cornerRadiusOverride;
         if (balloon.tailPositionOverride >= 0) tailPos = static_cast<BalloonTailPosition>(balloon.tailPositionOverride);
+        if (balloon.tailSizeOverride > 0.0) tailSizeNorm = balloon.tailSizeOverride;
         if (balloon.dashedOverrideSet) dashed = balloon.dashedOverride;
         if (!balloon.fillColorOverride.isEmpty()) fillCol = QColor(balloon.fillColorOverride);
         if (!balloon.borderColorOverride.isEmpty()) borderCol = QColor(balloon.borderColorOverride);
@@ -827,7 +1675,7 @@ void PageRenderer::renderBalloon(
         bodyPath.closeSubpath();
         break;
     case BalloonShape::Burst:
-        bodyPath.addPolygon(buildStarBalloonPolygon(br, 16, 0.68));
+        bodyPath.addPolygon(buildStarBalloonPolygon(br, 20, 0.62));
         bodyPath.closeSubpath();
         break;
     case BalloonShape::Wavy:
@@ -844,26 +1692,48 @@ void PageRenderer::renderBalloon(
         break;
     }
 
-    /* Curved quadratic Bezier tail unioned seamlessly into balloon ink silhouette */
+    /* Curved quadratic Bezier tail unioned seamlessly into balloon ink silhouette, honoring tailPos & tailSize */
     if (tailPos != BalloonTailPosition::None && shape != BalloonShape::Caption) {
-        const QPointF tailTip(
+        const qreal tailLenPx = std::max(10.0, tailSizeNorm * std::max(pageRect.width(), pageRect.height()));
+        QPointF tailTip(
             pageRect.x() + balloon.tailAnchor.x() * pageRect.width(),
             pageRect.y() + balloon.tailAnchor.y() * pageRect.height());
+        if (tailPos != BalloonTailPosition::Auto) {
+            QPointF dir(0.0, 1.0);
+            switch (tailPos) {
+            case BalloonTailPosition::Top:         dir = QPointF( 0.0, -1.0); break;
+            case BalloonTailPosition::Bottom:      dir = QPointF( 0.0,  1.0); break;
+            case BalloonTailPosition::Left:        dir = QPointF(-1.0,  0.0); break;
+            case BalloonTailPosition::Right:       dir = QPointF( 1.0,  0.0); break;
+            case BalloonTailPosition::TopLeft:     dir = QPointF(-0.707, -0.707); break;
+            case BalloonTailPosition::TopRight:    dir = QPointF( 0.707, -0.707); break;
+            case BalloonTailPosition::BottomLeft:  dir = QPointF(-0.707,  0.707); break;
+            case BalloonTailPosition::BottomRight: dir = QPointF( 0.707,  0.707); break;
+            default: break;
+            }
+            const QPointF edgePt(br.center().x() + dir.x() * br.width() * 0.5,
+                                 br.center().y() + dir.y() * br.height() * 0.5);
+            tailTip = edgePt + dir * tailLenPx;
+        }
         if ((tailTip - br.center()).manhattanLength() > std::min(br.width(), br.height()) * 0.25) {
             if (shape == BalloonShape::Cloud || shape == BalloonShape::Whisper) {
-                const QPointF mid1 = br.center() * 0.45 + tailTip * 0.55;
-                const QPointF mid2 = br.center() * 0.20 + tailTip * 0.80;
-                const qreal r1 = std::max(3.0, penWidth * 2.2);
-                const qreal r2 = std::max(2.0, penWidth * 1.4);
+                const QPointF mid1 = br.center() * 0.42 + tailTip * 0.58;
+                const QPointF mid2 = br.center() * 0.24 + tailTip * 0.76;
+                const QPointF mid3 = br.center() * 0.08 + tailTip * 0.92;
+                const qreal r1 = std::max(3.6, penWidth * 2.5);
+                const qreal r2 = std::max(2.6, penWidth * 1.8);
+                const qreal r3 = std::max(1.8, penWidth * 1.2);
                 painter.drawEllipse(mid1, r1, r1);
                 painter.drawEllipse(mid2, r2, r2);
+                painter.drawEllipse(mid3, r3, r3);
             } else {
                 const QPointF dir = tailTip - br.center();
                 const QPointF perp(-dir.y(), dir.x());
                 const qreal len = std::max(1.0, std::hypot(perp.x(), perp.y()));
                 const QPointF perpUnit = perp / len;
-                const QPointF offset = perpUnit * std::min(br.width(), br.height()) * 0.14;
-                const QPointF ctrlBias = perpUnit * std::min(br.width(), br.height()) * 0.08;
+                const qreal widthScale = std::clamp(tailSizeNorm / 0.08, 0.55, 1.8);
+                const QPointF offset = perpUnit * std::min(br.width(), br.height()) * 0.14 * widthScale;
+                const QPointF ctrlBias = perpUnit * std::min(br.width(), br.height()) * 0.08 * widthScale;
                 const QPointF baseA = br.center() + offset;
                 const QPointF baseB = br.center() - offset;
                 const QPointF ctrlA = (baseA + tailTip) * 0.5 + ctrlBias;
@@ -880,117 +1750,265 @@ void PageRenderer::renderBalloon(
 
     painter.drawPath(bodyPath);
 
+    /* Wave 44: Published accent details for Shout/Burst & Narration Caption boxes */
+    if (shape == BalloonShape::Caption) {
+        painter.save();
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(isSelected ? QColor("#c2410c") : borderCol, std::max(0.7, penWidth * 0.38)));
+        const qreal inset = std::max(2.5, std::min(br.width(), br.height()) * 0.045);
+        painter.drawRect(br.adjusted(inset, inset, -inset, -inset));
+        painter.restore();
+    } else if (shape == BalloonShape::Burst) {
+        painter.save();
+        painter.setBrush(Qt::NoBrush);
+        QColor accentCol = isSelected ? QColor("#c2410c") : borderCol;
+        accentCol.setAlpha(170);
+        painter.setPen(QPen(accentCol, std::max(0.8, penWidth * 0.42)));
+        const QRectF innerBr = br.adjusted(br.width() * 0.08, br.height() * 0.08, -br.width() * 0.08, -br.height() * 0.08);
+        painter.drawPolygon(buildStarBalloonPolygon(innerBr, 20, 0.74));
+        painter.restore();
+    }
+
     if (options.burnText
         && qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr
         && !balloon.text.trimmed().isEmpty()) {
-        QString fontFamily = QStringLiteral("Segoe UI");
-        const qreal scaleFactor = std::max(0.5, pageRect.width() / 720.0);
-        qreal fontSizePt = std::clamp(br.height() * 0.105 / scaleFactor, 7.5, 13.0);
-        bool bold = false;
-        bool italic = false;
-        QColor textColor(QStringLiteral("#1a1410"));
+        const BalloonTextLayoutInfo tl = computeBalloonTextLayout(balloon, pageRect, options, shape);
+        const qreal scaleFactor = tl.scaleFactor;
+        painter.setFont(tl.font);
+        const QRectF textRect = tl.textRect;
+        const bool useVertical = tl.useVertical;
 
-        if (options.textStyleLibrary && !balloon.textStyleLibraryId.isEmpty()) {
-            if (const TextStyle *ts = options.textStyleLibrary->byId(balloon.textStyleLibraryId)) {
-                fontFamily = ts->fontFamily;
-                fontSizePt = std::max(7.0, static_cast<qreal>(ts->fontSize));
-                bold = ts->bold;
-                italic = ts->italic;
-                if (!ts->color.isEmpty()) textColor = QColor(ts->color);
+        if (useVertical) {
+            JapaneseTextShaper::VerticalLayoutOptions vOpts;
+            vOpts.fontFamily = tl.font.family();
+            vOpts.fontSizePx = static_cast<double>(qMax(6, tl.font.pixelSize()));
+            vOpts.bold = tl.font.bold();
+            vOpts.italic = tl.font.italic();
+            vOpts.rubyEnabled = balloon.rubyEnabled;
+            vOpts.rubyText = balloon.rubyText;
+            if (balloon.autoFitText) {
+                vOpts.fontSizePx = JapaneseTextShaper::fitVerticalFontSizePx(balloon.text, textRect, vOpts, 6.0, vOpts.fontSizePx);
             }
-        }
-        if (balloon.textCustomized) {
-            if (!balloon.textFontFamilyOverride.isEmpty()) fontFamily = balloon.textFontFamilyOverride;
-            if (balloon.textFontSizeOverride > 0) fontSizePt = balloon.textFontSizeOverride;
-            if (balloon.textBoldOverrideSet) bold = balloon.textBoldOverride;
-            if (balloon.textItalicOverrideSet) italic = balloon.textItalicOverride;
-            if (!balloon.textColorOverride.isEmpty()) textColor = QColor(balloon.textColorOverride);
-        }
-
-        QFont font(fontFamily);
-        font.setPointSizeF(std::max(6.5, fontSizePt * std::min(scaleFactor, 2.5)));
-        font.setBold(bold);
-        font.setItalic(italic);
-        painter.setFont(font);
-
-        const bool isSpikyShape = (shape == BalloonShape::Burst || shape == BalloonShape::Jagged
-            || shape == BalloonShape::Spike || shape == BalloonShape::Spiked);
-        const qreal insetFactor = isSpikyShape ? 0.21 : 0.10;
-        const QRectF textRect = br.adjusted(
-            br.width() * insetFactor,
-            br.height() * insetFactor,
-            -br.width() * insetFactor,
-            -br.height() * insetFactor);
-
-        const bool useVertical = balloon.verticalText || balloon.styleName.contains(QLatin1String("Vertical"), Qt::CaseInsensitive);
-        if (balloon.textOutlineWidth > 0.1) {
-            QColor outCol = balloon.textOutlineColor.isEmpty() ? QColor(Qt::white) : QColor(balloon.textOutlineColor);
-            painter.setPen(outCol);
-            const qreal o = std::max(1.0, balloon.textOutlineWidth);
-            for (int dx = -1; dx <= 1; ++dx) {
-                for (int dy = -1; dy <= 1; ++dy) {
-                    if (dx == 0 && dy == 0) continue;
-                    const QRectF shifted = textRect.translated(dx * o, dy * o);
-                    if (useVertical) drawVerticalMangaText(painter, shifted, balloon.text, false, QString());
-                    else painter.drawText(shifted, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+            const JapaneseTextShaper::ShapedVerticalLayout vLay =
+                JapaneseTextShaper::layoutVertical(balloon.text, textRect, vOpts);
+            if (vLay.usedHarfBuzz && !vLay.mainGlyphPath.isEmpty()) {
+                painter.save();
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                if (balloon.textOutlineWidth > 0.1) {
+                    const QColor outCol = balloon.textOutlineColor.isEmpty() ? QColor(Qt::white) : QColor(balloon.textOutlineColor);
+                    const qreal ow = std::max(1.2, balloon.textOutlineWidth * scaleFactor * 2.0);
+                    painter.setPen(QPen(outCol, ow, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(vLay.mainGlyphPath);
+                    if (!vLay.rubyGlyphPath.isEmpty()) {
+                        painter.drawPath(vLay.rubyGlyphPath);
+                    }
+                }
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(tl.textColor);
+                painter.drawPath(vLay.mainGlyphPath);
+                if (!vLay.rubyGlyphPath.isEmpty()) {
+                    painter.drawPath(vLay.rubyGlyphPath);
+                }
+                painter.restore();
+            } else {
+                if (balloon.textOutlineWidth > 0.1) {
+                    QColor outCol = balloon.textOutlineColor.isEmpty() ? QColor(Qt::white) : QColor(balloon.textOutlineColor);
+                    painter.setPen(outCol);
+                    const qreal o = std::max(0.8, balloon.textOutlineWidth * scaleFactor);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            if (dx != 0 || dy != 0) drawVerticalMangaText(painter, textRect.translated(dx * o, dy * o), balloon.text, false, QString());
+                        }
+                    }
+                }
+                painter.setPen(tl.textColor);
+                drawVerticalMangaText(painter, textRect, balloon.text, balloon.rubyEnabled, balloon.rubyText);
+            }
+        } else {
+            QFont mainFont = tl.font;
+            if (balloon.autoFitText) {
+                int lo = 6, hi = qMax(6, mainFont.pixelSize()), best = lo;
+                for (int it = 0; it < 8 && lo <= hi; ++it) {
+                    const int mid = (lo + hi) / 2;
+                    QFont testF = mainFont;
+                    testF.setPixelSize(mid);
+                    const QRectF need = QFontMetricsF(testF).boundingRect(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+                    if (need.width() <= textRect.width() + 1.0 && need.height() <= textRect.height() + 1.0) {
+                        best = mid;
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                mainFont.setPixelSize(best);
+                painter.setFont(mainFont);
+            }
+            if (balloon.textOutlineWidth > 0.1) {
+                QColor outCol = balloon.textOutlineColor.isEmpty() ? QColor(Qt::white) : QColor(balloon.textOutlineColor);
+                painter.setPen(outCol);
+                const qreal o = std::max(0.8, balloon.textOutlineWidth * scaleFactor);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        if (dx == 0 && dy == 0) continue;
+                        painter.drawText(textRect.translated(dx * o, dy * o), Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+                    }
                 }
             }
-        }
 
-        painter.setPen(textColor);
-        if (useVertical) {
-            drawVerticalMangaText(painter, textRect, balloon.text, balloon.rubyEnabled, balloon.rubyText);
-        } else if (balloon.rubyEnabled && !balloon.rubyText.isEmpty()) {
-            const QFont mainFont = painter.font();
-            QFont rubyFont = mainFont;
-            rubyFont.setPointSizeF(std::max(5.5, mainFont.pointSizeF() * 0.58));
-            const QFontMetricsF mainFm(mainFont);
-            const QFontMetricsF rubyFm(rubyFont);
-            const QRectF mainMeasure = mainFm.boundingRect(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-            const qreal spacing = std::max(1.5, mainFm.height() * 0.10);
-            const qreal totalH = rubyFm.height() + spacing + mainMeasure.height();
-            qreal ry = std::max(textRect.top(), textRect.center().y() - totalH * 0.5);
-            painter.setFont(rubyFont);
-            painter.drawText(QRectF(textRect.left(), ry, textRect.width(), rubyFm.height() + 1.0), Qt::AlignCenter, balloon.rubyText);
-            ry += rubyFm.height() + spacing;
-            painter.setFont(mainFont);
-            painter.drawText(QRectF(textRect.left(), ry, textRect.width(), std::max(mainFm.height(), textRect.bottom() - ry)),
-                             Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, balloon.text);
-        } else {
-            painter.drawText(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+            painter.setPen(tl.textColor);
+            if (balloon.rubyEnabled && !balloon.rubyText.isEmpty()) {
+                QFont rubyFont = mainFont;
+                rubyFont.setPixelSize(qMax(4, qRound(mainFont.pixelSize() * 0.58)));
+                const QFontMetricsF mainFm(mainFont);
+                const QFontMetricsF rubyFm(rubyFont);
+                const QRectF mainMeasure = mainFm.boundingRect(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+                const qreal spacing = std::max(1.5, mainFm.height() * 0.10);
+                const qreal totalH = rubyFm.height() + spacing + mainMeasure.height();
+                qreal ry = std::max(textRect.top(), textRect.center().y() - totalH * 0.5);
+                painter.setFont(rubyFont);
+                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), rubyFm.height() + 1.0), Qt::AlignCenter, balloon.rubyText);
+                ry += rubyFm.height() + spacing;
+                painter.setFont(mainFont);
+                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), std::max(mainFm.height(), textRect.bottom() - ry)),
+                                 Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, balloon.text);
+            } else {
+                painter.drawText(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+            }
         }
     }
 
     painter.restore();
 }
 
+QString PageRenderer::balloonEffectiveFontFamily(const SpeechBalloonNode &balloon, const PageRenderOptions &options)
+{
+    return effectiveBalloonFontFamilyImpl(balloon, options.textStyleLibrary);
+}
+
+bool PageRenderer::balloonTextOverflows(const SpeechBalloonNode &balloon, const QRectF &pageRect, const PageRenderOptions &options)
+{
+    if (balloon.text.trimmed().isEmpty()) return false;
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) return false;
+    if (pageRect.width() <= 1.0 || pageRect.height() <= 1.0) return false;
+
+    const QRectF br = balloonBodyRectPx(balloon, pageRect);
+    if (br.width() <= 2.0 || br.height() <= 2.0) return true;
+    const BalloonShape shape = resolveBalloonShapeOnly(balloon, options.balloonStyleLibrary);
+    const BalloonTextLayoutInfo tl = computeBalloonTextLayout(balloon, pageRect, options, shape);
+    const QFontMetricsF fm(tl.font);
+
+    if (tl.useVertical) {
+        if (balloon.autoFitText) return false;
+        JapaneseTextShaper::VerticalLayoutOptions vOpts;
+        vOpts.fontFamily = tl.font.family();
+        vOpts.fontSizePx = static_cast<double>(qMax(6, tl.font.pixelSize()));
+        vOpts.bold = tl.font.bold();
+        vOpts.italic = tl.font.italic();
+        vOpts.rubyEnabled = balloon.rubyEnabled;
+        vOpts.rubyText = balloon.rubyText;
+        const JapaneseTextShaper::ShapedVerticalLayout vLay =
+            JapaneseTextShaper::layoutVertical(balloon.text, tl.textRect, vOpts);
+        if (vLay.usedHarfBuzz) {
+            return vLay.overflows;
+        }
+        const qreal cellH = std::max(10.0, fm.height() * 0.94);
+        const qreal colW = std::max(11.0, std::max(fm.horizontalAdvance(QStringLiteral("あ")), fm.maxWidth() * 0.72));
+        const int maxCellsPerCol = std::max(2, static_cast<int>(std::floor(tl.textRect.height() / cellH)));
+        const QList<QList<VerticalToken>> cols = buildVerticalColumns(balloon.text, maxCellsPerCol);
+        const qreal rubyExtraW = (balloon.rubyEnabled && !balloon.rubyText.trimmed().isEmpty()) ? (colW * 0.56) : 0.0;
+        const qreal totalW = static_cast<qreal>(cols.size()) * colW + rubyExtraW;
+        return totalW > tl.textRect.width() + 1.0;
+    }
+
+    const QRectF needed = fm.boundingRect(tl.textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+    if (needed.height() > tl.textRect.height() + 1.0 || needed.width() > tl.textRect.width() + 1.0) {
+        return true;
+    }
+    if (balloon.rubyEnabled && !balloon.rubyText.isEmpty()) {
+        QFont rubyFont = tl.font;
+        rubyFont.setPixelSize(qMax(4, qRound(tl.font.pixelSize() * 0.58)));
+        const QFontMetricsF rubyFm(rubyFont);
+        const qreal spacing = std::max(1.5, fm.height() * 0.10);
+        const qreal totalH = rubyFm.height() + spacing + needed.height();
+        if (totalH > tl.textRect.height() + 1.0) return true;
+    }
+    return false;
+}
+
+
+namespace
+{
+bool specialLayerVisible(const PageNode &page, std::initializer_list<const char *> names, bool defaultVisible)
+{
+    for (const char *nm : names) {
+        const QString target = QString::fromLatin1(nm);
+        for (const LayerNode &l : page.layers) {
+            if (l.name.compare(target, Qt::CaseInsensitive) == 0) {
+                return PageRenderer::isLayerAndGroupVisible(page, &l);
+            }
+        }
+    }
+    return defaultVisible;
+}
+
+int layerIndexByNames(const PageNode &page, std::initializer_list<const char *> names)
+{
+    for (const char *nm : names) {
+        const QString target = QString::fromLatin1(nm);
+        for (int i = 0; i < page.layers.size(); ++i) {
+            if (page.layers[i].name.compare(target, Qt::CaseInsensitive) == 0) return i;
+        }
+    }
+    return -1;
+}
+}
+
 void PageRenderer::renderPage(
     QPainter &painter,
     const PageNode &page,
     const QRectF &pageRect,
-    const PageRenderOptions &options)
+    const PageRenderOptions &rawOptions)
 {
     if (pageRect.isEmpty()) {
         return;
     }
+    PageRenderOptions options = rawOptions;
+    if (options.blobsRootPath.isEmpty() && options.panel3DManager) {
+        options.blobsRootPath = options.panel3DManager->projectBlobsRoot();
+    }
 
-    const bool showTone = options.forExport || !options.view || options.view->showTone;
-    const bool showFrames = options.forExport || !options.view || options.view->showPanelFrames;
-    const bool showDialogue = options.forExport || !options.view || options.view->showDialogue;
+    const bool viewShowTone = options.forExport || !options.view || options.view->showTone;
+    const bool viewShowFrames = options.forExport || !options.view || options.view->showPanelFrames;
+    const bool viewShowDialogue = options.forExport || !options.view || options.view->showDialogue;
+
+    const bool effShowTone = specialLayerVisible(page, {"Tone", "Screentone"}, viewShowTone);
+    const bool effShowFrames = specialLayerVisible(page, {"Panel frames"}, viewShowFrames);
+    const bool effShowDialogue = specialLayerVisible(page, {"Dialogue", "Balloons"}, viewShowDialogue);
+    const bool effShow3D = specialLayerVisible(page, {"3D Stage", "3D"}, true);
 
     const bool drawPaper = (options.layerMask & PageLayerPaper) != 0;
     const bool drawToneAnd3D = (options.layerMask & PageLayerToneAnd3D) != 0;
     const bool draw3DInk = (options.layerMask & PageLayer3DInk) != 0;
     const bool drawManual = (options.layerMask & PageLayerManualArt) != 0;
-    const bool drawFrames = showFrames && ((options.layerMask & PageLayerPanelFrames) != 0);
-    const bool drawBalloons = showDialogue && ((options.layerMask & PageLayerBalloons) != 0);
+    const bool drawFrames = effShowFrames && ((options.layerMask & PageLayerPanelFrames) != 0);
+    const bool drawBalloonsCategory = (options.layerMask & PageLayerBalloons) != 0;
 
     if (drawPaper) {
-        /* Clean manga white sheet background */
         painter.fillRect(pageRect, Qt::white);
     }
 
-    /* Render each panel: background -> tone -> 3D LT stage (if enabled) -> objects -> panel strokes -> frame border -> balloons */
+    const int imgW = qMax(2, qRound(pageRect.width()));
+    const int imgH = qMax(2, qRound(pageRect.height()));
+    const qreal pagePxPerMm = options.pageWidthMm > 0.0 ? (pageRect.width() / options.pageWidthMm) : 0.0;
+
+    const int toneLayerIdx = layerIndexByNames(page, {"Tone", "Screentone"});
+    const int group3DLayerIdx = layerIndexByNames(page, {"3D Stage", "3D"});
+    int ltToneTargetIdx = layerIndexByNames(page, {"3D Tone"});
+    if (ltToneTargetIdx < 0) ltToneTargetIdx = group3DLayerIdx;
+    int ltInkTargetIdx = layerIndexByNames(page, {"3D Ink"});
+    if (ltInkTargetIdx < 0) ltInkTargetIdx = group3DLayerIdx;
+
     for (int i = 0; i < page.panels.size(); ++i) {
         const PanelNode &panel = page.panels[i];
         const QRectF pr = panelRectInPage(pageRect, panel);
@@ -1006,29 +2024,178 @@ void PageRenderer::renderPage(
             painter.fillRect(pr, Qt::white);
         }
 
-        if (showTone && drawToneAnd3D) {
-            renderTonePattern(painter, pr.adjusted(2.0, 2.0, -2.0, -2.0), panel, options.screentoneLibrary);
-        }
-
-        if (panel.scene3d.enabled && options.panel3DManager && (drawToneAnd3D || draw3DInk)) {
-            const int targetW = std::clamp(qRound(pr.width()), 128, options.forExport ? 2048 : 960);
-            const int targetH = std::clamp(qRound(pr.height()), 128, options.forExport ? 2048 : 960);
-            const Render3D::LtRenderOutput ltOut =
-                options.panel3DManager->renderPanelScene(panel.scene3d, targetW, targetH, options.forExport);
-            if (ltOut.success) {
-                if (drawToneAnd3D && draw3DInk && !ltOut.compositePreview.isNull()) {
-                    painter.drawImage(pr, ltOut.compositePreview);
-                } else if (drawToneAnd3D && !ltOut.toneLayer.isNull()) {
-                    painter.drawImage(pr, ltOut.toneLayer);
-                } else if (draw3DInk && !ltOut.inkLayer.isNull()) {
-                    painter.drawImage(pr, ltOut.inkLayer);
-                }
+        const bool blueDraft = panel.scene3d.bluePencilDraftMode;
+        const bool blueOnExport = blueDraft && options.forExport;
+        const bool want3D = panel.scene3d.enabled && options.panel3DManager && effShow3D
+            && (drawToneAnd3D || draw3DInk) && !blueOnExport;
+        Render3D::LtRenderOutput ltOut;
+        if (want3D) {
+            const int targetW = std::clamp(qRound(pr.width()), 128, options.forExport ? 4096 : 960);
+            const int targetH = std::clamp(qRound(pr.height()), 128, options.forExport ? 4096 : 960);
+            if (options.forceGrayscaleLt && panel.scene3d.lt.styleMode == 2
+                && panel.scene3d.renderState != PanelRenderState::Baked) {
+                PanelScene3D monoScene = panel.scene3d;
+                monoScene.lt.styleMode = 1;
+                ltOut = options.panel3DManager->renderPanelScene(monoScene, targetW, targetH, options.forExport);
+            } else {
+                ltOut = options.panel3DManager->renderPanelScene(panel.scene3d, targetW, targetH, options.forExport);
+            }
+            if (options.forceGrayscaleLt && ltOut.success) {
+                ltOut.toneLayer = desaturateLtPreserveAlpha(ltOut.toneLayer);
+                ltOut.colorLayer = desaturateLtPreserveAlpha(ltOut.colorLayer);
+                ltOut.effectLayer = desaturateLtPreserveAlpha(ltOut.effectLayer);
+                ltOut.compositePreview = desaturateLtPreserveAlpha(ltOut.compositePreview);
+                ltOut.inkLayer = desaturateLtPreserveAlpha(ltOut.inkLayer);
             }
         }
+        const bool ltOk = want3D && ltOut.success;
+        const bool useSplit = ltOk && (!ltOut.toneLayer.isNull() || !ltOut.inkLayer.isNull());
 
-        if (drawManual) {
-            drawPanelObjects(painter, page, panel, pageRect);
-            drawPanelStrokes(painter, page, panel.strokes, pr);
+        auto drawTonePatternPart = [&](QPainter &p) {
+            if (effShowTone && drawToneAnd3D) {
+                renderTonePattern(p, pr.adjusted(2.0, 2.0, -2.0, -2.0), panel, options.screentoneLibrary, pagePxPerMm);
+            }
+        };
+        auto drawLtTonePart = [&](QPainter &p) {
+            if (!ltOk || blueDraft) return;
+            if (useSplit) {
+                if (drawToneAnd3D && !ltOut.toneLayer.isNull()) {
+                    p.drawImage(pr, ltOut.toneLayer);
+                }
+                if (drawToneAnd3D && !ltOut.effectLayer.isNull()) {
+                    p.drawImage(pr, ltOut.effectLayer);
+                }
+            } else if (drawToneAnd3D && !ltOut.compositePreview.isNull()) {
+                p.drawImage(pr, ltOut.compositePreview);
+            }
+        };
+        auto drawLtInkPart = [&](QPainter &p) {
+            if (!ltOk || !draw3DInk) return;
+            if (blueDraft) {
+                if (!options.forExport && !ltOut.inkLayer.isNull()) {
+                    const QImage bpInk = tintedInkImage(ltOut.inkLayer, QColor(0x4D, 0xA6, 0xFF), 0.42);
+                    p.drawImage(pr, bpInk);
+                }
+                return;
+            }
+            if (useSplit) {
+                if (!ltOut.inkLayer.isNull()) {
+                    p.drawImage(pr, ltOut.inkLayer);
+                }
+            }
+        };
+
+        if (panel.scene3d.enabled && !ltOk && panel.scene3d.renderState == PanelRenderState::Baked) {
+            painter.save();
+            painter.fillRect(pr.adjusted(3.0, 3.0, -3.0, -3.0), QColor(240, 240, 244));
+            painter.setPen(QPen(QColor(200, 60, 60), 2.0, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(pr.adjusted(3.0, 3.0, -3.0, -3.0));
+            painter.restore();
+        }
+
+        if (page.layers.isEmpty()) {
+            drawTonePatternPart(painter);
+            drawLtTonePart(painter);
+            drawLtInkPart(painter);
+            if (drawManual) {
+                drawPanelObjects(painter, page, panel, pageRect, options, -1, false);
+                if (hasEraserOnLayer(panel.strokes, page, -1, false)) {
+                    const QImage sImg = renderIsolatedStrokes(page, panel.strokes, pageRect, pr, imgW, imgH, true, pagePxPerMm, options.useBlend2DCanvas);
+                    painter.save();
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+                    painter.drawImage(pageRect, sImg);
+                    painter.restore();
+                } else {
+                    drawPanelStrokes(painter, page, panel.strokes, pr, -1, false, pagePxPerMm, options.useBlend2DCanvas);
+                }
+            }
+        } else {
+            QList<LayerBatchItem> batches;
+            QVector<int> layerToBatch(page.layers.size(), -1);
+
+            auto attachLtParts = [&](int targetLayer, std::function<void(QPainter &)> &toneJob, std::function<void(QPainter &)> &inkJob) {
+                Q_UNUSED(targetLayer);
+                Q_UNUSED(toneJob);
+                Q_UNUSED(inkJob);
+            };
+            Q_UNUSED(attachLtParts);
+
+            if (toneLayerIdx < 0 && effShowTone && drawToneAnd3D) {
+                LayerBatchItem b;
+                b.layerIndex = -1;
+                b.layer = nullptr;
+                b.draw = [drawTonePatternPart](QPainter &p) { drawTonePatternPart(p); };
+                batches.append(b);
+            }
+
+            const bool combineLtSameBatch = (ltToneTargetIdx == ltInkTargetIdx);
+            const bool deferImplicit3DAfterTone = (toneLayerIdx >= 0);
+            auto appendImplicit3DBatches = [&]() {
+                if (combineLtSameBatch && ltToneTargetIdx < 0 && ltOk) {
+                    LayerBatchItem b;
+                    b.layerIndex = -1;
+                    b.draw = [drawLtTonePart, drawLtInkPart](QPainter &p) {
+                        drawLtTonePart(p);
+                        drawLtInkPart(p);
+                    };
+                    batches.append(b);
+                } else if (!combineLtSameBatch) {
+                    if (ltToneTargetIdx < 0 && ltOk && !blueDraft) {
+                        LayerBatchItem b;
+                        b.layerIndex = -1;
+                        b.draw = [drawLtTonePart](QPainter &p) { drawLtTonePart(p); };
+                        batches.append(b);
+                    }
+                    if (ltInkTargetIdx < 0 && ltOk) {
+                        LayerBatchItem b;
+                        b.layerIndex = -1;
+                        b.draw = [drawLtInkPart](QPainter &p) { drawLtInkPart(p); };
+                        batches.append(b);
+                    }
+                }
+            };
+
+            if (!deferImplicit3DAfterTone) {
+                appendImplicit3DBatches();
+            }
+
+            for (int li = 0; li < page.layers.size(); ++li) {
+                const LayerNode *L = &page.layers[li];
+                LayerBatchItem b;
+                b.layerIndex = li;
+                b.layer = L;
+                b.forceSurface = hasEraserOnLayer(panel.strokes, page, li, true);
+                const bool doTonePat = (li == toneLayerIdx);
+                const bool doLtTone = (ltToneTargetIdx == li);
+                const bool doLtInk = (ltInkTargetIdx == li);
+                const bool doRaster = !L->rasterImagePath.isEmpty()
+                    && (L->rasterPanelId.isEmpty() || L->rasterPanelId == panel.id);
+                b.draw = [=, &drawTonePatternPart, &drawLtTonePart, &drawLtInkPart](QPainter &p) mutable {
+                    if (doTonePat) drawTonePatternPart(p);
+                    if (doLtTone) drawLtTonePart(p);
+                    if (doLtInk) drawLtInkPart(p);
+                    if (doRaster && (options.layerMask & PageLayerManualArt)) {
+                        const QImage rimg = loadImageCached(L->rasterImagePath, options.blobsRootPath);
+                        if (!rimg.isNull()) {
+                            p.drawImage(pr, rimg);
+                        }
+                    }
+                    if (drawManual) {
+                        drawPanelObjects(p, page, panel, pageRect, options, li, true);
+                        drawPanelStrokes(p, page, panel.strokes, pr, li, true, pagePxPerMm, options.useBlend2DCanvas);
+                    }
+                };
+                layerToBatch[li] = static_cast<int>(batches.size());
+                batches.append(b);
+                if (deferImplicit3DAfterTone && li == toneLayerIdx) {
+                    appendImplicit3DBatches();
+                }
+            }
+
+            Q_UNUSED(layerToBatch);
+            const QList<ScopeEntry> rootEntries = buildScopeEntries(page, batches, QString());
+            renderScopeEntries(painter, rootEntries, batches, page, pageRect, imgW, imgH, options);
         }
 
         painter.restore();
@@ -1044,21 +2211,75 @@ void PageRenderer::renderPage(
             painter.restore();
         }
 
-        if (drawBalloons) {
+        if (drawBalloonsCategory) {
             for (int b = 0; b < panel.balloons.size(); ++b) {
+                const SpeechBalloonNode &bal = panel.balloons[b];
+                const LayerNode *bl = bal.layerId.isEmpty() ? nullptr : PageRenderer::findLayerForItem(page, bal.layerId, QString());
+                if (bl) {
+                    if (!PageRenderer::isLayerAndGroupVisible(page, bl)) continue;
+                } else if (!effShowDialogue) {
+                    continue;
+                }
                 const bool bSel = options.showGuidesAndMeta && (i == options.activePanelIndex) && (b == options.activeBalloonIndex);
-                renderBalloon(painter, panel.balloons[b], pageRect, options, bSel);
+                painter.save();
+                if (bl) {
+                    painter.setOpacity(qBound(0.0, bl->opacity, 1.0));
+                    painter.setCompositionMode(layerBlendCompositionMode(bl->blendMode));
+                }
+                renderBalloon(painter, bal, pageRect, options, bSel);
+                painter.restore();
             }
         }
     }
 
-    /* Loose page-level strokes & balloons outside individual panel frames */
-    if (drawManual) {
-        drawPanelStrokes(painter, page, page.looseStrokes, pageRect);
+    if (drawManual && !page.looseStrokes.isEmpty()) {
+        if (hasEraserOnLayer(page.looseStrokes, page, -1, false)) {
+            const QImage looseImg = renderIsolatedStrokes(page, page.looseStrokes, pageRect, pageRect, imgW, imgH, true, pagePxPerMm);
+            painter.save();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawImage(pageRect, looseImg);
+            painter.restore();
+        } else {
+            drawPanelStrokes(painter, page, page.looseStrokes, pageRect, -1, false, pagePxPerMm, options.useBlend2DCanvas);
+        }
     }
-    if (drawBalloons) {
-        for (int b = 0; b < page.looseBalloons.size(); ++b) {
-            renderBalloon(painter, page.looseBalloons[b], pageRect, options, false);
+    if (drawBalloonsCategory) {
+        for (const SpeechBalloonNode &bal : page.looseBalloons) {
+            const LayerNode *bl = bal.layerId.isEmpty() ? nullptr : PageRenderer::findLayerForItem(page, bal.layerId, QString());
+            if (bl && !PageRenderer::isLayerAndGroupVisible(page, bl)) continue;
+            if (!bl && !effShowDialogue) continue;
+            painter.save();
+            if (bl) {
+                painter.setOpacity(qBound(0.0, bl->opacity, 1.0));
+                painter.setCompositionMode(layerBlendCompositionMode(bl->blendMode));
+            }
+            renderBalloon(painter, bal, pageRect, options, false);
+            painter.restore();
+        }
+    }
+
+    /* Optional running header & page number (drawn cleanly in top/bottom safe margin outside panel frames) */
+    if ((options.showPageNumbers && options.pageNumber > 0) || !options.runningHeader.trimmed().isEmpty()) {
+        if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr) {
+            painter.save();
+            QFont metaFont(QStringLiteral("Segoe UI"));
+            metaFont.setPixelSize(qMax(7, qRound(pageRect.height() * 0.013)));
+            painter.setFont(metaFont);
+            painter.setPen(QColor(60, 58, 56, 210));
+            const qreal marginH = qMax(12.0, pageRect.height() * 0.024);
+            const qreal sidePad = qMax(12.0, pageRect.width() * 0.04);
+            if (!options.runningHeader.trimmed().isEmpty()) {
+                const QRectF hdrRect(pageRect.left() + sidePad, pageRect.top() + 2.0,
+                                     pageRect.width() - sidePad * 2.0, marginH);
+                painter.drawText(hdrRect, Qt::AlignHCenter | Qt::AlignVCenter, options.runningHeader.trimmed());
+            }
+            if (options.showPageNumbers && options.pageNumber > 0) {
+                const QRectF numRect(pageRect.left() + sidePad, pageRect.bottom() - marginH - 2.0,
+                                     pageRect.width() - sidePad * 2.0, marginH);
+                painter.drawText(numRect, Qt::AlignHCenter | Qt::AlignVCenter, QString::number(options.pageNumber));
+            }
+            painter.restore();
         }
     }
 }
+

@@ -13,6 +13,7 @@ class WicImageCodec
 {
 public:
     static bool savePng(const QImage &image, const QString &filePath, QString *errorOut = nullptr);
+    static bool encodePng(const QImage &image, QByteArray *outBytes, QString *errorOut = nullptr);
     static bool saveJpeg(const QImage &image, const QString &filePath, int quality = 92, QString *errorOut = nullptr);
     static QImage loadFromMemory(const QByteArray &bytes);
     static QImage loadFromFile(const QString &filePath);

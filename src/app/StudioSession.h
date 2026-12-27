@@ -1,6 +1,8 @@
 #pragma once
 
 #include "DocumentModel.h"
+#include "../ai/MangaWorldEngine.h"
+#include "../ai/MangaVisualCritic.h"
 
 class Panel3DManager;
 #include "library/PanelTemplateLibrary.h"
@@ -11,8 +13,10 @@ class Panel3DManager;
 #include "library/CastLibrary.h"
 
 #include <QObject>
+#include <QJsonObject>
 #include <QPointF>
 #include <QPointer>
+#include <functional>
 
 class AssistGatewayClient;
 
@@ -46,6 +50,7 @@ public:
 
     bool canUndo() const;
     bool canRedo() const;
+    int deltaUndoEntryCount() const;
     void captureUndoPoint();
     void undo();
     void redo();
@@ -71,6 +76,14 @@ public:
     void addLayer(const QString &name);
     void removeLayer(int layerIndex);
     void renameLayer(int layerIndex, const QString &newName);
+    void setLayerClipped(int layerIndex, bool clipped);
+    void setLayerLockTransparency(int layerIndex, bool locked);
+    void addLayerGroup(const QString &name);
+    void assignLayerToGroup(int layerIndex, const QString &groupId);
+    void setLayerGroupVisibility(const QString &groupId, bool visible);
+    void setLayerGroupOpacity(const QString &groupId, qreal opacity);
+    bool paintLayerMaskStroke(int layerIndex, const QString &blobsRoot, const QPointF &pageNormA, const QPointF &pageNormB, qreal radiusNorm, bool reveal);
+    QString activeLayerName() const { return m_strokeLayerName; }
     void insertArmedMaterialAt(const QPointF &normalizedPoint);
     void insertObjectAtPanel(int panelIndex, const SceneObjectNode &object);
     void deleteSelection();
@@ -108,6 +121,8 @@ public:
     bool vectorEraseMode() const { return m_vectorEraseMode; }
     void setVectorEraseMode(bool enabled) { m_vectorEraseMode = enabled; }
     bool deleteStrokeAt(int pageIndex, int panelIndex, int strokeIndex);
+    bool adjustStrokeWidth(int panelIndex, int strokeIndex, qreal newWidthMm);
+    bool moveStrokeControlPoint(int panelIndex, int strokeIndex, int pointIndex, const QPointF &newPanelNormPos, qreal newPressure = -1.0);
 
     // Stroke simplification (Ramer-Douglas-Peucker). Mutates the active
     // panel's strokes when inside a single panel, or all panels on the active
@@ -133,7 +148,14 @@ public:
     void setCanvasRotation(qreal degrees);
     void setCanvasFlippedH(bool flipped);
     void setCanvasFlippedV(bool flipped);
+    void setSoftProofCmyk(bool enabled);
+    void setGamutWarning(bool enabled);
+    void setSoftProofIccPath(const QString &iccPath);
     void resetViewState();
+
+    // Cross-page Find & Replace (dialogue balloons & SFX labels)
+    int countTextMatches(const QString &query, bool caseSensitive = false) const;
+    int findReplaceText(const QString &query, const QString &replacement, bool caseSensitive = false, bool replaceAll = true);
 
     // Document stats
     DocumentStats documentStats() const;
@@ -160,6 +182,14 @@ public:
     SelectionState selectionState() const;
     void moveSelection(const QPointF &normalizedOffset);
     void deleteSelectedRegion();
+    QJsonObject serializeSelectionForClipboard() const;
+    int pasteFromClipboardJson(const QJsonObject &payload);
+    bool copySelectionToClipboard(QString *errorOut = nullptr) const;
+    bool cutSelectionToClipboard(QString *errorOut = nullptr);
+    int pasteFromClipboard();
+    int duplicateSelection(const QPointF &offset = QPointF(0.025, 0.025));
+    bool magicWandSelectAt(const QImage &renderedPage, const QPointF &pageNormPoint, qreal tolerance = 0.12);
+    bool applyFreeTransformToSelection(qreal scaleX, qreal scaleY, qreal rotationDeg, const QPointF &translateNorm = QPointF(0.0, 0.0));
 
     // Fill
     void setFillColor(const QColor &color);
@@ -167,6 +197,8 @@ public:
     FillConfig fillConfig() const;
     void fillActivePanel(const QColor &color);
     void fillSelection(const QColor &color);
+    bool smartFillActivePanelAt(const QPointF &pageNormPoint, const QColor &color, Panel3DManager *mgr = nullptr, int gapCloseRadiusPx = 4);
+    bool importMangaPageImage(const QImage &pageImg, Panel3DManager *mgr = nullptr, bool rtlReadingOrder = true, QString *summaryOut = nullptr);
     void addGradientToActivePanel(const QPointF &startPanelLocal, const QPointF &endPanelLocal, const QColor &color);
 
     PanelTemplateLibrary *panelTemplateLibrary() { return m_panelTemplateLibrary.data(); }
@@ -278,7 +310,7 @@ public:
     QList<AssistJob> assistJobs() const;
     void transitionAssistJobTo(const QString &jobId, AssistJobState newState);
     void requestCreditsForJob(const QString &jobId);
-    void dispatchAssistJob(const QString &jobId);
+    void dispatchAssistJob(const QString &jobId, const QJsonObject &payload = QJsonObject());
     void reconcileAssistJob(const QString &jobId);
     void cancelAssistJob(const QString &jobId);
     void refundAssistJob(const QString &jobId);
@@ -288,12 +320,25 @@ public:
     void retryAssistJob(const QString &jobId);
     void cleanupTerminalJobs();
     int totalCreditsSpent() const;
+    int totalNonRefundedInferenceCents() const;
     void setGatewayClient(AssistGatewayClient *client);
+    void setProjectDbPath(const QString &crowDbPath);
+    QString projectDbPath() const { return m_projectDbPath; }
+    int reconcilePendingJobsOnStartup();
 
     ReadingDirection readingDirection() const;
     void setReadingDirection(ReadingDirection dir);
     void loadCrowStudioStarterChapter();
     void captureUndoPoint(const QString &actionLabel);
+    void beginUndoGesture();
+    void endUndoGesture();
+    void restoreProjectDocumentUndoable(const ProjectDocument &document);
+    void setActiveObjectDepth(int depth);
+    void setActiveObjectRotation(qreal degrees);
+    void setActiveObjectScale(qreal scale);
+    void setActiveObjectOpacity(qreal opacity);
+    void setActivePanelCompositionHint(const QString &hint);
+    void addMaterialToLibrary(const MaterialAsset &asset, const MaterialCard &card);
     PanelScene3D activePanel3DScene() const;
     void enable3DOnActivePanel(const QString &vrmFilePath = QStringLiteral("builtin://mannequin"));
     void updateActivePanel3DScene(const PanelScene3D &scene, bool pushUndo = true);
@@ -308,10 +353,28 @@ public:
     PerspectiveRulerConfig activePagePerspectiveRuler() const;
     void setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo = true);
     void togglePerspectiveRuler(int pointCount);
+    bool syncPerspectiveRulerTo3DCamera(Panel3DManager *mgr);
 
     static QList<StyleFormPack> availableStyleFormPacks();
     StyleFormPack activeStyleFormPack() const { return m_document.styleFormPack; }
     void applyStyleFormPack(const StyleFormPack &pack, bool applyToAllExistingPanels = true);
+
+    static QList<StageSetPreset> availableStageSets();
+    bool applyStageSetToActivePanel(const QString &stageSetId);
+
+    QString captureLookSnapshotFromPanel(int castIndex, int sceneCharIndex, const QString &notes = QString());
+    bool migratePanelCharacterLook(int sceneCharIndex, const QString &targetVersionTag = QString());
+
+    /* Wave 24C: MangaMind Persistent World State, Surgical Directives & Autonomous Chapter */
+    WorldStateGraph worldState() const { return m_document.worldState; }
+    void setWorldState(const WorldStateGraph &ws, bool pushUndo = true);
+    void setOptInFeedbackEnabled(bool enabled);
+    bool applySurgicalDirectiveToActivePanel(const QString &directiveText, QString *summaryOut = nullptr);
+    CrowAi::ContinuityReport auditChapterContinuity() const;
+    int autoFixChapterContinuity();
+    void loadAutonomousChapter(const CrowAi::ChapterGenerationSpec &spec);
+    int extractActivePanel3DToVectorInk(Panel3DManager *mgr, QString *summaryOut = nullptr);
+    CrowAi::VisualRefineResult runVisualSelfCriticOnActivePage(Panel3DManager *mgr);
 
 Q_SIGNALS:
     void documentChanged();
@@ -329,7 +392,18 @@ Q_SIGNALS:
     void assistJobRevisionOffered(const QString &jobId);
     void assistJobTransitionRejected(const QString &jobId, const QString &reason);
 
+private Q_SLOTS:
+    void onGatewayCreditsReserved(const QString &jobId, bool success, const QString &error);
+    void onGatewayJobDispatched(const QString &jobId, bool success, const QString &error);
+    void onGatewayJobResultReady(const QString &jobId, const QJsonObject &resultPayload);
+    void onGatewayJobReconciled(const QString &jobId, const QString &state, const QString &error);
+    void onGatewayJobCancelled(const QString &jobId, bool success, const QString &error);
+    void onGatewayCreditsRefunded(const QString &jobId, bool success, const QString &error);
+
 private:
+    void persistAssistJobDurably(const QString &jobId) const;
+    void mutateWithUndo(const std::function<void(ProjectDocument &)> &fn, bool pushUndo = true);
+    void mutateActivePageWithDeltaUndo(const std::function<void(PageNode &)> &fn, bool pushUndo = true);
     struct SessionSnapshot
     {
         ProjectDocument document;
@@ -337,11 +411,16 @@ private:
         int activePanelIndex = 0;
         int activeBalloonIndex = -1;
         int activeObjectIndex = -1;
+        bool isPageDelta = false;
+        int deltaPageIndex = -1;
+        PageNode deltaPage;
     };
 
     SessionSnapshot currentSnapshot() const;
+    SessionSnapshot currentPageDeltaSnapshot(int pageIndex) const;
     void restoreSnapshot(const SessionSnapshot &snapshot);
     void pushUndoSnapshot();
+    void pushPageDeltaUndo(int pageIndex);
     void refillPanelsFromTemplate(const PanelTemplate &templateEntry, bool customized);
     void moveSelectedPanelContentToLoose(int panelIndex);
 
@@ -368,4 +447,7 @@ private:
     int m_activeCharacterIndex = -1;
     bool m_templateEditMode = false;
     QPointer<AssistGatewayClient> m_gatewayClient;
+    QString m_projectDbPath;
+    int m_undoGestureDepth = 0;
+    bool m_gestureSnapshotTaken = false;
 };

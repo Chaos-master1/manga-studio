@@ -16,6 +16,7 @@ public:
 
     void load();
     void ensureBuiltInFileSeeded();
+    void copyStylesFrom(const TextStyleLibrary &other) { m_styles = other.m_styles; }
 
     const QList<TextStyle> &all() const { return m_styles; }
     int count() const { return m_styles.size(); }

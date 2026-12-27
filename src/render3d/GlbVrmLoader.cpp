@@ -1,4 +1,8 @@
 #include "GlbVrmLoader.h"
+#include "FastGltfBridge.h"
+#include "MeshSculptKernel.h"
+#include "meshoptimizer.h"
+#include "AnimeCharacterBuilder.h"
 #include "NormalizedBoneRig.h"
 
 #ifndef NOMINMAX
@@ -12,11 +16,13 @@
 #include <wrl/client.h>
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QUrl>
 #include <QtMath>
 
 #include <algorithm>
@@ -137,8 +143,12 @@ struct AccessorView
 
     std::uint32_t getUInt(int index, int comp) const
     {
-        if (!valid || index < 0 || index >= count || comp < 0 || comp >= components || usesDenseStorage) {
+        if (!valid || index < 0 || index >= count || comp < 0 || comp >= components) {
             return 0;
+        }
+        if (usesDenseStorage) {
+            const float f = denseFloatStorage[static_cast<size_t>(index) * static_cast<size_t>(components) + static_cast<size_t>(comp)];
+            return (f > 0.0f && std::isfinite(f)) ? static_cast<std::uint32_t>(f) : 0u;
         }
         const int compSize = componentByteSize(componentType);
         return decodeComponentAsUInt(
@@ -255,51 +265,53 @@ QImage decodeImageWithWic(const QByteArray &rawBytes)
     const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool didInitCom = (coHr == S_OK || coHr == S_FALSE);
 
-    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
-    HRESULT hr = CoCreateInstance(
-        CLSID_WICImagingFactory,
-        nullptr,
-        CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(factory.GetAddressOf()));
-
     QImage result;
-    if (SUCCEEDED(hr) && factory) {
-        Microsoft::WRL::ComPtr<IWICStream> stream;
-        if (SUCCEEDED(factory->CreateStream(stream.GetAddressOf())) && stream) {
-            hr = stream->InitializeFromMemory(
-                reinterpret_cast<WICInProcPointer>(const_cast<char *>(rawBytes.constData())),
-                static_cast<DWORD>(rawBytes.size()));
-            if (SUCCEEDED(hr)) {
-                Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
-                hr = factory->CreateDecoderFromStream(
-                    stream.Get(),
-                    nullptr,
-                    WICDecodeMetadataCacheOnLoad,
-                    decoder.GetAddressOf());
-                if (SUCCEEDED(hr) && decoder) {
-                    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
-                    if (SUCCEEDED(decoder->GetFrame(0, frame.GetAddressOf())) && frame) {
-                        UINT w = 0, h = 0;
-                        if (SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0) {
-                            Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
-                            if (SUCCEEDED(factory->CreateFormatConverter(converter.GetAddressOf())) && converter) {
-                                hr = converter->Initialize(
-                                    frame.Get(),
-                                    GUID_WICPixelFormat32bppRGBA,
-                                    WICBitmapDitherTypeNone,
-                                    nullptr,
-                                    0.0,
-                                    WICBitmapPaletteTypeCustom);
-                                if (SUCCEEDED(hr)) {
-                                    result = QImage(static_cast<int>(w), static_cast<int>(h), QImage::Format_RGBA8888);
-                                    if (!result.isNull()) {
-                                        hr = converter->CopyPixels(
-                                            nullptr,
-                                            static_cast<UINT>(result.bytesPerLine()),
-                                            static_cast<UINT>(result.bytesPerLine()) * h,
-                                            result.bits());
-                                        if (FAILED(hr)) {
-                                            result = QImage();
+    {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+        HRESULT hr = CoCreateInstance(
+            CLSID_WICImagingFactory,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(factory.GetAddressOf()));
+
+        if (SUCCEEDED(hr) && factory) {
+            Microsoft::WRL::ComPtr<IWICStream> stream;
+            if (SUCCEEDED(factory->CreateStream(stream.GetAddressOf())) && stream) {
+                hr = stream->InitializeFromMemory(
+                    reinterpret_cast<WICInProcPointer>(const_cast<char *>(rawBytes.constData())),
+                    static_cast<DWORD>(rawBytes.size()));
+                if (SUCCEEDED(hr)) {
+                    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+                    hr = factory->CreateDecoderFromStream(
+                        stream.Get(),
+                        nullptr,
+                        WICDecodeMetadataCacheOnLoad,
+                        decoder.GetAddressOf());
+                    if (SUCCEEDED(hr) && decoder) {
+                        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+                        if (SUCCEEDED(decoder->GetFrame(0, frame.GetAddressOf())) && frame) {
+                            UINT w = 0, h = 0;
+                            if (SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 16384 && h <= 16384) {
+                                Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+                                if (SUCCEEDED(factory->CreateFormatConverter(converter.GetAddressOf())) && converter) {
+                                    hr = converter->Initialize(
+                                        frame.Get(),
+                                        GUID_WICPixelFormat32bppRGBA,
+                                        WICBitmapDitherTypeNone,
+                                        nullptr,
+                                        0.0,
+                                        WICBitmapPaletteTypeCustom);
+                                    if (SUCCEEDED(hr)) {
+                                        result = QImage(static_cast<int>(w), static_cast<int>(h), QImage::Format_RGBA8888);
+                                        if (!result.isNull()) {
+                                            hr = converter->CopyPixels(
+                                                nullptr,
+                                                static_cast<UINT>(result.bytesPerLine()),
+                                                static_cast<UINT>(result.bytesPerLine()) * h,
+                                                result.bits());
+                                            if (FAILED(hr)) {
+                                                result = QImage();
+                                            }
                                         }
                                     }
                                 }
@@ -685,6 +697,9 @@ VrmModel GlbVrmLoader::loadFromFile(const QString &filePath)
     if (filePath.trimmed().compare(QLatin1String("builtin://mannequin"), Qt::CaseInsensitive) == 0) {
         return createProceduralMannequin();
     }
+    if (AnimeCharacterBuilder::isAnimeBuiltinUri(filePath)) {
+        return AnimeCharacterBuilder::buildFromUri(filePath);
+    }
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         VrmModel err;
@@ -693,12 +708,25 @@ VrmModel GlbVrmLoader::loadFromFile(const QString &filePath)
     }
     const QByteArray data = file.readAll();
     file.close();
-    VrmModel model = loadFromMemory(data, QFileInfo(filePath).fileName());
+    const QFileInfo fi(filePath);
+    VrmModel model = loadFromMemory(data, fi.fileName(), fi.absolutePath());
     model.sourcePath = filePath;
     return model;
 }
 
-VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString &virtualName)
+VrmModel GlbVrmLoader::loadFromMemoryFast(const QByteArray &glbBytes, const QString &virtualName, const QString &baseDir)
+{
+    const FastGltfInspection probe = FastGltfBridge::inspectGlbMemory(glbBytes);
+    if (!probe.valid) {
+        VrmModel bad;
+        bad.sourcePath = virtualName;
+        bad.errorMessage = probe.error.isEmpty() ? QStringLiteral("fastgltf validation failed") : probe.error;
+        return bad;
+    }
+    return loadFromMemory(glbBytes, virtualName, baseDir);
+}
+
+VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString &virtualName, const QString &baseDir)
 {
     VrmModel model;
     model.sourcePath = virtualName;
@@ -793,11 +821,12 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
     const QJsonArray skinsJson = root[QLatin1String("skins")].toArray();
     const QJsonArray scenesJson = root[QLatin1String("scenes")].toArray();
 
-    /* Decode images referenced by textures (one QImage per glTF image index) */
+    /* Decode images referenced by textures (bufferView, data: base64 URI, or external relative URI) */
     std::vector<QImage> decodedImages(static_cast<size_t>(imagesJson.size()));
     for (int i = 0; i < imagesJson.size(); ++i) {
         const QJsonObject imgObj = imagesJson[i].toObject();
         const int bvIdx = imgObj[QLatin1String("bufferView")].toInt(-1);
+        const QString uri = imgObj[QLatin1String("uri")].toString().trimmed();
         if (bvIdx >= 0 && bvIdx < bufferViews.size()) {
             const QJsonObject bv = bufferViews[bvIdx].toObject();
             const qint64 bvOff = bv[QLatin1String("byteOffset")].toInteger(0);
@@ -805,15 +834,62 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
             if (bvOff >= 0 && bvLen > 0 && bvOff + bvLen <= binChunk.size()) {
                 const QByteArray slice = binChunk.mid(static_cast<int>(bvOff), static_cast<int>(bvLen));
                 decodedImages[static_cast<size_t>(i)] = decodeEmbeddedImage(slice);
+                if (decodedImages[static_cast<size_t>(i)].isNull()) {
+                    model.loadWarnings.append(QStringLiteral("Image[%1] embedded bufferView %2 failed to decode.").arg(i).arg(bvIdx));
+                }
+            } else {
+                model.loadWarnings.append(QStringLiteral("Image[%1] bufferView %2 out of BIN chunk bounds.").arg(i).arg(bvIdx));
+            }
+        } else if (!uri.isEmpty()) {
+            if (uri.startsWith(QLatin1String("data:"), Qt::CaseInsensitive)) {
+                const qsizetype comma = uri.indexOf(QLatin1Char(','));
+                if (comma > 0) {
+                    const QByteArray rawImg = QByteArray::fromBase64(uri.mid(comma + 1).toLatin1());
+                    decodedImages[static_cast<size_t>(i)] = decodeEmbeddedImage(rawImg);
+                }
+                if (decodedImages[static_cast<size_t>(i)].isNull()) {
+                    model.loadWarnings.append(QStringLiteral("Image[%1] data URI failed to decode.").arg(i));
+                }
+            } else {
+                const QString relDecoded = QUrl::fromPercentEncoding(uri.toUtf8());
+                if (baseDir.isEmpty() || !QFileInfo(relDecoded).isRelative()) {
+                    model.loadWarnings.append(QStringLiteral("Image[%1] blocked external texture URI outside model directory: %2").arg(i).arg(uri));
+                    continue;
+                }
+                const QString canonBase = QFileInfo(baseDir).canonicalFilePath();
+                const QString resolvedPath = QDir(baseDir).filePath(relDecoded);
+                const QString canonResolved = QFileInfo(resolvedPath).canonicalFilePath();
+                const QString basePrefix = canonBase.endsWith(QLatin1Char('/')) ? canonBase : (canonBase + QLatin1Char('/'));
+                if (canonBase.isEmpty() || canonResolved.isEmpty() || !canonResolved.startsWith(basePrefix, Qt::CaseInsensitive)) {
+                    model.loadWarnings.append(QStringLiteral("Image[%1] external texture URI missing or escaped base directory: %2").arg(i).arg(uri));
+                    continue;
+                }
+                QFile extFile(canonResolved);
+                if (!extFile.exists() || !extFile.open(QIODevice::ReadOnly)) {
+                    model.loadWarnings.append(QStringLiteral("Image[%1] external texture URI missing or unreadable: %2").arg(i).arg(uri));
+                } else {
+                    const QByteArray extBytes = extFile.readAll();
+                    extFile.close();
+                    decodedImages[static_cast<size_t>(i)] = decodeEmbeddedImage(extBytes);
+                    if (decodedImages[static_cast<size_t>(i)].isNull()) {
+                        model.loadWarnings.append(QStringLiteral("Image[%1] external texture URI failed to decode: %2").arg(i).arg(uri));
+                    }
+                }
             }
         }
     }
 
-    /* Map glTF textures array -> VrmTexture entries */
+    /* Map glTF textures array -> VrmTexture entries (supporting EXT_texture_webp) */
     model.textures.resize(static_cast<size_t>(texturesJson.size()));
     for (int i = 0; i < texturesJson.size(); ++i) {
         const QJsonObject tObj = texturesJson[i].toObject();
-        const int srcIdx = tObj[QLatin1String("source")].toInt(-1);
+        int srcIdx = tObj[QLatin1String("source")].toInt(-1);
+        if (srcIdx < 0) {
+            const QJsonObject texExt = tObj[QLatin1String("extensions")].toObject();
+            if (texExt.contains(QLatin1String("EXT_texture_webp"))) {
+                srcIdx = texExt[QLatin1String("EXT_texture_webp")].toObject()[QLatin1String("source")].toInt(-1);
+            }
+        }
         model.textures[static_cast<size_t>(i)].name = tObj[QLatin1String("name")].toString();
         if (srcIdx >= 0 && static_cast<size_t>(srcIdx) < decodedImages.size()) {
             model.textures[static_cast<size_t>(i)].imageRgba8 = decodedImages[static_cast<size_t>(srcIdx)];
@@ -868,7 +944,14 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
                 mat.outlineWidthFactor = 0.0f;
             } else {
                 const float owf = static_cast<float>(mtoon[QLatin1String("outlineWidthFactor")].toDouble(1.0));
-                mat.outlineWidthFactor = (owf > 0.0f) ? std::min(owf, 2.0f) : 0.0f;
+                if (owf <= 0.0f) {
+                    mat.outlineWidthFactor = 0.0f;
+                } else if (owf < 0.05f) {
+                    /* VRM 1.0 worldCoordinates outlineWidthFactor is in meters (typical 0.001..0.005) */
+                    mat.outlineWidthFactor = std::clamp(owf / 0.002f, 0.25f, 2.0f);
+                } else {
+                    mat.outlineWidthFactor = std::min(owf, 2.0f);
+                }
             }
         }
 
@@ -927,13 +1010,18 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
             || lowerName.contains(QLatin1String("facemouth"))
             || lowerName.contains(QLatin1String("_eye"));
 
-        mat.isFaceMaterial = isEyeOrDetail
-            || lowerName.contains(QLatin1String("face"))
-            || lowerName.contains(QLatin1String("head"));
+        const bool isNonFaceWord = lowerName.contains(QLatin1String("surface"))
+            || lowerName.contains(QLatin1String("interface"))
+            || lowerName.contains(QLatin1String("headband"))
+            || lowerName.contains(QLatin1String("headphones"))
+            || lowerName.contains(QLatin1String("arrowhead"));
+        const bool isFaceLike = !isNonFaceWord && (lowerName.contains(QLatin1String("face")) || lowerName.contains(QLatin1String("head")));
+
+        mat.isFaceMaterial = isEyeOrDetail || isFaceLike;
 
         if (isEyeOrDetail) {
             mat.role = VrmMaterialRole::EyeFeature;
-        } else if (lowerName.contains(QLatin1String("face")) || lowerName.contains(QLatin1String("head"))) {
+        } else if (isFaceLike) {
             mat.role = VrmMaterialRole::FaceSkin;
         } else if (lowerName.contains(QLatin1String("hair"))) {
             mat.role = VrmMaterialRole::Hair;
@@ -991,7 +1079,7 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
                 if (jntView.valid && vIdx < jntView.count) {
                     for (int k = 0; k < 4; ++k) {
                         const std::uint32_t j = jntView.getUInt(vIdx, k);
-                        v.joints[k] = static_cast<std::uint16_t>(std::min<std::uint32_t>(j, 255u));
+                        v.joints[k] = static_cast<std::uint16_t>(std::min<std::uint32_t>(j, 1023u));
                     }
                 }
                 if (wgtView.valid && vIdx < wgtView.count) {
@@ -1050,6 +1138,10 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
                 }
                 prim.morphTargets.push_back(std::move(mt));
             }
+            if (prim.indices.size() >= 3 && !prim.vertices.empty()) {
+                meshopt_optimizeVertexCache(prim.indices.data(), prim.indices.data(), prim.indices.size(), prim.vertices.size());
+                MeshSculptKernel::computeSmoothOutlineNormals(prim);
+            }
             mesh.primitives.push_back(std::move(prim));
         }
     }
@@ -1062,9 +1154,30 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
         node.name = nObj[QLatin1String("name")].toString();
         node.meshIndex = nObj[QLatin1String("mesh")].toInt(-1);
         node.skinIndex = nObj[QLatin1String("skin")].toInt(-1);
-        node.restTranslation = readVec3Array(nObj[QLatin1String("translation")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
-        node.restRotation = readQuatArray(nObj[QLatin1String("rotation")].toArray());
-        node.restScale = readVec3Array(nObj[QLatin1String("scale")].toArray(), QVector3D(1.0f, 1.0f, 1.0f));
+        const QJsonArray matArr = nObj[QLatin1String("matrix")].toArray();
+        if (matArr.size() == 16) {
+            float colM[16];
+            for (int mi = 0; mi < 16; ++mi) colM[mi] = static_cast<float>(matArr[mi].toDouble(0.0));
+            const QVector3D tx(colM[12], colM[13], colM[14]);
+            const QVector3D cx(colM[0], colM[1], colM[2]);
+            const QVector3D cy(colM[4], colM[5], colM[6]);
+            const QVector3D cz(colM[8], colM[9], colM[10]);
+            const float sx = std::max(cx.length(), 1e-6f);
+            const float sy = std::max(cy.length(), 1e-6f);
+            const float sz = std::max(cz.length(), 1e-6f);
+            float r3[9] = {
+                cx.x() / sx, cy.x() / sy, cz.x() / sz,
+                cx.y() / sx, cy.y() / sy, cz.y() / sz,
+                cx.z() / sx, cy.z() / sy, cz.z() / sz
+            };
+            node.restTranslation = tx;
+            node.restScale = QVector3D(sx, sy, sz);
+            node.restRotation = QQuaternion::fromRotationMatrix(QMatrix3x3(r3)).normalized();
+        } else {
+            node.restTranslation = readVec3Array(nObj[QLatin1String("translation")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
+            node.restRotation = readQuatArray(nObj[QLatin1String("rotation")].toArray());
+            node.restScale = readVec3Array(nObj[QLatin1String("scale")].toArray(), QVector3D(1.0f, 1.0f, 1.0f));
+        }
         const QJsonArray ch = nObj[QLatin1String("children")].toArray();
         for (const QJsonValue &cv : ch) {
             const int childIdx = cv.toInt(-1);
@@ -1136,28 +1249,32 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
                 model.humanoid.boneNameToNodeIndex.insert(NormalizedBoneRig::canonicalBoneName(it.key()), nodeIdx);
             }
         }
-        const QJsonObject presetsObj = extensions[QLatin1String("VRMC_vrm")].toObject()
-            [QLatin1String("expressions")].toObject()[QLatin1String("preset")].toObject();
-        for (auto it = presetsObj.constBegin(); it != presetsObj.constEnd(); ++it) {
-            VrmExpressionPreset ep;
-            ep.presetName = it.key();
-            const QJsonArray binds = it.value().toObject()[QLatin1String("morphTargetBinds")].toArray();
-            for (const QJsonValue &bv : binds) {
-                const QJsonObject bObj = bv.toObject();
-                const int nodeIdx = bObj[QLatin1String("node")].toInt(-1);
-                const int idx = bObj[QLatin1String("index")].toInt(-1);
-                const float w = static_cast<float>(bObj[QLatin1String("weight")].toDouble(1.0));
-                if (nodeIdx >= 0 && nodeIdx < static_cast<int>(model.nodes.size()) && idx >= 0) {
-                    const int mIdx = model.nodes[static_cast<size_t>(nodeIdx)].meshIndex;
-                    if (mIdx >= 0) {
-                        ep.binds.append({mIdx, idx, w});
+        const QJsonObject exprRootObj = extensions[QLatin1String("VRMC_vrm")].toObject()
+            [QLatin1String("expressions")].toObject();
+        auto parseVrm1ExprMap = [&](const QJsonObject &mapObj) {
+            for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
+                VrmExpressionPreset ep;
+                ep.presetName = it.key();
+                const QJsonArray binds = it.value().toObject()[QLatin1String("morphTargetBinds")].toArray();
+                for (const QJsonValue &bv : binds) {
+                    const QJsonObject bObj = bv.toObject();
+                    const int nodeIdx = bObj[QLatin1String("node")].toInt(-1);
+                    const int idx = bObj[QLatin1String("index")].toInt(-1);
+                    const float w = static_cast<float>(bObj[QLatin1String("weight")].toDouble(1.0));
+                    if (nodeIdx >= 0 && nodeIdx < static_cast<int>(model.nodes.size()) && idx >= 0) {
+                        const int mIdx = model.nodes[static_cast<size_t>(nodeIdx)].meshIndex;
+                        if (mIdx >= 0) {
+                            ep.binds.append({mIdx, idx, w});
+                        }
                     }
                 }
+                if (!ep.binds.isEmpty()) {
+                    model.expressions.append(ep);
+                }
             }
-            if (!ep.binds.isEmpty()) {
-                model.expressions.append(ep);
-            }
-        }
+        };
+        parseVrm1ExprMap(exprRootObj[QLatin1String("preset")].toObject());
+        parseVrm1ExprMap(exprRootObj[QLatin1String("custom")].toObject());
     } else if (hasVrm0) {
         const QJsonArray hbArr = extensions[QLatin1String("VRM")].toObject()
             [QLatin1String("humanoid")].toObject()[QLatin1String("humanBones")].toArray();
@@ -1203,11 +1320,18 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
             VrmSpringCollider col;
             col.nodeIndex = co[QLatin1String("node")].toInt(-1);
             const QJsonObject shapeObj = co[QLatin1String("shape")].toObject();
-            const QJsonObject sph = shapeObj.contains(QLatin1String("sphere"))
-                ? shapeObj[QLatin1String("sphere")].toObject()
-                : shapeObj[QLatin1String("capsule")].toObject();
-            col.offset = readVec3Array(sph[QLatin1String("offset")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
-            col.radius = static_cast<float>(sph[QLatin1String("radius")].toDouble(0.08));
+            if (shapeObj.contains(QLatin1String("sphere"))) {
+                const QJsonObject sph = shapeObj[QLatin1String("sphere")].toObject();
+                col.offset = readVec3Array(sph[QLatin1String("offset")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
+                col.radius = static_cast<float>(sph[QLatin1String("radius")].toDouble(0.08));
+                col.isCapsule = false;
+            } else {
+                const QJsonObject cap = shapeObj[QLatin1String("capsule")].toObject();
+                col.offset = readVec3Array(cap[QLatin1String("offset")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
+                col.tailOffset = readVec3Array(cap[QLatin1String("tail")].toArray(), QVector3D(0.0f, 0.0f, 0.0f));
+                col.radius = static_cast<float>(cap[QLatin1String("radius")].toDouble(0.08));
+                col.isCapsule = true;
+            }
             model.springColliders.push_back(col);
         }
         const QJsonArray cgArr = sbObj[QLatin1String("colliderGroups")].toArray();
@@ -1275,6 +1399,14 @@ VrmModel GlbVrmLoader::loadFromMemory(const QByteArray &glbBytes, const QString 
                     static_cast<float>(off[QLatin1String("y")].toDouble(0.0)),
                     static_cast<float>(off[QLatin1String("z")].toDouble(0.0)));
                 col.radius = static_cast<float>(co[QLatin1String("radius")].toDouble(0.08));
+                if (co[QLatin1String("shapeType")].toString().compare(QLatin1String("capsule"), Qt::CaseInsensitive) == 0) {
+                    const QJsonObject tl = co[QLatin1String("tail")].toObject();
+                    col.tailOffset = QVector3D(
+                        static_cast<float>(tl[QLatin1String("x")].toDouble(0.0)),
+                        static_cast<float>(tl[QLatin1String("y")].toDouble(0.0)),
+                        static_cast<float>(tl[QLatin1String("z")].toDouble(0.0)));
+                    col.isCapsule = true;
+                }
                 indices.push_back(static_cast<int>(model.springColliders.size()));
                 model.springColliders.push_back(col);
             }

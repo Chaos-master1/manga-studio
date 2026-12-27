@@ -281,6 +281,56 @@ void drawVectorGlyph(QPainter &p, StudioIconId id, const QColor &strokeColor, co
         p.drawEllipse(QPointF(18.5, 5.2), 1.6, 1.6);
         break;
     }
+    case StudioIconId::RectSelect: {
+        QPen dash(strokeColor, 1.75, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(dash);
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(QRectF(4.0, 5.0, 16.0, 14.0));
+        p.setPen(accentPen);
+        p.drawLine(QPointF(16.0, 19.0), QPointF(21.0, 19.0));
+        p.drawLine(QPointF(18.5, 16.5), QPointF(18.5, 21.5));
+        break;
+    }
+    case StudioIconId::Lasso: {
+        QPainterPath lp;
+        lp.moveTo(6.0, 12.0);
+        lp.cubicTo(4.0, 5.0, 15.0, 3.0, 18.8, 7.8);
+        lp.cubicTo(21.8, 12.0, 15.5, 17.0, 9.8, 15.8);
+        lp.cubicTo(7.2, 15.2, 6.2, 14.0, 6.0, 12.0);
+        p.setPen(pen);
+        p.setBrush(QColor(strokeColor.red(), strokeColor.green(), strokeColor.blue(), 22));
+        p.drawPath(lp);
+        p.setPen(accentPen);
+        p.drawEllipse(QPointF(9.5, 16.5), 1.6, 1.6);
+        p.drawLine(QPointF(9.5, 18.1), QPointF(11.8, 21.2));
+        break;
+    }
+    case StudioIconId::Fill: {
+        QPolygonF bucket;
+        bucket << QPointF(4.5, 12.0) << QPointF(11.5, 5.0) << QPointF(17.5, 11.0) << QPointF(10.5, 18.0);
+        p.setPen(pen);
+        p.setBrush(QColor(strokeColor.red(), strokeColor.green(), strokeColor.blue(), 34));
+        p.drawPolygon(bucket);
+        p.drawArc(QRectF(7.2, 2.8, 6.5, 6.2), 180 * 16, -180 * 16);
+        QPainterPath drop;
+        drop.moveTo(18.6, 12.5);
+        drop.quadTo(21.2, 16.8, 18.6, 19.8);
+        drop.quadTo(16.0, 16.8, 18.6, 12.5);
+        p.setPen(accentPen);
+        p.setBrush(accentColor);
+        p.drawPath(drop);
+        break;
+    }
+    case StudioIconId::Gradient: {
+        QLinearGradient lg(4.0, 0.0, 20.0, 0.0);
+        lg.setColorAt(0.0, strokeColor);
+        lg.setColorAt(0.55, accentColor);
+        lg.setColorAt(1.0, QColor(255, 255, 255, 20));
+        p.setPen(pen);
+        p.setBrush(lg);
+        p.drawRoundedRect(QRectF(3.5, 5.0, 17.0, 14.0), 2.0, 2.0);
+        break;
+    }
     }
 }
 

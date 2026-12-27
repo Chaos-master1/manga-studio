@@ -1,19 +1,25 @@
 #include "Panel3DManager.h"
+#include <QSaveFile>
+#include "../render3d/AnimeCharacterBuilder.h"
 #include "../render3d/GlbVrmLoader.h"
+#include "../render3d/NormalizedBoneRig.h"
+#include "../render3d/PoseEngine.h"
 #include "../render3d/StagePropFactory.h"
 #include "../render3d/WicImageCodec.h"
+
+#include <QMatrix3x3>
 
 #include <QColor>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
+#include <QPainter>
 #include <algorithm>
 
 namespace
 {
 
-constexpr size_t kMaxModelCache = 8;
-constexpr size_t kMaxRenderCache = 32;
+constexpr size_t kMaxModelCache = 12;
 
 } // namespace
 
@@ -65,25 +71,59 @@ QString Panel3DManager::projectBlobsRoot() const
     return m_blobsRoot;
 }
 
-const Render3D::VrmModel *Panel3DManager::loadOrGetModel(const QString &vrmFilePath)
+std::shared_ptr<const Render3D::VrmModel> Panel3DManager::loadOrGetModelShared(const QString &vrmFilePath)
 {
+    auto ensureMannequin = [this]() -> std::shared_ptr<const Render3D::VrmModel> {
+        if (!m_builtinMannequin) {
+            m_builtinMannequin = std::make_shared<Render3D::VrmModel>(Render3D::GlbVrmLoader::createProceduralMannequin());
+        }
+        return m_builtinMannequin;
+    };
+
     const QString trimmed = vrmFilePath.trimmed();
     if (trimmed.isEmpty() || trimmed.compare(QLatin1String("builtin://mannequin"), Qt::CaseInsensitive) == 0) {
-        if (!m_mannequinReady) {
-            m_builtinMannequin = Render3D::GlbVrmLoader::createProceduralMannequin();
-            m_mannequinReady = true;
-        }
-        return &m_builtinMannequin;
+        return ensureMannequin();
     }
 
     if (trimmed.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
         const QString propKey = trimmed.mid(QStringLiteral("builtin://prop/").length()).trimmed().toLower();
         const QString cacheKey = QStringLiteral("builtin://prop/") + propKey;
         if (!m_modelCache.contains(cacheKey)) {
-            Render3D::VrmModel prop = Render3D::StagePropFactory::createProp(propKey);
-            m_modelCache.insert(cacheKey, std::move(prop));
+            auto prop = std::make_shared<Render3D::VrmModel>(Render3D::StagePropFactory::createProp(propKey));
+            m_modelCache.insert(cacheKey, prop);
         }
-        return &m_modelCache[cacheKey];
+        return m_modelCache.value(cacheKey);
+    }
+
+    if (trimmed.startsWith(QLatin1String("builtin://set/"), Qt::CaseInsensitive)) {
+        const QString setKey = trimmed.mid(QStringLiteral("builtin://set/").length()).trimmed().toLower();
+        const QString cacheKey = QStringLiteral("builtin://set/") + setKey;
+        if (!m_modelCache.contains(cacheKey)) {
+            auto setModel = std::make_shared<Render3D::VrmModel>(Render3D::StagePropFactory::createStageSet(setKey));
+            m_modelCache.insert(cacheKey, setModel);
+        }
+        return m_modelCache.value(cacheKey);
+    }
+
+    if (Render3D::AnimeCharacterBuilder::isAnimeBuiltinUri(trimmed)) {
+        const QString cacheKey = trimmed;
+        if (m_modelCache.contains(cacheKey)) {
+            auto it = std::find(m_modelLru.begin(), m_modelLru.end(), cacheKey);
+            if (it != m_modelLru.end()) m_modelLru.erase(it);
+            m_modelLru.push_back(cacheKey);
+            return m_modelCache.value(cacheKey);
+        }
+        auto built = std::make_shared<Render3D::VrmModel>(Render3D::AnimeCharacterBuilder::buildFromUri(trimmed));
+        while (m_modelLru.size() >= kMaxModelCache) {
+            const QString evictPath = m_modelLru.front();
+            m_modelLru.pop_front();
+            if (auto oldPtr = m_modelCache.take(evictPath)) {
+                m_renderer.evictModelFromGpuCache(oldPtr->contentSha256);
+            }
+        }
+        m_modelCache.insert(cacheKey, built);
+        m_modelLru.push_back(cacheKey);
+        return built;
     }
 
     const QString normKey = QFileInfo(trimmed).absoluteFilePath();
@@ -93,30 +133,30 @@ const Render3D::VrmModel *Panel3DManager::loadOrGetModel(const QString &vrmFileP
             m_modelLru.erase(it);
         }
         m_modelLru.push_back(normKey);
-        return &m_modelCache[normKey];
+        return m_modelCache.value(normKey);
     }
 
-    Render3D::VrmModel loaded = Render3D::GlbVrmLoader::loadFromFile(trimmed);
-    if (!loaded.valid) {
-        if (!m_mannequinReady) {
-            m_builtinMannequin = Render3D::GlbVrmLoader::createProceduralMannequin();
-            m_mannequinReady = true;
-        }
-        return &m_builtinMannequin;
+    auto loaded = std::make_shared<Render3D::VrmModel>(Render3D::GlbVrmLoader::loadFromFile(trimmed));
+    if (!loaded->valid) {
+        return ensureMannequin();
     }
 
     while (m_modelLru.size() >= kMaxModelCache) {
         const QString evictPath = m_modelLru.front();
         m_modelLru.pop_front();
-        if (m_modelCache.contains(evictPath)) {
-            m_renderer.evictModelFromGpuCache(m_modelCache[evictPath].contentSha256);
-            m_modelCache.remove(evictPath);
+        if (auto oldPtr = m_modelCache.take(evictPath)) {
+            m_renderer.evictModelFromGpuCache(oldPtr->contentSha256);
         }
     }
 
-    m_modelCache.insert(normKey, std::move(loaded));
+    m_modelCache.insert(normKey, loaded);
     m_modelLru.push_back(normKey);
-    return &m_modelCache[normKey];
+    return loaded;
+}
+
+const Render3D::VrmModel *Panel3DManager::loadOrGetModel(const QString &vrmFilePath)
+{
+    return loadOrGetModelShared(vrmFilePath).get();
 }
 
 const Render3D::VrmaClip *Panel3DManager::loadOrGetVrma(const QString &vrmaFilePath)
@@ -160,16 +200,30 @@ const Render3D::VrmaClip *Panel3DManager::loadOrGetVrma(const QString &vrmaFileP
 
 void Panel3DManager::invalidateModel(const QString &vrmFilePath)
 {
-    const QString normKey = QFileInfo(vrmFilePath.trimmed()).absoluteFilePath();
-    if (m_modelCache.contains(normKey)) {
-        m_renderer.evictModelFromGpuCache(m_modelCache[normKey].contentSha256);
-        m_modelCache.remove(normKey);
+    const QString trimmed = vrmFilePath.trimmed();
+    QString key = trimmed.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)
+        ? (QStringLiteral("builtin://prop/") + trimmed.mid(QStringLiteral("builtin://prop/").length()).trimmed().toLower())
+        : (trimmed.startsWith(QLatin1String("builtin://set/"), Qt::CaseInsensitive)
+            ? (QStringLiteral("builtin://set/") + trimmed.mid(QStringLiteral("builtin://set/").length()).trimmed().toLower())
+            : (trimmed.startsWith(QLatin1String("builtin://anime/"), Qt::CaseInsensitive)
+                ? trimmed
+                : QFileInfo(trimmed).absoluteFilePath()));
+    if (auto oldPtr = m_modelCache.take(key)) {
+        m_renderer.evictModelFromGpuCache(oldPtr->contentSha256);
     }
-    auto it = std::find(m_modelLru.begin(), m_modelLru.end(), normKey);
+    auto it = std::find(m_modelLru.begin(), m_modelLru.end(), key);
     if (it != m_modelLru.end()) {
         m_modelLru.erase(it);
     }
     clearRenderCache();
+}
+
+bool Panel3DManager::isBakeStale(const PanelScene3D &scene)
+{
+    return scene.enabled
+        && scene.renderState == PanelRenderState::Baked
+        && !scene.bakedSceneHash.isEmpty()
+        && scene.bakedSceneHash != computeSceneHash(scene);
 }
 
 QString Panel3DManager::computeSceneHash(const PanelScene3D &scene)
@@ -195,7 +249,7 @@ QString Panel3DManager::computeSceneHash(const PanelScene3D &scene)
     feedNum(scene.camera.targetOffsetX);
     feedNum(scene.camera.targetOffsetY);
     feedNum(scene.camera.targetOffsetZ);
-
+    feedNum(scene.camera.rollDeg);
     feedNum(scene.lt.styleMode);
     feedNum(scene.lt.lightYawDeg);
     feedNum(scene.lt.lightPitchDeg);
@@ -217,6 +271,15 @@ QString Panel3DManager::computeSceneHash(const PanelScene3D &scene)
     feedNum(scene.lt.enableFaceSdf ? 1.0 : 0.0);
     feedNum(scene.lt.enableHairAngelRing ? 1.0 : 0.0);
     feedNum(scene.lt.backdropMode);
+    feedStr(scene.lt.speedlinesFocusBone);
+    feedNum(scene.lt.ssaa2x ? 1.0 : 0.0);
+    feedNum(scene.lt.betaNuriThreshold);
+    feedNum(scene.lt.weatherMode);
+    feedNum(scene.lt.enableStudioAo ? 1.0 : 0.0);
+    feedNum(scene.lt.inkWeightModulation);
+    feedNum(scene.lt.enableJoltPhysics ? 1.0 : 0.0);
+    feedNum(scene.lt.enableAnimeNprV5 ? 1.0 : 0.0);
+    feedNum(scene.lt.enableDualQuatSkinning ? 1.0 : 0.0);
     feedNum(scene.windEnabled ? 1.0 : 0.0);
     feedNum(scene.windStrength);
     feedNum(scene.windAzimuthDeg);
@@ -225,11 +288,16 @@ QString Panel3DManager::computeSceneHash(const PanelScene3D &scene)
     for (const Panel3DCharacter &ch : scene.characters) {
         feedStr(ch.id);
         feedStr(ch.vrmFilePath);
+        feedStr(ch.characterVersionTag);
         feedStr(ch.posePreset);
         feedStr(ch.handPoseLeft);
         feedStr(ch.handPoseRight);
         feedStr(ch.expressionPreset);
         feedNum(ch.expressionWeight);
+        for (auto it = ch.expressionWeights.cbegin(); it != ch.expressionWeights.cend(); ++it) {
+            feedStr(it.key());
+            feedNum(it.value());
+        }
         feedNum(ch.posX);
         feedNum(ch.posY);
         feedNum(ch.posZ);
@@ -251,6 +319,34 @@ QString Panel3DManager::computeSceneHash(const PanelScene3D &scene)
             feedNum(br.yawDeg);
             feedNum(br.rollDeg);
         }
+        for (auto it = ch.boneQuaternions.cbegin(); it != ch.boneQuaternions.cend(); ++it) {
+            const QQuaternion q = it.value().normalized();
+            feedStr(it.key());
+            feedNum(q.scalar()); feedNum(q.x()); feedNum(q.y()); feedNum(q.z());
+        }
+        for (auto it = ch.ikTargets.cbegin(); it != ch.ikTargets.cend(); ++it) {
+            feedStr(it.key());
+            feedNum(it.value().x()); feedNum(it.value().y()); feedNum(it.value().z());
+        }
+        feedNum(ch.pinFeetToFloor ? 1.0 : 0.0);
+        feedNum(ch.enableHeadLookAt ? 1.0 : 0.0);
+        if (ch.enableHeadLookAt) {
+            feedNum(ch.lookAtX);
+            feedNum(ch.lookAtY);
+            feedNum(ch.lookAtZ);
+        }
+    }
+
+    for (const StagePropItem &p : scene.props) {
+        feedStr(p.id);
+        feedStr(p.propKey);
+        feedStr(p.characterId);
+        feedStr(p.socketBone);
+        feedNum(p.gripOffset.x()); feedNum(p.gripOffset.y()); feedNum(p.gripOffset.z());
+        feedNum(p.worldPos.x()); feedNum(p.worldPos.y()); feedNum(p.worldPos.z());
+        feedNum(p.yawDeg); feedNum(p.pitchDeg); feedNum(p.rollDeg);
+        feedNum(p.scale);
+        feedNum(p.floorSnap ? 1.0 : 0.0);
     }
     return QString::fromLatin1(h.result().toHex());
 }
@@ -267,6 +363,7 @@ Render3D::Camera3DParams Panel3DManager::toRenderCamera(const Panel3DCamera &cam
         static_cast<float>(cam.targetOffsetX),
         static_cast<float>(cam.targetOffsetY),
         static_cast<float>(cam.targetOffsetZ));
+    c.rollDeg = static_cast<float>(cam.rollDeg);
     return c;
 }
 
@@ -274,8 +371,8 @@ Render3D::LtRenderParams Panel3DManager::toRenderLt(const PanelLtSettings &lt, i
 {
     Render3D::LtRenderParams p;
     p.styleMode = static_cast<Render3D::LtStyleMode>(std::clamp(lt.styleMode, 0, 2));
-    p.width = std::clamp(w, 64, 2048);
-    p.height = std::clamp(h, 64, 2048);
+    p.width = std::clamp(w, 64, 4096);
+    p.height = std::clamp(h, 64, 4096);
     p.lightYawDeg = static_cast<float>(lt.lightYawDeg);
     p.lightPitchDeg = static_cast<float>(lt.lightPitchDeg);
     p.lineThickness = static_cast<float>(lt.lineThickness);
@@ -293,9 +390,17 @@ Render3D::LtRenderParams Panel3DManager::toRenderLt(const PanelLtSettings &lt, i
     p.foreshorteningStrength = static_cast<float>(lt.foreshorteningStrength);
     p.speedlinesMode = std::clamp(lt.speedlinesMode, 0, 3);
     p.speedlinesStrength = static_cast<float>(lt.speedlinesStrength);
+    p.speedlinesFocusBone = lt.speedlinesFocusBone.isEmpty() ? QStringLiteral("head") : lt.speedlinesFocusBone;
     p.enableFaceSdf = lt.enableFaceSdf;
     p.enableHairAngelRing = lt.enableHairAngelRing;
     p.backdropMode = std::clamp(lt.backdropMode, 0, 4);
+    p.ssaa2x = lt.ssaa2x;
+    p.betaNuriThreshold = static_cast<float>(std::clamp(lt.betaNuriThreshold, 0.08, 0.42));
+    p.weatherMode = std::clamp(lt.weatherMode, 0, 4);
+    p.enableStudioAo = lt.enableStudioAo;
+    p.inkWeightModulation = static_cast<float>(std::clamp(lt.inkWeightModulation, 0.0, 1.0));
+    p.enableAnimeNprV5 = lt.enableAnimeNprV5;
+    p.enableDualQuatSkinning = lt.enableDualQuatSkinning;
     p.bluePencilDraft = bluePencilDraft;
     return p;
 }
@@ -307,14 +412,19 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
     std::vector<Render3D::PosedCharacterInstance> out;
     if (scene.characters.isEmpty()) {
         Render3D::PosedCharacterInstance defInst;
-        defInst.model = mgr.loadOrGetModel(QStringLiteral("builtin://mannequin"));
+        defInst.modelOwner = mgr.loadOrGetModelShared(QStringLiteral("builtin://mannequin"));
+        defInst.model = defInst.modelOwner.get();
         out.push_back(std::move(defInst));
-        return out;
     }
-    out.reserve(static_cast<size_t>(scene.characters.size()));
+    out.reserve(static_cast<size_t>(out.size() + scene.characters.size()));
+    int charIdxCounter = 0;
     for (const Panel3DCharacter &ch : scene.characters) {
         Render3D::PosedCharacterInstance inst;
-        inst.model = mgr.loadOrGetModel(ch.vrmFilePath);
+        const QString baseSimId = ch.id.isEmpty() ? QStringLiteral("char-slot-%1").arg(charIdxCounter) : ch.id;
+        inst.springSimKey = QStringLiteral("%1|%2").arg(scene.bakedCompositeBlobPath, baseSimId);
+        ++charIdxCounter;
+        inst.modelOwner = mgr.loadOrGetModelShared(ch.vrmFilePath);
+        inst.model = inst.modelOwner.get();
         inst.position = QVector3D(
             static_cast<float>(ch.posX),
             static_cast<float>(ch.posY),
@@ -328,8 +438,19 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
         inst.windStrength = static_cast<float>(scene.windStrength);
         inst.windAzimuthDeg = static_cast<float>(scene.windAzimuthDeg);
         inst.windGustPhase = static_cast<float>(scene.windGustPhase);
+        inst.enableJoltPhysics = scene.lt.enableJoltPhysics;
         inst.expressionPreset = ch.expressionPreset;
         inst.expressionWeight = static_cast<float>(ch.expressionWeight);
+        inst.ikTargets = ch.ikTargets;
+        inst.pinFeetToFloor = ch.pinFeetToFloor;
+        inst.enableHeadLookAt = ch.enableHeadLookAt;
+        inst.headLookAtWorld = QVector3D(
+            static_cast<float>(ch.lookAtX),
+            static_cast<float>(ch.lookAtY),
+            static_cast<float>(ch.lookAtZ));
+        for (auto it = ch.expressionWeights.cbegin(); it != ch.expressionWeights.cend(); ++it) {
+            inst.expressionWeights.insert(it.key(), static_cast<float>(it.value()));
+        }
 
         if (!ch.vrmaFilePath.trimmed().isEmpty()) {
             const Render3D::VrmaClip *clip = mgr.loadOrGetVrma(ch.vrmaFilePath);
@@ -373,7 +494,110 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
             r.rollDeg = static_cast<float>(br.rollDeg);
             inst.boneOverrides.append(r);
         }
+        inst.quatBoneOverrides = ch.boneQuaternions;
         out.push_back(std::move(inst));
+    }
+
+    /* Append structured multi-prop StagePropItem instances (floor-snapped or bone-socket attached). */
+    if (!scene.props.isEmpty()) {
+        const size_t characterCount = out.size();
+        std::vector<Render3D::EvaluatedCharacter> charEvals(characterCount);
+        std::vector<bool> charEvalReady(characterCount, false);
+        auto evalForChar = [&](size_t idx) -> const Render3D::EvaluatedCharacter & {
+            if (!charEvalReady[idx]) {
+                charEvals[idx] = Render3D::PoseEngine::evaluateCharacter(out[idx]);
+                charEvalReady[idx] = true;
+            }
+            return charEvals[idx];
+        };
+        auto matToQuat = [](const QMatrix4x4 &m) -> QQuaternion {
+            QVector3D x = m.column(0).toVector3D().normalized();
+            QVector3D y = m.column(1).toVector3D();
+            y = (y - x * QVector3D::dotProduct(x, y)).normalized();
+            const QVector3D z = QVector3D::crossProduct(x, y).normalized();
+            QMatrix3x3 r;
+            r(0, 0) = x.x(); r(1, 0) = x.y(); r(2, 0) = x.z(); r(0, 1) = y.x(); r(1, 1) = y.y(); r(2, 1) = y.z();
+            r(0, 2) = z.x(); r(1, 2) = z.y(); r(2, 2) = z.z();
+            return QQuaternion::fromRotationMatrix(r).normalized();
+        };
+
+        for (const StagePropItem &p : scene.props) {
+            const QString key = p.propKey.trimmed().toLower();
+            if (key.isEmpty()) continue;
+            Render3D::PosedCharacterInstance inst;
+            QString uri;
+            if (key.startsWith(QLatin1String("builtin://set/"))) {
+                uri = key;
+            } else if (key.startsWith(QLatin1String("set/"))) {
+                uri = QStringLiteral("builtin://set/") + key.mid(4);
+            } else if (key.startsWith(QLatin1String("builtin://prop/"))) {
+                uri = key;
+            } else {
+                uri = QStringLiteral("builtin://prop/") + key;
+            }
+            inst.modelOwner = mgr.loadOrGetModelShared(uri);
+            inst.model = inst.modelOwner.get();
+            if (!inst.model || !inst.model->valid) continue;
+            const float sc = static_cast<float>(std::clamp(p.scale, 0.05, 20.0));
+            inst.scale = sc;
+
+            const QString socket = p.socketBone.trimmed().toLower();
+            if (socket.isEmpty() || socket == QLatin1String("floor")) {
+                const bool isArchSet = key.startsWith(QLatin1String("set/")) || key.startsWith(QLatin1String("builtin://set/"));
+                const float baseY = static_cast<float>(p.worldPos.y());
+                /* Architectural stage sets author their walking deck at y=0 (sub-deck slabs & distant towers dip below y=0). */
+                const float yPos = (p.floorSnap && !isArchSet) ? (baseY - inst.model->boundsMin.y() * sc) : baseY;
+                inst.position = QVector3D(static_cast<float>(p.worldPos.x()), yPos, static_cast<float>(p.worldPos.z()));
+                inst.yawDeg = static_cast<float>(p.yawDeg);
+                inst.localRotationOffset = QQuaternion::fromEulerAngles(
+                    static_cast<float>(p.pitchDeg), 0.0f, static_cast<float>(p.rollDeg));
+            } else {
+                size_t targetIdx = 0;
+                if (!p.characterId.isEmpty()) {
+                    for (size_t i = 0; i < characterCount; ++i) {
+                        const int sIdx = static_cast<int>(i) < scene.characters.size() ? static_cast<int>(i) : -1;
+                        if (sIdx >= 0 && scene.characters[sIdx].id == p.characterId) {
+                            targetIdx = i;
+                            break;
+                        }
+                    }
+                }
+                if (characterCount == 0) continue;
+
+                QString boneCanon = Render3D::NormalizedBoneRig::canonicalBoneName(p.socketBone);
+                int nodeIdx = -1;
+                const Render3D::EvaluatedCharacter &ev = evalForChar(targetIdx);
+                const auto &map = inst.model && out[targetIdx].model
+                    ? out[targetIdx].model->humanoid.boneNameToNodeIndex : QMap<QString, int>{};
+                if (boneCanon == QLatin1String("back")) {
+                    for (const char *cand : {"upperChest", "chest", "spine"}) {
+                        nodeIdx = map.value(QString::fromLatin1(cand), -1);
+                        if (nodeIdx >= 0) { boneCanon = QString::fromLatin1(cand); break; }
+                    }
+                } else {
+                    nodeIdx = map.value(boneCanon, -1);
+                }
+
+                QVector3D grip = p.gripOffset;
+                if (p.gripOffset.isNull()) {
+                    if (socket == QLatin1String("back")) grip = QVector3D(0.0f, 0.0f, -0.14f);
+                    else if (socket == QLatin1String("head")) grip = QVector3D(0.0f, 0.16f, 0.0f);
+                }
+
+                const QQuaternion propLocalEuler = QQuaternion::fromEulerAngles(
+                    static_cast<float>(p.pitchDeg), static_cast<float>(p.yawDeg), static_cast<float>(p.rollDeg));
+                if (nodeIdx >= 0 && static_cast<size_t>(nodeIdx) < ev.nodeWorldMatrices.size()) {
+                    const QMatrix4x4 &bm = ev.nodeWorldMatrices[static_cast<size_t>(nodeIdx)];
+                    inst.position = bm.map(grip);
+                    inst.localRotationOffset = (matToQuat(bm) * propLocalEuler).normalized();
+                } else {
+                    const QVector3D baseP = out[targetIdx].position;
+                    inst.position = baseP + grip;
+                    inst.localRotationOffset = QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), out[targetIdx].yawDeg) * propLocalEuler;
+                }
+            }
+            out.push_back(std::move(inst));
+        }
     }
     return out;
 }
@@ -389,28 +613,38 @@ Render3D::LtRenderOutput Panel3DManager::renderPanelScene(
         return out;
     }
 
-    const int maxDim = forExport ? 2048 : 960;
+    const int maxDim = forExport ? 4096 : 960;
     const int rw = std::clamp(widthPx, 64, maxDim);
     const int rh = std::clamp(heightPx, 64, maxDim);
     const bool useBluePencil = !forExport && scene.bluePencilDraftMode;
 
-    if (scene.renderState == PanelRenderState::Baked && !scene.bakedCompositeBlobPath.isEmpty()) {
-        const QImage comp = loadBlobImage(scene.bakedCompositeBlobPath);
-        if (!comp.isNull()) {
-            out.success = true;
-            out.compositePreview = comp;
-            out.inkLayer = loadBlobImage(scene.bakedInkBlobPath);
-            out.toneLayer = loadBlobImage(scene.bakedToneBlobPath);
+    if (scene.renderState == PanelRenderState::Baked) {
+        const QImage comp = !scene.bakedCompositeBlobPath.isEmpty() ? loadBlobImage(scene.bakedCompositeBlobPath) : QImage();
+        const QImage ink = !scene.bakedInkBlobPath.isEmpty() ? loadBlobImage(scene.bakedInkBlobPath) : QImage();
+        const QImage tone = !scene.bakedToneBlobPath.isEmpty() ? loadBlobImage(scene.bakedToneBlobPath) : QImage();
+        const bool compOk = scene.bakedCompositeBlobPath.isEmpty() || !comp.isNull();
+        const bool inkOk = scene.bakedInkBlobPath.isEmpty() || !ink.isNull();
+        const bool toneOk = scene.bakedToneBlobPath.isEmpty() || !tone.isNull();
+        if (!compOk || !inkOk || !toneOk || (comp.isNull() && ink.isNull() && tone.isNull())) {
+            out.success = false;
+            out.errorMessage = QStringLiteral("Baked blob missing, unreadable, or unset; refusing silent live-3D substitution.");
             return out;
         }
+        out.success = true;
+        out.compositePreview = comp.isNull() ? (tone.isNull() ? ink : tone) : comp;
+        out.inkLayer = ink;
+        out.toneLayer = tone.isNull() ? (ink.isNull() ? comp : QImage()) : tone;
+        return out;
     }
 
+    /* Interactive wind-enabled Live scenes must step persistent SpringBone every frame, never serve stale image cache. */
+    const bool bypassImageCache = (!forExport && scene.windEnabled);
     const QString cacheKey = QStringLiteral("%1|%2x%3|bp=%4")
                                  .arg(computeSceneHash(scene))
                                  .arg(rw)
                                  .arg(rh)
                                  .arg(useBluePencil ? 1 : 0);
-    if (m_renderCache.contains(cacheKey)) {
+    if (!bypassImageCache && m_renderCache.contains(cacheKey)) {
         auto it = std::find(m_renderLru.begin(), m_renderLru.end(), cacheKey);
         if (it != m_renderLru.end()) {
             m_renderLru.erase(it);
@@ -427,18 +661,68 @@ Render3D::LtRenderOutput Panel3DManager::renderPanelScene(
     const std::vector<Render3D::PosedCharacterInstance> instances = toRenderInstances(scene, *this);
     const Render3D::Camera3DParams cam = Panel3DManager::toRenderCamera(scene.camera);
     const Render3D::LtRenderParams lt = Panel3DManager::toRenderLt(scene.lt, rw, rh, useBluePencil);
-    out = m_renderer.renderScene(instances, cam, lt);
+    out = m_renderer.renderScene(instances, cam, lt, forExport ? nullptr : &m_liveSpringCache);
 
-    if (out.success) {
-        while (m_renderLru.size() >= kMaxRenderCache) {
-            const QString evict = m_renderLru.front();
-            m_renderLru.pop_front();
-            m_renderCache.remove(evict);
+    if (out.success && !bypassImageCache) {
+        const qint64 entryBytes = estimateRenderOutputBytes(out);
+        if (entryBytes <= m_renderCacheBudgetBytes) {
+            if (m_renderCache.contains(cacheKey)) {
+                m_renderCacheBytes -= m_renderEntryBytes.take(cacheKey);
+                auto it = std::find(m_renderLru.begin(), m_renderLru.end(), cacheKey);
+                if (it != m_renderLru.end()) m_renderLru.erase(it);
+            }
+            m_renderLru.push_back(cacheKey);
+            m_renderCache.insert(cacheKey, out);
+            m_renderEntryBytes.insert(cacheKey, entryBytes);
+            m_renderCacheBytes += entryBytes;
+            enforceRenderCacheBudget();
         }
-        m_renderLru.push_back(cacheKey);
-        m_renderCache.insert(cacheKey, out);
     }
     return out;
+}
+
+Render3D::LtRenderOutput Panel3DManager::renderPanelConditioning(
+    const PanelScene3D &scene,
+    int widthPx,
+    int heightPx)
+{
+    Render3D::LtRenderOutput out;
+    if (!scene.enabled) {
+        out.errorMessage = QStringLiteral("3D stage is not enabled on this panel.");
+        return out;
+    }
+    if (!ensureInitialized(false)) {
+        out.errorMessage = QStringLiteral("Direct3D 11 backend unavailable.");
+        return out;
+    }
+    const int rw = std::clamp(widthPx, 64, 2048);
+    const int rh = std::clamp(heightPx, 64, 2048);
+    const std::vector<Render3D::PosedCharacterInstance> instances = toRenderInstances(scene, *this);
+    const Render3D::Camera3DParams cam = Panel3DManager::toRenderCamera(scene.camera);
+    Render3D::LtRenderParams lt = Panel3DManager::toRenderLt(scene.lt, rw, rh, false);
+    lt.ssaa2x = true;
+    lt.captureConditioningPasses = true;
+    return m_renderer.renderScene(instances, cam, lt, nullptr);
+}
+
+QString Panel3DManager::writeContentAddressedPng(const QString &blobsDir, const QImage &image, QString *errorOut)
+{
+    QByteArray pngBytes;
+    if (!Render3D::WicImageCodec::encodePng(image, &pngBytes, errorOut)) {
+        return QString();
+    }
+    const QString hex = QString::fromLatin1(QCryptographicHash::hash(pngBytes, QCryptographicHash::Sha256).toHex());
+    const QString name = hex + QStringLiteral(".png");
+    QDir().mkpath(blobsDir);
+    const QString fullPath = QDir(blobsDir).filePath(name);
+    if (!QFileInfo::exists(fullPath)) {
+        QSaveFile out(fullPath);
+        if (!out.open(QIODevice::WriteOnly) || out.write(pngBytes) != pngBytes.size() || !out.commit()) {
+            if (errorOut) *errorOut = QStringLiteral("Failed writing content-addressed blob %1.").arg(fullPath);
+            return QString();
+        }
+    }
+    return name;
 }
 
 bool Panel3DManager::bakePanelToBlobs(
@@ -458,8 +742,8 @@ bool Panel3DManager::bakePanelToBlobs(
     liveCopy.renderState = PanelRenderState::Live;
     liveCopy.bluePencilDraftMode = false;
 
-    const int bw = std::clamp(exportWidthPx, 256, 2048);
-    const int bh = std::clamp(exportHeightPx, 256, 2048);
+    const int bw = std::clamp(exportWidthPx, 256, 4096);
+    const int bh = std::clamp(exportHeightPx, 256, 4096);
     const std::vector<Render3D::PosedCharacterInstance> instances = toRenderInstances(liveCopy, *this);
     const Render3D::LtRenderOutput rendered = m_renderer.renderScene(
         instances,
@@ -475,28 +759,27 @@ bool Panel3DManager::bakePanelToBlobs(
         return false;
     }
 
+    QImage toneToBake = rendered.toneLayer;
+    if (!rendered.effectLayer.isNull() && !toneToBake.isNull()) {
+        QImage merged = toneToBake.convertToFormat(QImage::Format_ARGB32);
+        QPainter mp(&merged);
+        mp.drawImage(0, 0, rendered.effectLayer);
+        mp.end();
+        toneToBake = merged;
+    }
+
     const QString blobsDir = m_blobsRoot.isEmpty() ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs")) : m_blobsRoot;
-    QDir().mkpath(blobsDir);
-
-    const QString hash = computeSceneHash(liveCopy);
-    const QString shortHash = hash.left(12);
-    const QString inkName = QStringLiteral("lt_%1_ink.png").arg(shortHash);
-    const QString toneName = QStringLiteral("lt_%1_tone.png").arg(shortHash);
-    const QString compName = QStringLiteral("lt_%1_comp.png").arg(shortHash);
-
-    const QString inkPath = QDir(blobsDir).filePath(inkName);
-    const QString tonePath = QDir(blobsDir).filePath(toneName);
-    const QString compPath = QDir(blobsDir).filePath(compName);
-
-    if (!Render3D::WicImageCodec::savePng(rendered.inkLayer, inkPath, errorOut)
-        || !Render3D::WicImageCodec::savePng(rendered.toneLayer, tonePath, errorOut)
-        || !Render3D::WicImageCodec::savePng(rendered.compositePreview, compPath, errorOut)) {
+    const QString inkName = writeContentAddressedPng(blobsDir, rendered.inkLayer, errorOut);
+    const QString toneName = writeContentAddressedPng(blobsDir, toneToBake, errorOut);
+    const QString compName = writeContentAddressedPng(blobsDir, rendered.compositePreview, errorOut);
+    if (inkName.isEmpty() || toneName.isEmpty() || compName.isEmpty()) {
         if (errorOut && errorOut->isEmpty()) {
-            *errorOut = QStringLiteral("Failed to save baked LT PNG files into %1").arg(blobsDir);
+            *errorOut = QStringLiteral("Failed to save content-addressed LT blobs into %1").arg(blobsDir);
         }
         return false;
     }
 
+    const QString hash = computeSceneHash(liveCopy);
     scene.renderState = PanelRenderState::Baked;
     scene.bluePencilDraftMode = false;
     scene.bakedInkBlobPath = inkName;
@@ -518,17 +801,18 @@ bool Panel3DManager::bakeCustomCompositeToBlobs(
         return false;
     }
     const QString blobsDir = m_blobsRoot.isEmpty() ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs")) : m_blobsRoot;
-    QDir().mkpath(blobsDir);
-
-    const QString hash = computeSceneHash(scene);
-    const QString compName = QStringLiteral("ai_%1_comp.png").arg(hash.left(12));
-    const QString compPath = QDir(blobsDir).filePath(compName);
-    if (!Render3D::WicImageCodec::savePng(customComposite, compPath, errorOut)) {
+    const QString compName = writeContentAddressedPng(blobsDir, customComposite, errorOut);
+    if (compName.isEmpty()) {
+        if (errorOut && errorOut->isEmpty()) *errorOut = QStringLiteral("Failed saving content-addressed AI blob.");
         return false;
     }
+    const QString hash = computeSceneHash(scene);
     scene.renderState = PanelRenderState::Baked;
     scene.bluePencilDraftMode = false;
     scene.bakedCompositeBlobPath = compName;
+    /* Keep Baked split-tone render consistent with AI composite (no stale pre-AI ink/tone). */
+    scene.bakedToneBlobPath = compName;
+    scene.bakedInkBlobPath.clear();
     scene.bakedSceneHash = hash;
     scene.aiProvenanceTag = aiProvenanceTag;
     return true;
@@ -562,8 +846,95 @@ bool Panel3DManager::returnPanelToLive(PanelScene3D &scene)
     return true;
 }
 
+QImage Panel3DManager::computeRenderDiffOverlay(
+    const QImage &oldBaked,
+    const QImage &newLive,
+    int *changedPixelsOut)
+{
+    if (changedPixelsOut) *changedPixelsOut = 0;
+    if (oldBaked.isNull() || newLive.isNull()) {
+        return QImage();
+    }
+    const QImage a = oldBaked.convertToFormat(QImage::Format_RGBA8888);
+    const QImage b = (newLive.size() == a.size()
+        ? newLive
+        : newLive.scaled(a.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation))
+            .convertToFormat(QImage::Format_RGBA8888);
+
+    const int w = a.width();
+    const int h = a.height();
+    QImage out(w, h, QImage::Format_RGBA8888);
+    out.fill(Qt::transparent);
+
+    int changed = 0;
+    for (int y = 0; y < h; ++y) {
+        const uchar *pa = a.constScanLine(y);
+        const uchar *pb = b.constScanLine(y);
+        uchar *po = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int o = x * 4;
+            const int lumA = (pa[o] * 77 + pa[o + 1] * 150 + pa[o + 2] * 29) >> 8;
+            const int lumB = (pb[o] * 77 + pb[o + 1] * 150 + pb[o + 2] * 29) >> 8;
+            const int dr = std::abs(int(pa[o]) - int(pb[o]));
+            const int dg = std::abs(int(pa[o + 1]) - int(pb[o + 1]));
+            const int db = std::abs(int(pa[o + 2]) - int(pb[o + 2]));
+            const int da = std::abs(int(pa[o + 3]) - int(pb[o + 3]));
+            const int diff = std::max({dr, dg, db, da});
+            if (diff > 24) {
+                ++changed;
+                const int alpha = std::clamp(115 + diff / 2, 125, 225);
+                if (lumA < lumB) {
+                    /* Old baked had darker ink/silhouette here -> Cyan (#22d3ee) */
+                    po[o + 0] = 34; po[o + 1] = 211; po[o + 2] = 238; po[o + 3] = static_cast<uchar>(alpha);
+                } else {
+                    /* New live render adds darker ink/silhouette here -> Crimson/Magenta (#f43f5e) */
+                    po[o + 0] = 244; po[o + 1] = 63; po[o + 2] = 94; po[o + 3] = static_cast<uchar>(alpha);
+                }
+            }
+        }
+    }
+    if (changedPixelsOut) *changedPixelsOut = changed;
+    return out;
+}
+
 void Panel3DManager::clearRenderCache()
 {
     m_renderCache.clear();
+    m_renderEntryBytes.clear();
     m_renderLru.clear();
+    m_renderCacheBytes = 0;
+}
+
+qint64 Panel3DManager::estimateRenderOutputBytes(const Render3D::LtRenderOutput &out)
+{
+    qint64 bytes = 0;
+    auto addImg = [&](const QImage &im) {
+        if (!im.isNull()) bytes += static_cast<qint64>(im.sizeInBytes());
+    };
+    addImg(out.inkLayer);
+    addImg(out.toneLayer);
+    if (!out.colorLayer.isNull() && out.colorLayer.constBits() != out.toneLayer.constBits()) {
+        addImg(out.colorLayer);
+    }
+    addImg(out.maskLayer);
+    addImg(out.effectLayer);
+    addImg(out.compositePreview);
+    return bytes;
+}
+
+void Panel3DManager::setRenderCacheBudgetBytes(qint64 budgetBytes)
+{
+    m_renderCacheBudgetBytes = qMax<qint64>(1024 * 1024, budgetBytes);
+    enforceRenderCacheBudget();
+}
+
+void Panel3DManager::enforceRenderCacheBudget()
+{
+    while (m_renderCacheBytes > m_renderCacheBudgetBytes && !m_renderLru.empty()) {
+        const QString evict = m_renderLru.front();
+        m_renderLru.pop_front();
+        m_renderCache.remove(evict);
+        m_renderCacheBytes -= m_renderEntryBytes.take(evict);
+    }
+    if (m_renderCacheBytes < 0) m_renderCacheBytes = 0;
 }
