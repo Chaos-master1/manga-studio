@@ -843,6 +843,26 @@ ShapedPathText layoutTextOnPath(const QString &text, const QPainterPath &baselin
     for (unsigned int i = 0; i < count; ++i) {
         totalAdv += static_cast<double>(positions[i].x_advance) / 64.0;
     }
+
+    /* Auto-fit text font size so glyphs never clamp and pile up at the path end (t=1.0). */
+    if (totalAdv > pathLen * 0.94 && totalAdv > 1.0) {
+        const double fitScale = (pathLen * 0.92) / totalAdv;
+        const double fittedPx = std::max(6.0, emPx * fitScale);
+        entry = eng.getFaceLocked(rf, fittedPx);
+        if (entry) {
+            hb_buffer_destroy(buf);
+            buf = hb_buffer_create();
+            hb_buffer_add_utf8(buf, utf8.constData(), utf8.size(), 0, utf8.size());
+            hb_buffer_guess_segment_properties(buf);
+            hb_shape(entry->hbFont, buf, nullptr, 0);
+            infos = hb_buffer_get_glyph_infos(buf, &count);
+            positions = hb_buffer_get_glyph_positions(buf, &count);
+            totalAdv = 0.0;
+            for (unsigned int i = 0; i < count; ++i) {
+                totalAdv += static_cast<double>(positions[i].x_advance) / 64.0;
+            }
+        }
+    }
     double dist = std::max(0.0, (pathLen - totalAdv) * 0.5);
 
     for (unsigned int i = 0; i < count; ++i) {

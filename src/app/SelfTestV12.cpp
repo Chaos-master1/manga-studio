@@ -6,12 +6,16 @@
 #include "Panel3DManager.h"
 #include "StudioSession.h"
 #include "core/log/StudioLog.h"
+#include "core/text/JapaneseTextShaper.h"
 #include "../ai/LocalDiffusionBridge.h"
 #include "../ai/MangaWorldEngine.h"
+#include "../ai/OnnxAiEngine.h"
 
 #include <QApplication>
 #include <QComboBox>
 #include <QImage>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSet>
 #include <QTemporaryDir>
@@ -197,6 +201,79 @@ int runSelfTestV12(int &verifiedAssertions)
         StudioLog::writeLine(StudioLog::Level::Info,
             QStringLiteral("Self-test 400 [v12.0 LayerOrder+ChapterBatchUndo]: aiIdx=%1 < Effects=%2 < Drawing=%3 undo=OK.")
                 .arg(ai0).arg(eff0).arg(drw0));
+        ++verifiedAssertions;
+    }
+
+    /* #401: v12.1 regression guards — path-text auto-fit, RGBA ink Edge IoU, regional prompt isolation */
+    {
+        /* (a) Narrow arc path auto-fits "THE VERMILION WATCH - FIN" without piling glyphs at t=1.0 */
+        QPainterPath narrowArc;
+        narrowArc.moveTo(10.0, 40.0);
+        narrowArc.quadTo(160.0, 32.0, 310.0, 40.0);
+        JapaneseTextShaper::VerticalLayoutOptions pOpts;
+        pOpts.fontFamily = QStringLiteral("Segoe UI");
+        pOpts.fontSizePx = 28.0;
+        pOpts.bold = true;
+        const JapaneseTextShaper::ShapedPathText pRes =
+            JapaneseTextShaper::layoutTextOnPath(QStringLiteral("THE VERMILION WATCH - FIN"), narrowArc, pOpts);
+        const bool pathFitOk = pRes.usedHarfBuzz
+            && pRes.shapedGlyphCount >= 20
+            && !pRes.glyphPath.isEmpty()
+            && pRes.glyphPath.boundingRect().width() <= narrowArc.length() * 1.15;
+
+        /* (b) Transparent RGBA inkLayer matches opaque white-bg inkLayer with Edge IoU >= 0.90 */
+        QImage inkAlpha(128, 128, QImage::Format_RGBA8888);
+        inkAlpha.fill(Qt::transparent);
+        {
+            QPainter pa(&inkAlpha);
+            pa.setPen(QPen(Qt::black, 4));
+            pa.drawRect(24, 20, 80, 88);
+            pa.drawEllipse(44, 40, 40, 40);
+        }
+        QImage inkOpaque(128, 128, QImage::Format_RGBA8888);
+        inkOpaque.fill(Qt::white);
+        {
+            QPainter po(&inkOpaque);
+            po.drawImage(0, 0, inkAlpha);
+        }
+        const double alphaIou = CrowAi::OnnxAiEngine::computeStructuralEdgeIoU(inkAlpha, inkOpaque);
+        const bool alphaOk = (alphaIou >= 0.90);
+
+        /* (c) Regional prompt isolation on P1.4 (Kaito left, Reina right) */
+        CrowAi::OneShotSpec spec;
+        spec.targetPages = 6;
+        const ProjectDocument doc = CrowAi::MangaWorldEngine::generateOneShotManga(spec);
+        const QStringList regs = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(
+            doc.pages[0].panels[3], doc, QStringLiteral("Shonen Jump B&W"));
+        const bool regOk = (regs.size() == 2)
+            && regs[0].contains(QLatin1String("wire-frame glasses"), Qt::CaseInsensitive)
+            && !regs[0].contains(QLatin1String("bob cut"), Qt::CaseInsensitive)
+            && regs[1].contains(QLatin1String("bob cut"), Qt::CaseInsensitive)
+            && !regs[1].contains(QLatin1String("wire-frame glasses"), Qt::CaseInsensitive);
+
+        /* (d) Empty scenery establishing shot with stage set prop (P4.4) injects NO phantom mannequin */
+        Panel3DManager p3dMgr;
+        const auto p44Inst = Panel3DManager::toRenderInstances(doc.pages[3].panels[3].scene3d, p3dMgr);
+        const bool noPhantomOk = (p44Inst.size() == 1);
+
+        if (!pathFitOk || !alphaOk || !regOk || !noPhantomOk) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 401: pathFit=%1(n=%2 w=%3 len=%4) alphaIoU=%5 reg=%6 p44Inst=%7 [L='%8' R='%9']")
+                    .arg(pathFitOk).arg(pRes.shapedGlyphCount)
+                    .arg(pRes.glyphPath.boundingRect().width(), 0, 'f', 1)
+                    .arg(narrowArc.length(), 0, 'f', 1)
+                    .arg(alphaIou, 0, 'f', 3)
+                    .arg(regOk)
+                    .arg(p44Inst.size())
+                    .arg(regs.value(0), regs.value(1)));
+            return 178;
+        }
+        StudioLog::writeLine(StudioLog::Level::Info,
+            QStringLiteral("Self-test 401 [v12.1 PathFit+AlphaIoU+RegionalPrompts+NoPhantom]: glyphs=%1 w=%2 alphaIoU=%3 reg=OK p44Inst=%4.")
+                .arg(pRes.shapedGlyphCount)
+                .arg(pRes.glyphPath.boundingRect().width(), 0, 'f', 1)
+                .arg(alphaIou, 0, 'f', 2)
+                .arg(p44Inst.size()));
         ++verifiedAssertions;
     }
 

@@ -133,16 +133,22 @@ ControlNetShotTuning LocalDiffusionBridge::recommendControlNetTuning(const Panel
 
     if (cam.contains(QLatin1String("close-up")) || cam.contains(QLatin1String("closeup"))
         || (sc.camera.distance > 0.01 && sc.camera.distance <= 1.35)) {
-        return {0.38, 0.26, 0.62, 0.45, QStringLiteral("closeup")};
+        return {0.38, 0.04, 0.60, 0.20, QStringLiteral("closeup")};
     }
-    if (cam.contains(QLatin1String("wide")) || realChars == 0) {
-        return {0.44, 0.30, 0.70, 0.52, QStringLiteral("wide")};
+    if (realChars == 0) {
+        return {0.44, 0.24, 0.70, 0.48, QStringLiteral("wide")};
+    }
+    if (cam.contains(QLatin1String("wide"))) {
+        return {0.42, 0.08, 0.68, 0.28, QStringLiteral("wide")};
     }
     if (hasActionPose || cam.contains(QLatin1String("low")) || cam.contains(QLatin1String("dutch"))
         || std::abs(sc.camera.rollDeg) >= 8.0 || sc.lt.speedlinesMode > 0) {
-        return {0.50, 0.38, 0.76, 0.60, QStringLiteral("action")};
+        if (realChars >= 2) {
+            return {0.52, 0.34, 0.76, 0.58, QStringLiteral("action")};
+        }
+        return {0.48, 0.10, 0.74, 0.32, QStringLiteral("action")};
     }
-    return {0.46, 0.34, 0.72, 0.56, QStringLiteral("medium")};
+    return {0.44, 0.06, 0.68, 0.25, QStringLiteral("medium")};
 }
 
 QString LocalDiffusionBridge::buildMangaPromptForPanel(
@@ -227,6 +233,7 @@ QString LocalDiffusionBridge::buildMangaPromptForPanel(
         tags << QStringLiteral("scenery, atmospheric establishing shot, no humans");
     } else if (realChars.size() == 1) {
         const Panel3DCharacter &ch = realChars.first();
+        tags << QStringLiteral("solo");
         tags << characterIdentityTags(ch, false);
         const QString pt = mapPoseTag(ch.posePreset);
         if (!pt.isEmpty()) tags << pt;
@@ -337,6 +344,43 @@ QString LocalDiffusionBridge::buildMangaPromptForPanel(
     return kept.join(QStringLiteral(", "));
 }
 
+QStringList LocalDiffusionBridge::buildRegionalPromptsForPanel(
+    const PanelNode &panel,
+    const ProjectDocument &doc,
+    const QString &stylePreset)
+{
+    const PanelScene3D &sc = panel.scene3d;
+    QList<Panel3DCharacter> realChars;
+    for (const Panel3DCharacter &ch : sc.characters) {
+        if (!ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+            realChars.append(ch);
+        }
+    }
+    if (realChars.size() < 2) {
+        return {};
+    }
+    std::sort(realChars.begin(), realChars.end(), [](const Panel3DCharacter &a, const Panel3DCharacter &b) {
+        return a.posX < b.posX;
+    });
+
+    auto makeSingleCharPanel = [&](const Panel3DCharacter &ch) -> PanelNode {
+        PanelNode single = panel;
+        single.scene3d.characters.clear();
+        single.scene3d.characters.append(ch);
+        /* Retain non-character stage prop entries encoded as builtin://prop/ */
+        for (const Panel3DCharacter &orig : sc.characters) {
+            if (orig.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+                single.scene3d.characters.append(orig);
+            }
+        }
+        return single;
+    };
+
+    const QString leftPrompt = buildMangaPromptForPanel(makeSingleCharPanel(realChars[0]), doc, stylePreset);
+    const QString rightPrompt = buildMangaPromptForPanel(makeSingleCharPanel(realChars[1]), doc, stylePreset);
+    return {leftPrompt, rightPrompt};
+}
+
 void LocalDiffusionBridge::preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs)
 {
     if (promptStylePairs.isEmpty()) return;
@@ -414,6 +458,11 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
         };
         if (req.depthEnd > 0.0) payload.insert(QStringLiteral("depth_end"), req.depthEnd);
         if (req.cannyEnd > 0.0) payload.insert(QStringLiteral("canny_end"), req.cannyEnd);
+        if (req.regionalPrompts.size() >= 2) {
+            payload.insert(QStringLiteral("regional_prompts"),
+                QJsonArray{req.regionalPrompts[0], req.regionalPrompts[1]});
+            payload.insert(QStringLiteral("regional_split_x"), req.regionalSplitX);
+        }
         const QString compB64 = encodeImagePngBase64(baseImg);
         if (!compB64.isEmpty()) payload.insert(QStringLiteral("composite_b64"), compB64);
         if (!req.depthMap.isNull()) {

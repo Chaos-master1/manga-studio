@@ -23,6 +23,7 @@ import argparse
 import base64
 import io
 import json
+import math
 import os
 import struct
 import threading
@@ -167,7 +168,12 @@ def decode_b64_image(b64_str: Optional[str]) -> Optional[Image.Image]:
         raw = raw.split(",", 1)[1]
     try:
         data = base64.b64decode(raw)
-        return Image.open(io.BytesIO(data)).convert("RGB")
+        img = Image.open(io.BytesIO(data))
+        if img.mode in ("RGBA", "LA") or ("transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            return Image.alpha_composite(bg, rgba).convert("RGB")
+        return img.convert("RGB")
     except Exception as exc:
         raise ValueError(f"Invalid base64 image payload: {exc}") from exc
 
@@ -207,10 +213,181 @@ def prepare_canny_condition(src_img: Image.Image, target_size: Tuple[int, int]) 
     """Blur out halftone dots & jagged 3D seams before extracting crisp Canny structural edges."""
     w, h = target_size
     gray = np.array(src_img.convert("L").resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)
-    smooth = cv2.GaussianBlur(gray, (3, 3), 0)
-    edges = cv2.Canny(smooth, 60, 150)
+    smooth = cv2.GaussianBlur(gray, (7, 7), 0)
+    edges = cv2.Canny(smooth, 110, 220)
     rgb = np.stack([edges, edges, edges], axis=-1)
     return Image.fromarray(rgb, mode="RGB")
+
+
+def build_horizontal_region_mask(
+    seq_len: int,
+    bucket_w: int,
+    bucket_h: int,
+    split_x: float = 0.50,
+    feather: float = 0.08,
+    device=None,
+    dtype=None,
+):
+    """Build a cosine-feathered left-region spatial mask of shape (1, 1, seq_len, 1) for SDXL UNet attn2."""
+    import torch
+
+    if seq_len <= 0 or bucket_w <= 0 or bucket_h <= 0:
+        return None
+    w_lat = int(round(math.sqrt(seq_len * (float(bucket_w) / float(bucket_h)))))
+    if w_lat <= 0 or seq_len % w_lat != 0:
+        return None
+    h_lat = seq_len // w_lat
+    if w_lat * h_lat != seq_len:
+        return None
+
+    xs = (torch.arange(w_lat, device=device, dtype=torch.float32) + 0.5) / float(w_lat)
+    s_lo = float(split_x) - float(feather)
+    s_hi = float(split_x) + float(feather)
+    if s_hi <= s_lo:
+        left_row = (xs <= float(split_x)).to(torch.float32)
+    else:
+        t = ((xs - s_lo) / (s_hi - s_lo)).clamp(0.0, 1.0)
+        left_row = 0.5 * (1.0 + torch.cos(t * math.pi))
+        left_row = torch.where(xs <= s_lo, torch.ones_like(left_row), left_row)
+        left_row = torch.where(xs >= s_hi, torch.zeros_like(left_row), left_row)
+
+    grid = left_row.unsqueeze(0).expand(h_lat, w_lat).reshape(1, 1, seq_len, 1)
+    if dtype is not None:
+        grid = grid.to(dtype=dtype)
+    return grid
+
+
+class RegionalSDXLAttnProcessor:
+    """Zero-extra-VRAM spatial regional cross-attention processor for SDXL UNet attn2 using PyTorch SDPA."""
+
+    def __init__(self, state: Dict[str, object]) -> None:
+        self.state = state
+
+    def __call__(
+        self,
+        attn,
+        hidden_states,
+        encoder_hidden_states=None,
+        attention_mask=None,
+        temb=None,
+        *args,
+        **kwargs,
+    ):
+        import torch
+        import torch.nn.functional as F
+
+        residual = hidden_states
+        if attn.spatial_norm is not None:
+            hidden_states = attn.spatial_norm(hidden_states, temb)
+
+        input_ndim = hidden_states.ndim
+        if input_ndim == 4:
+            batch_size, channel, height, width = hidden_states.shape
+            hidden_states = hidden_states.view(batch_size, channel, height * width).transpose(1, 2)
+
+        batch_size, sequence_length, _ = (
+            hidden_states.shape if encoder_hidden_states is None else encoder_hidden_states.shape
+        )
+
+        if attention_mask is not None:
+            attention_mask = attn.prepare_attention_mask(attention_mask, sequence_length, batch_size)
+            attention_mask = attention_mask.view(batch_size, attn.heads, -1, attention_mask.shape[-1])
+
+        if attn.group_norm is not None:
+            hidden_states = attn.group_norm(hidden_states.transpose(1, 2)).transpose(1, 2)
+
+        query = attn.to_q(hidden_states)
+        is_cross = encoder_hidden_states is not None
+        if not is_cross:
+            encoder_hidden_states = hidden_states
+        elif attn.norm_cross:
+            encoder_hidden_states = attn.norm_encoder_hidden_states(encoder_hidden_states)
+
+        q_seq = query.shape[1]
+        use_regional = (
+            is_cross
+            and bool(self.state.get("active", False))
+            and query.shape[0] == 2
+            and self.state.get("left_embeds") is not None
+            and self.state.get("right_embeds") is not None
+        )
+
+        w_left = None
+        if use_regional:
+            cache_key = (q_seq, int(self.state["bucket_w"]), int(self.state["bucket_h"]), str(query.device), query.dtype)
+            mask_cache: Dict[object, object] = self.state["mask_cache"]  # type: ignore[assignment]
+            if cache_key in mask_cache:
+                w_left = mask_cache[cache_key]
+            else:
+                w_left = build_horizontal_region_mask(
+                    q_seq,
+                    int(self.state["bucket_w"]),
+                    int(self.state["bucket_h"]),
+                    float(self.state["split_x"]),
+                    float(self.state["feather"]),
+                    device=query.device,
+                    dtype=query.dtype,
+                )
+                mask_cache[cache_key] = w_left
+            if w_left is None:
+                use_regional = False
+
+        key = attn.to_k(encoder_hidden_states)
+        value = attn.to_v(encoder_hidden_states)
+        inner_dim = key.shape[-1]
+        head_dim = inner_dim // attn.heads
+
+        query = query.view(query.shape[0], -1, attn.heads, head_dim).transpose(1, 2)
+        key = key.view(key.shape[0], -1, attn.heads, head_dim).transpose(1, 2)
+        value = value.view(value.shape[0], -1, attn.heads, head_dim).transpose(1, 2)
+
+        if attn.norm_q is not None:
+            query = attn.norm_q(query)
+        if attn.norm_k is not None:
+            key = attn.norm_k(key)
+
+        if use_regional and w_left is not None:
+            out_uncond = F.scaled_dot_product_attention(
+                query[0:1], key[0:1], value[0:1],
+                attn_mask=attention_mask[0:1] if attention_mask is not None else None,
+                dropout_p=0.0, is_causal=False,
+            )
+            l_emb = self.state["left_embeds"]
+            r_emb = self.state["right_embeds"]
+            if attn.norm_cross:
+                l_emb = attn.norm_encoder_hidden_states(l_emb)
+                r_emb = attn.norm_encoder_hidden_states(r_emb)
+            lk = attn.to_k(l_emb).view(1, -1, attn.heads, head_dim).transpose(1, 2)
+            lv = attn.to_v(l_emb).view(1, -1, attn.heads, head_dim).transpose(1, 2)
+            rk = attn.to_k(r_emb).view(1, -1, attn.heads, head_dim).transpose(1, 2)
+            rv = attn.to_v(r_emb).view(1, -1, attn.heads, head_dim).transpose(1, 2)
+            if attn.norm_k is not None:
+                lk = attn.norm_k(lk)
+                rk = attn.norm_k(rk)
+            out_left = F.scaled_dot_product_attention(
+                query[1:2], lk, lv, attn_mask=None, dropout_p=0.0, is_causal=False
+            )
+            out_right = F.scaled_dot_product_attention(
+                query[1:2], rk, rv, attn_mask=None, dropout_p=0.0, is_causal=False
+            )
+            out_cond = w_left * out_left + (1.0 - w_left) * out_right
+            hidden_states = torch.cat([out_uncond, out_cond], dim=0)
+        else:
+            hidden_states = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
+            )
+
+        hidden_states = hidden_states.transpose(1, 2).reshape(query.shape[0], -1, attn.heads * head_dim)
+        hidden_states = hidden_states.to(query.dtype)
+        hidden_states = attn.to_out[0](hidden_states)
+        hidden_states = attn.to_out[1](hidden_states)
+
+        if input_ndim == 4:
+            hidden_states = hidden_states.transpose(-1, -2).reshape(batch_size, channel, height, width)
+        if attn.residual_connection:
+            hidden_states = hidden_states + residual
+        hidden_states = hidden_states / attn.rescale_output_factor
+        return hidden_states
 
 
 def apply_monochrome_manga_finish(img: Image.Image) -> Image.Image:
@@ -359,6 +536,16 @@ class MangaPipelineEngine:
         self._offload_mode = "two_stage_zero_mmap"
         self._loaded = False
         self._embed_cache: Dict[Tuple[str, str], Tuple[object, object, object, object]] = {}
+        self._regional_state: Dict[str, object] = {
+            "active": False,
+            "left_embeds": None,
+            "right_embeds": None,
+            "bucket_w": 1024,
+            "bucket_h": 1024,
+            "split_x": 0.50,
+            "feather": 0.08,
+            "mask_cache": {},
+        }
 
     @property
     def loaded(self) -> bool:
@@ -571,6 +758,14 @@ class MangaPipelineEngine:
                 controlnet=[depth_cn, canny_cn],
                 scheduler=scheduler,
             )
+            # Install zero-VRAM spatial regional cross-attention ONLY on UNet attn2 (cross-attention).
+            # Leave attn1 self-attention and both ControlNets on default AttnProcessor2_0 for unified lighting/ink.
+            attn_procs = dict(pipe.unet.attn_processors)
+            for k in list(attn_procs.keys()):
+                if k.endswith("attn2.processor"):
+                    attn_procs[k] = RegionalSDXLAttnProcessor(self._regional_state)
+            pipe.unet.set_attn_processor(attn_procs)
+
             # Keep native PyTorch SDPA (Flash/MemEfficient) instead of legacy SlicedAttnProcessor (which disables SDPA and blows up VRAM via bmm).
             if hasattr(pipe, "vae"):
                 pipe.vae.enable_slicing()
@@ -578,7 +773,7 @@ class MangaPipelineEngine:
                 if hasattr(pipe.vae, "tile_sample_min_size"):
                     pipe.vae.tile_sample_min_size = 512
 
-            self._offload_mode = "two_stage_zero_mmap+sdpa+vae_tile"
+            self._offload_mode = "two_stage_zero_mmap+sdpa+regional_attn2+vae_tile"
             gc.collect()
             if use_cuda:
                 torch.cuda.empty_cache()
@@ -605,6 +800,8 @@ class MangaPipelineEngine:
         output_height: int,
         depth_end: Optional[float] = None,
         canny_end: Optional[float] = None,
+        regional_prompts: Optional[List[str]] = None,
+        regional_split_x: float = 0.50,
     ) -> Dict[str, object]:
         t0 = time.perf_counter()
         preset_name, preset = resolve_preset(style_preset)
@@ -637,6 +834,12 @@ class MangaPipelineEngine:
         use_depth_end = float(np.clip(use_depth_end, 0.1, 1.0))
         use_canny_end = float(np.clip(use_canny_end, 0.1, 1.0))
 
+        clean_reg = [rp.strip() for rp in (regional_prompts or []) if rp and rp.strip()]
+        use_regional = len(clean_reg) >= 2
+        full_left = f"{pos_tags}, {clean_reg[0]}" if use_regional else ""
+        full_right = f"{pos_tags}, {clean_reg[1]}" if use_regional else ""
+        use_split_x = float(np.clip(regional_split_x, 0.2, 0.8))
+
         if self.mock_mode:
             base = ref_img.resize((bw, bh), Image.Resampling.BILINEAR).convert("RGB")
             edge_arr = np.array(canny_cond.convert("L"))
@@ -661,7 +864,11 @@ class MangaPipelineEngine:
             backend_name = "Mock Neural Manga Sidecar"
         else:
             # Stage A: encode & cache prompt embeds before Stage B UNet loads (keeps peak commit < 6 GB).
-            self.encode_prompts_batch([(full_prompt, neg_prompt)])
+            encode_list = [(full_prompt, neg_prompt)]
+            if use_regional:
+                encode_list.append((full_left, neg_prompt))
+                encode_list.append((full_right, neg_prompt))
+            self.encode_prompts_batch(encode_list)
             self.ensure_denoise_loaded()
             import gc
             import torch
@@ -677,34 +884,51 @@ class MangaPipelineEngine:
                     return cb_kwargs
 
                 with torch.inference_mode():
-                    pipe_out = None
-                    for attempt in range(2):
-                        try:
-                            gen = torch.Generator(device=gen_device).manual_seed(use_seed)
-                            pipe_out = self._pipe(
-                                prompt_embeds=pe_cpu.to(device=gen_device, dtype=torch.float16),
-                                negative_prompt_embeds=npe_cpu.to(device=gen_device, dtype=torch.float16),
-                                pooled_prompt_embeds=ppe_cpu.to(device=gen_device, dtype=torch.float16),
-                                negative_pooled_prompt_embeds=nppe_cpu.to(device=gen_device, dtype=torch.float16),
-                                image=[depth_cond, canny_cond],
-                                controlnet_conditioning_scale=[d_scale, c_scale],
-                                control_guidance_end=[use_depth_end, use_canny_end],
-                                num_inference_steps=use_steps,
-                                guidance_scale=use_cfg,
-                                width=bw,
-                                height=bh,
-                                generator=gen,
-                                output_type="latent",
-                                callback_on_step_end=_step_cb,
-                            )
-                            break
-                        except RuntimeError:
-                            pipe_out = None
-                            gc.collect()
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            if attempt == 1:
-                                raise
+                    if use_regional:
+                        le_cpu, _, _, _ = self._embed_cache[(full_left, neg_prompt)]
+                        re_cpu, _, _, _ = self._embed_cache[(full_right, neg_prompt)]
+                        self._regional_state["left_embeds"] = le_cpu.to(device=gen_device, dtype=torch.float16)
+                        self._regional_state["right_embeds"] = re_cpu.to(device=gen_device, dtype=torch.float16)
+                        self._regional_state["bucket_w"] = bw
+                        self._regional_state["bucket_h"] = bh
+                        self._regional_state["split_x"] = use_split_x
+                        self._regional_state["feather"] = 0.08
+                        self._regional_state["mask_cache"].clear()  # type: ignore[union-attr]
+                        self._regional_state["active"] = True
+                    try:
+                        pipe_out = None
+                        for attempt in range(2):
+                            try:
+                                gen = torch.Generator(device=gen_device).manual_seed(use_seed)
+                                pipe_out = self._pipe(
+                                    prompt_embeds=pe_cpu.to(device=gen_device, dtype=torch.float16),
+                                    negative_prompt_embeds=npe_cpu.to(device=gen_device, dtype=torch.float16),
+                                    pooled_prompt_embeds=ppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                    negative_pooled_prompt_embeds=nppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                    image=[depth_cond, canny_cond],
+                                    controlnet_conditioning_scale=[d_scale, c_scale],
+                                    control_guidance_end=[use_depth_end, use_canny_end],
+                                    num_inference_steps=use_steps,
+                                    guidance_scale=use_cfg,
+                                    width=bw,
+                                    height=bh,
+                                    generator=gen,
+                                    output_type="latent",
+                                    callback_on_step_end=_step_cb,
+                                )
+                                break
+                            except RuntimeError:
+                                pipe_out = None
+                                gc.collect()
+                                if torch.cuda.is_available():
+                                    torch.cuda.empty_cache()
+                                if attempt == 1:
+                                    raise
+                    finally:
+                        self._regional_state["active"] = False
+                        self._regional_state["left_embeds"] = None
+                        self._regional_state["right_embeds"] = None
+                        self._regional_state["mask_cache"].clear()  # type: ignore[union-attr]
                     latents = pipe_out.images
                     del pipe_out
                     if torch.cuda.is_available():
@@ -759,6 +983,7 @@ class MangaPipelineEngine:
             "bucket": [bw, bh],
             "outputSize": [out_w, out_h],
             "controlGuidanceEnd": [use_depth_end, use_canny_end],
+            "regionalMode": bool(use_regional),
             "offloadMode": self._offload_mode,
             "elapsedMs": elapsed_ms,
         }
@@ -786,6 +1011,8 @@ class RenderPanelRequest(BaseModel):
     canny_scale: float = Field(default=0.45, ge=0.0, le=1.5)
     depth_end: Optional[float] = Field(default=None, ge=0.1, le=1.0)
     canny_end: Optional[float] = Field(default=None, ge=0.1, le=1.0)
+    regional_prompts: Optional[List[str]] = None
+    regional_split_x: float = Field(default=0.50, ge=0.2, le=0.8)
     steps: Optional[int] = Field(default=None, ge=1, le=60)
     guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=15.0)
     seed: int = -1
@@ -795,7 +1022,7 @@ class RenderPanelRequest(BaseModel):
 
 def create_app(engine: Optional[MangaPipelineEngine] = None) -> FastAPI:
     eng = engine or MangaPipelineEngine()
-    app = FastAPI(title="Crow Studio Neural Manga Renderer", version="11.0")
+    app = FastAPI(title="Crow Studio Neural Manga Renderer", version="12.1")
 
     @app.get("/health")
     def health() -> Dict[str, object]:
@@ -855,6 +1082,8 @@ def create_app(engine: Optional[MangaPipelineEngine] = None) -> FastAPI:
                 output_height=req.output_height,
                 depth_end=req.depth_end,
                 canny_end=req.canny_end,
+                regional_prompts=req.regional_prompts,
+                regional_split_x=req.regional_split_x,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

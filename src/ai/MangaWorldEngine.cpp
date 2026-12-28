@@ -1500,8 +1500,9 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
         QStringLiteral("noir_antagonist"),
         QStringLiteral("Razor-sharp strategist with silver-white bob hair and crimson scarf."));
     cReina.styleAnchors = {
-        QStringLiteral("1girl"), QStringLiteral("sleek silver-white bob hair"), QStringLiteral("crimson scarf"),
-        QStringLiteral("high-collar black coat"), QStringLiteral("sharp pale eyes")
+        QStringLiteral("1girl"), QStringLiteral("white hair"), QStringLiteral("short hair"),
+        QStringLiteral("bob cut"), QStringLiteral("scarf"), QStringLiteral("high-collar black coat"),
+        QStringLiteral("sharp eyes")
     };
 
     CharacterCard cRenji = makeForgeCastMember(
@@ -1512,7 +1513,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
         QStringLiteral("Loyal swordsman guarding Akane Shrine with a dark haori and katana."));
     cRenji.styleAnchors = {
         QStringLiteral("1boy"), QStringLiteral("dark hair high ponytail"), QStringLiteral("scar across nose"),
-        QStringLiteral("dark samurai haori jacket"), QStringLiteral("hakama")
+        QStringLiteral("black kimono"), QStringLiteral("black shirt"), QStringLiteral("dark samurai haori jacket"), QStringLiteral("hakama")
     };
 
     if (spec.castVrmOverrides.size() >= 1 && !spec.castVrmOverrides[0].trimmed().isEmpty()) {
@@ -1732,7 +1733,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
                 n.normalizedRect, 0.025, 0.05, 0.37, 0.29, QPointF(0.45, 0.45), QStringLiteral("Narration box")));
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b1-2"),
                 QStringLiteral("Every cog is intact... so why did it stop at 2:14?"),
-                n.normalizedRect, 0.63, 0.60, 0.34, 0.33, QPointF(0.54, 0.42), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.63, 0.60, 0.34, 0.33, QPointF(0.58, 0.48), QStringLiteral("Dialogue oval")));
         }
         {
             PanelNode &n = p1.panels[1];
@@ -1751,7 +1752,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             n.polygonCorners = {QPointF(0.625, 0.33), QPointF(0.95, 0.33), QPointF(0.95, 0.63), QPointF(0.595, 0.63)};
             setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
             n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Over Shoulder"), QStringLiteral("smirk"), 0.88, 0.0, -18.0)};
-            n.scene3d.camera = {QStringLiteral("Bust"), -10.0, 2.0, 1.80, 35.0, 0.0, 0.0, 0.0, -3.0};
+            n.scene3d.camera = {QStringLiteral("Bust"), -10.0, 2.0, 1.65, 35.0, 0.0, 0.0, 0.0, -3.0};
             applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
             n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-klick"), QStringLiteral("ambient:KLICK!"), n.normalizedRect, 0.04, 0.72, 0.50, 0.22));
         }
@@ -1804,7 +1805,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b2-2"),
                 QStringLiteral("They lied. Your chief wasn't investigating my father—he was burying his ledger."),
-                n.normalizedRect, 0.02, 0.06, 0.38, 0.62, QPointF(0.48, 0.36), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.02, 0.04, 0.36, 0.56, QPointF(0.48, 0.34), QStringLiteral("Dialogue oval")));
         }
         {
             /* Silent ma Beat #1: atmospheric rainy alley establishing shot (0 chars, 0 dialogue!) */
@@ -1880,18 +1881,18 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b3-2"),
                 QStringLiteral("Wait—you're guarding the shrine, not hunting her!"),
-                n.normalizedRect, 0.04, 0.05, 0.66, 0.28, QPointF(0.45, 0.38), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.04, 0.03, 0.64, 0.25, QPointF(0.45, 0.34), QStringLiteral("Dialogue oval")));
         }
         {
             PanelNode &n = p3.panels[2];
             n.beat = QStringLiteral("Kaito and Renji locked in a fierce close clash in the rainy alley.");
             setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
             n.scene3d.characters = {
-                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Action Punch"), QStringLiteral("determined"), 0.92, -0.50, 24.0, QStringLiteral("Closed Fist"), QStringLiteral("Closed Fist")),
-                makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.92, 0.50, -24.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))
+                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Action Punch"), QStringLiteral("determined"), 0.92, -0.62, 24.0, QStringLiteral("Closed Fist"), QStringLiteral("Closed Fist")),
+                makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.92, 0.62, -24.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))
             };
             attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-3-3"));
-            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 10.0, 4.0, 2.85, 38.0, 0.0, 0.0, 0.0, -3.0};
+            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 0.0, 4.0, 3.25, 38.0, 0.0, 0.0, 0.0, -3.0};
             applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
             n.scene3d.lt.speedlinesMode = 1;
             n.scene3d.lt.speedlinesStrength = 0.52;
@@ -1903,14 +1904,13 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             PanelNode &n = p3.panels[3];
             n.beat = QStringLiteral("Reina steps between them holding the sprung-open brass pocket watch in the rain.");
             setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
-            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Pointing Accuse"), QStringLiteral("angry"), 0.92, 0.0, -6.0, QStringLiteral("Open Palm"), QStringLiteral("Pointing"))};
-            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 2.0, 2.45, 38.0, 0.0, 0.0, 0.0, 0.0};
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("angry"), 0.92, 0.0, -6.0, QStringLiteral("Open Palm"), QStringLiteral("Open Palm"))};
+            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 2.0, 2.05, 38.0, 0.0, 0.0, 0.0, 0.0};
             applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
-            n.scene3d.lt.speedlinesMode = 2;
-            n.scene3d.lt.speedlinesStrength = 0.58;
+            n.scene3d.lt.speedlinesMode = 0;
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b3-4"),
                 QStringLiteral("STOP! BOTH OF YOU—LOOK INSIDE THE GEARS!"),
-                n.normalizedRect, 0.03, 0.06, 0.38, 0.28, QPointF(0.46, 0.36), QStringLiteral("Shout burst")));
+                n.normalizedRect, 0.58, 0.04, 0.38, 0.26, QPointF(0.48, 0.32), QStringLiteral("Shout burst")));
             n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-krak"), QStringLiteral("KRAK!!"), n.normalizedRect, 0.72, 0.66, 0.24, 0.26));
         }
         doc.pages.append(p3);
@@ -1985,11 +1985,11 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             n.beat = QStringLiteral("Reina grips her crimson scarf in the fierce rooftop wind looking down at the train.");
             setStageSetOnScene(n.scene3d, QStringLiteral("tokyo_rooftop"));
             n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Dramatic Guard"), QStringLiteral("determined"), 0.90, 0.0, -12.0)};
-            n.scene3d.camera = {QStringLiteral("Close-Up"), -8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, 0.0};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), -8.0, 2.0, 1.36, 34.0, 0.0, 0.0, 0.0, 0.0};
             applyMoodToPanel(n.scene3d, QStringLiteral("Golden Sunset"), 3, 0.14, ssaa);
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b5-1"),
                 QStringLiteral("They've spotted us! The express pulls out in three minutes!"),
-                n.normalizedRect, 0.03, 0.05, 0.58, 0.28, QPointF(0.46, 0.36), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.03, 0.04, 0.46, 0.23, QPointF(0.46, 0.34), QStringLiteral("Dialogue oval")));
         }
         {
             PanelNode &n = p5.panels[1];
@@ -2016,7 +2016,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             n.scene3d.lt.speedlinesStrength = 0.55;
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b5-3"),
                 QStringLiteral("LET THE WHOLE CITY HEAR THE BELL RING!"),
-                n.normalizedRect, 0.03, 0.04, 0.42, 0.18, QPointF(0.38, 0.36), QStringLiteral("Shout burst")));
+                n.normalizedRect, 0.03, 0.03, 0.44, 0.16, QPointF(0.24, 0.27), QStringLiteral("Shout burst")));
             n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-gooon"), QStringLiteral("ambient:GOOOON!!"), n.normalizedRect, 0.56, 0.72, 0.40, 0.22));
         }
         doc.pages.append(p5);
@@ -2040,10 +2040,10 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             applyMoodToPanel(n.scene3d, QStringLiteral("Shonen Daylight"), 2, 0.12, ssaa);
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-1a"),
                 QStringLiteral("BY 6:00 AM, PROSECUTORS SEIZED THE 2:14 LEDGER."),
-                n.normalizedRect, 0.03, 0.04, 0.62, 0.22, QPointF(0.45, 0.35), QStringLiteral("Narration box")));
+                n.normalizedRect, 0.03, 0.03, 0.60, 0.17, QPointF(0.45, 0.35), QStringLiteral("Narration box")));
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-1b"),
                 QStringLiteral("You kept your word, Detective."),
-                n.normalizedRect, 0.38, 0.72, 0.58, 0.22, QPointF(0.52, 0.48), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.38, 0.72, 0.58, 0.22, QPointF(0.50, 0.56), QStringLiteral("Dialogue oval")));
         }
         {
             PanelNode &n = p6.panels[1];
@@ -2054,7 +2054,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             applyMoodToPanel(n.scene3d, QStringLiteral("Shonen Daylight"), 2, 0.12, ssaa);
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-2"),
                 QStringLiteral("Broken clocks still tell the truth... if someone listens."),
-                n.normalizedRect, 0.04, 0.05, 0.66, 0.24, QPointF(0.48, 0.38), QStringLiteral("Dialogue oval")));
+                n.normalizedRect, 0.03, 0.03, 0.54, 0.20, QPointF(0.52, 0.28), QStringLiteral("Dialogue oval")));
         }
         {
             PanelNode &n = p6.panels[2];
@@ -2066,7 +2066,7 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-3"),
                 QStringLiteral("2:15... time moves forward again."),
                 n.normalizedRect, 0.60, 0.06, 0.36, 0.20, QPointF(0.55, 0.36), QStringLiteral("Thought cloud")));
-            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-fin"), QStringLiteral("ambient:THE VERMILION WATCH · FIN"), n.normalizedRect, 0.03, 0.81, 0.48, 0.15));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-fin"), QStringLiteral("ambient:THE VERMILION WATCH - FIN"), n.normalizedRect, 0.03, 0.82, 0.56, 0.13));
         }
         doc.pages.append(p6);
         ws.timeline.append({QStringLiteral("vw-ev-6"), 5, 3, QStringLiteral("loc-shrine_courtyard"), QStringLiteral("Prosecutors seize the ledger at dawn; time ticks forward to 2:15."), {QStringLiteral("Case closed")}});

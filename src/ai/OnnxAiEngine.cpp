@@ -861,15 +861,40 @@ NeuralImageResult OnnxAiEngine::upscaleImage4x(const QImage &inputImage)
 #endif
 }
 
+namespace
+{
+QImage flattenAlphaOverWhiteToGray8(const QImage &src)
+{
+    if (!src.hasAlphaChannel()) {
+        return src.convertToFormat(QImage::Format_Grayscale8);
+    }
+    const QImage rgba = src.convertToFormat(QImage::Format_RGBA8888);
+    QImage gray(rgba.width(), rgba.height(), QImage::Format_Grayscale8);
+    for (int y = 0; y < rgba.height(); ++y) {
+        const uchar *s = rgba.constScanLine(y);
+        uchar *d = gray.scanLine(y);
+        for (int x = 0; x < rgba.width(); ++x) {
+            const int a = s[x * 4 + 3];
+            const int invA = 255 - a;
+            const int r = (s[x * 4 + 0] * a + 255 * invA + 127) / 255;
+            const int g = (s[x * 4 + 1] * a + 255 * invA + 127) / 255;
+            const int b = (s[x * 4 + 2] * a + 255 * invA + 127) / 255;
+            d[x] = static_cast<uchar>((r * 299 + g * 587 + b * 114 + 500) / 1000);
+        }
+    }
+    return gray;
+}
+} // namespace
+
 double OnnxAiEngine::computeStructuralEdgeIoU(const QImage &referenceImg, const QImage &candidateImg)
 {
     if (referenceImg.isNull() || candidateImg.isNull()) {
         return 0.0;
     }
     constexpr int kS = 256;
-    const QImage ref = referenceImg.convertToFormat(QImage::Format_Grayscale8)
+    const QImage ref = flattenAlphaOverWhiteToGray8(referenceImg)
         .scaled(kS, kS, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    const QImage cand = candidateImg.convertToFormat(QImage::Format_Grayscale8)
+    const QImage cand = flattenAlphaOverWhiteToGray8(candidateImg)
         .scaled(kS, kS, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 
     int interCount = 0;

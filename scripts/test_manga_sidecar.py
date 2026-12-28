@@ -152,6 +152,45 @@ def main() -> None:
         assert "comic border" in neg and "panel frame" in neg and "split screen" in neg, pname
     print("CHECK 8 PASS: depth_end/canny_end overrides & anti-border negative prompts")
 
+    # 9. Transparent RGBA inkLayer alpha-over-white compositing (fixes blank black Canny bug)
+    rgba_ink = Image.new("RGBA", (320, 240), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba_ink).rectangle([80, 40, 240, 200], outline=(0, 0, 0, 255), width=6)
+    rgba_b64 = _pil_to_b64(rgba_ink)
+    decoded_ink = sidecar.decode_b64_image(rgba_b64)
+    assert decoded_ink.mode == "RGB"
+    assert decoded_ink.getpixel((4, 4)) == (255, 255, 255), f"Expected white bg, got {decoded_ink.getpixel((4, 4))}"
+    canny_from_rgba = sidecar.prepare_canny_condition(decoded_ink, (512, 384))
+    assert int(np.array(canny_from_rgba).max()) == 255, "Expected crisp Canny edges from RGBA inkLayer"
+    print("CHECK 9 PASS: RGBA inkLayer alpha-over-white & non-empty Canny edges")
+
+    # 10. Spatial regional attention mask across all 7 SDXL buckets + /render-panel regional_prompts
+    import torch
+    for bw, bh in sidecar.SDXL_BUCKETS:
+        seq_len = (bw // 32) * (bh // 32)
+        mask = sidecar.build_horizontal_region_mask(seq_len, bw, bh, split_x=0.50, feather=0.08, device="cpu", dtype=torch.float32)
+        assert mask is not None and tuple(mask.shape) == (1, 1, seq_len, 1), (bw, bh, None if mask is None else mask.shape)
+        grid = mask.reshape(bh // 32, bw // 32)
+        assert float(grid[:, 0].min()) > 0.99, (bw, bh, float(grid[:, 0].min()))
+        assert float(grid[:, -1].max()) < 0.01, (bw, bh, float(grid[:, -1].max()))
+    r_reg = client.post(
+        "/render-panel",
+        json={
+            "prompt": "2people, office standoff",
+            "regional_prompts": ["1boy, wire-frame glasses", "1girl, white hair, bob cut"],
+            "regional_split_x": 0.50,
+            "style_preset": "Shonen Jump B&W",
+            "depth_b64": depth_b64,
+            "ink_b64": rgba_b64,
+            "output_width": 640,
+            "output_height": 384,
+            "seed": 123,
+        },
+    )
+    assert r_reg.status_code == 200, r_reg.text
+    jreg = r_reg.json()
+    assert jreg.get("regionalMode") is True, jreg
+    print("CHECK 10 PASS: RegionalSDXLAttnProcessor mask (7 SDXL buckets) & /render-panel regionalMode")
+
     print("test_manga_sidecar.py: ALL CHECKS PASSED")
 
 

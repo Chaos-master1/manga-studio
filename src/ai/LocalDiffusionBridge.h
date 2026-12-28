@@ -52,6 +52,7 @@ struct DiffusionFinishRequest
     double cannyScale = 0.45;
     double depthEnd = 0.0;
     double cannyEnd = 0.0;
+    double regionalSplitX = 0.50;
 };
 
 struct ControlNetShotTuning
@@ -87,6 +88,10 @@ public:
     static QSize snapSdxlBucket(int w, int h);
     static ControlNetShotTuning recommendControlNetTuning(const PanelNode &panel);
     static QString buildMangaPromptForPanel(
+        const PanelNode &panel,
+        const ProjectDocument &doc,
+        const QString &stylePreset);
+    static QStringList buildRegionalPromptsForPanel(
         const PanelNode &panel,
         const ProjectDocument &doc,
         const QString &stylePreset);

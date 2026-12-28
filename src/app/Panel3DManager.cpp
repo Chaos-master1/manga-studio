@@ -469,7 +469,7 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
     Panel3DManager &mgr)
 {
     std::vector<Render3D::PosedCharacterInstance> out;
-    if (scene.characters.isEmpty()) {
+    if (scene.characters.isEmpty() && scene.props.isEmpty()) {
         Render3D::PosedCharacterInstance defInst;
         defInst.modelOwner = mgr.loadOrGetModelShared(QStringLiteral("builtin://mannequin"));
         defInst.model = defInst.modelOwner.get();

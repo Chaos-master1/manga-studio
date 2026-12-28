@@ -1872,6 +1872,7 @@ void LocalAiDock::handleRenderElitePage()
         req.protectCharacterMask = keepRawChar;
         req.stylePreset = stylePreset;
         req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
         req.targetWidth = pw;
         req.targetHeight = ph;
         req.seed = 1100 + i;
@@ -1903,6 +1904,9 @@ void LocalAiDock::handleRenderElitePage()
         QList<QPair<QString, QString>> prepPairs;
         for (const PanelJob &j : jobs) {
             prepPairs.append({j.req.prompt, j.req.stylePreset});
+            for (const QString &rp : j.req.regionalPrompts) {
+                prepPairs.append({rp, j.req.stylePreset});
+            }
         }
         CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
 
@@ -2004,6 +2008,7 @@ void LocalAiDock::handleRenderOneShot()
             req.protectCharacterMask = keepRawChar;
             req.stylePreset = stylePreset;
             req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
             req.targetWidth = pw;
             req.targetHeight = ph;
             req.depthScale = tune.depthScale;
@@ -2041,6 +2046,9 @@ void LocalAiDock::handleRenderOneShot()
         QList<QPair<QString, QString>> prepPairs;
         for (const OneShotJob &j : jobs) {
             prepPairs.append({j.req.prompt, j.req.stylePreset});
+            for (const QString &rp : j.req.regionalPrompts) {
+                prepPairs.append({rp, j.req.stylePreset});
+            }
         }
         CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
 

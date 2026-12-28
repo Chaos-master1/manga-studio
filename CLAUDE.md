@@ -1410,3 +1410,36 @@ Upgraded Crow Studio from single-page neural proof renders to **complete multi-p
   - `--selftest-gui` (thread `2848`): **`63/63 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
     - `G47`: `indexed=141`, `G56`: `OK`, `G57 [v12.0 LocalAiDock OneShotControls]`: `osBtn=OK preset=OK`
   - `--export-verify-samples out\verify_v12` + `python scripts\verify_exports.py out\verify_v12`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+
+---
+
+## §81. Crow Studio v12.1 — Root-Cause Visual & Regional Attention Fixes (`2026-12-28`)
+
+Comprehensive audit-driven quality pass resolving every systemic pipeline, composition, and lettering defect found in the v12.0 full-page audit of *THE VERMILION WATCH*:
+
+- **Fix 1 — Transparent RGBA Ink Alpha-Over-White (`scripts/manga_render_sidecar.py`, `src/ai/OnnxAiEngine.cpp`):**
+  - `LtMangaRenderer` outputs `inkLayer` as black ink on transparent RGBA. Dropping alpha had turned Canny ControlNet input solid black and produced `edgeIoU = 0.00` on all 23 panels.
+  - Sidecar `decode_b64_image()` now alpha-composites RGBA/LA/transparency PNGs onto pure white `(255,255,255,255)`; `OnnxAiEngine::computeStructuralEdgeIoU()` now flattens alpha over white via `flattenAlphaOverWhiteToGray8()`. Real Edge IoU now reads `0.08–0.53` across all 23 panels (`P4.4=0.45`, `P5.3=0.53`, `#401 alphaIoU=1.00`).
+- **Fix 2 — Zero-VRAM Spatial Regional Cross-Attention (`scripts/manga_render_sidecar.py`, `LocalDiffusionBridge`, `CliAuditCommands`, `LocalAiDock`):**
+  - Added `build_horizontal_region_mask()` (cosine-feathered left mask across all 7 SDXL buckets) and `RegionalSDXLAttnProcessor` installed exclusively on UNet `attn2` cross-attention (leaving `attn1` self-attention and both ControlNets on default `AttnProcessor2_0` for unified lighting/ink).
+  - Added `LocalDiffusionBridge::buildRegionalPromptsForPanel()` isolating left/right character traits with zero cross-bleed, `regionalSplitX` on `DiffusionFinishRequest`, and Stage A batching of regional prompts in both CLI (`--render-oneshot`, `--render-elite-page`) and GUI (`LocalAiDock`). Eliminates Kaito/Reina swaps (`P1.4`) and glasses bleed onto Reina (`P1.4`, `P5.3`) at `~0.4s` overhead and zero extra VRAM.
+- **Fix 3 — Phantom Mannequin Removal (`src/app/Panel3DManager.cpp`):**
+  - Changed `if (scene.characters.isEmpty())` to `if (scene.characters.isEmpty() && scene.props.isEmpty())`, preventing empty architectural establishing shots (`P2.3` rainy alley, `P4.4` rooftop) from injecting a default `builtin://mannequin` robot into conditioning passes (`#401 p44Inst=1`).
+- **Fix 4 — Path-Text Auto-Fit, Title SFX & Elliptical Balloon Tails (`JapaneseTextShaper.cpp`, `PageRenderer.cpp`):**
+  - `JapaneseTextShaper::layoutTextOnPath()` now auto-fits font size when `totalAdv > pathLen * 0.94` so glyphs never clamp and pile up at `t = 1.0`.
+  - `PageRenderer.cpp` detects title/end badges (`fin`/`end`/`one-shot`) for a clean flat non-italic baseline, scales double-stroke widths from `fontSizePx`, and replaces balloon `Auto` tail capping with a direction-aware elliptical edge cap so shallow wide balloons never stab across faces.
+- **Fix 5 — Balanced Canny Tuning, `solo` Tag & Story Polish (`LocalDiffusionBridge.cpp`, `MangaWorldEngine.cpp`):**
+  - Softened `prepare_canny_condition()` (`GaussianBlur(7,7)`, `Canny(110,220)`) and tuned `recommendControlNetTuning()` (`closeup` `{0.38,0.04,0.60,0.20}`, scenery `realChars==0` `{0.44,0.24,0.70,0.48}`, char `wide` `{0.42,0.08,0.68,0.28}`, 1-person `action` `{0.48,0.10,0.74,0.32}`, 2-person `action` `{0.52,0.34,0.76,0.58}`, `medium` `{0.44,0.06,0.68,0.25}`) — keeping characters organic while locking sets and dual-fighter silhouettes.
+  - Prepended `"solo"` on all 1-character prompts (eliminating `P6.2` double-Reina and `P6.3` background smudge).
+  - Updated Danbooru-native cast anchors (`Reina`: `white hair, short hair, bob cut, scarf`; `Renji`: `black kimono, black shirt`), fixed `P3.4` planted `Hero Confident` stance (no flying pose, no focus-line splatter), tightened `P3.3` spacing, and cleaned balloon placement across `P1.1`/`P2.2`/`P3.2`/`P3.4`/`P5.1`/`P5.3`/`P6.1`/`P6.2`/`P6.3` (`THE VERMILION WATCH - FIN`).
+- **Verified Final v12.1 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `python scripts\test_manga_sidecar.py`: **`ALL CHECKS PASSED`** (10/10 checks incl. Check 9 RGBA alpha-over-white & Check 10 7-bucket `RegionalSDXLAttnProcessor` mask + `regionalMode=True`).
+  - Live RTX 4070 6-page one-shot (`--render-oneshot out\oneshot_v12 "Shonen Jump B&W" 6 vermilion_watch`): **`ONESHOT_RC=0`, `257.3s`** (`~10.6s–11.2s`/panel warm, `continuity=PASS (0 issues)`, real Edge IoU `0.08–0.53`), **ALL 6 pages Visual Critic `PASS` (`P1=95`, `P2=92`, `P3=87`, `P4=90`, `P5=100`, `P6=100`)**. Verified `P4.4` zero phantom mannequin, `P6.2` single Reina, `P6.3` sunrise halo + razor-crisp `THE VERMILION WATCH - FIN`, `P5.3` zero glasses on Reina & clean tail, `P1.4` clean Kaito/Reina isolation, `P2.4` Renji clothed, `P3.4` planted stance. *(Minor disclosed seed note: on narrow square `P3.3` `528×509`, SDXL rendered Renji cleanly on right while the tight left half rendered a distorted Kaito face next to the alley wall — wider panel aspect or IP-Adapter face lock recommended in a future pass.)*
+  - `--selftest` (thread `4336`): **`404/404 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical; `LtMangaRenderer.cpp` & `PoseEngine.cpp` untouched)
+    - `#316`: `pages=100 (100 3D panels), save=107ms, load=29ms, cold5Pages=49ms, cachedVp=6.40ms/frame, hiRes3D=31ms OK`
+    - `#398`–`#400`: PASS (`words=48`, `aiIdx=5 < Effects=7 < Drawing=8 undo=OK`)
+    - `#401 [v12.1 PathFit+AlphaIoU+RegionalPrompts+NoPhantom]`: `glyphs=25 w=275.3 alphaIoU=1.00 reg=OK p44Inst=1`
+  - `--selftest-gui` (thread `33844`): **`63/63 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**: `G47` `indexed=141`, `G57` `osBtn=OK preset=OK`.
+  - `--export-verify-samples out\verify_v12_1` + `python scripts\verify_exports.py out\verify_v12_1`: **`ALL EXTERNAL CHECKS PASSED` (`EXPORT_RC=0`)**.

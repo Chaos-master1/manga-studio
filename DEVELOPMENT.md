@@ -26,7 +26,7 @@ Architecture & product specifications live in [`CLAUDE.md`](CLAUDE.md) and [`doc
 # 1. Build Release (quick preset; pass -Jobs 2 on tight commit memory)
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action build -Jobs 2
 
-# 2. Run headless + GUI self-tests (`403/403` headless + `63/63` GUI; do NOT set QT_QPA_PLATFORM=offscreen)
+# 2. Run headless + GUI self-tests (`404/404` headless + `63/63` GUI; do NOT set QT_QPA_PLATFORM=offscreen)
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action selftest
 
 # 3. Clean stale quick CMake cache if repo paths change

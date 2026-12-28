@@ -808,6 +808,9 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
             CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
             stylePreset
         });
+        for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
+            prepPairs.append({rp, stylePreset});
+        }
     }
     CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
 
@@ -833,6 +836,7 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
         req.openPoseMap = cond.openPoseMap;
         req.stylePreset = stylePreset;
         req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
         req.protectCharacterMask = false;
         req.targetWidth = pw;
         req.targetHeight = ph;
@@ -990,6 +994,9 @@ int runRenderOneShot(
                 CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
                 stylePreset
             });
+            for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
+                allPrepPairs.append({rp, stylePreset});
+            }
         }
     }
     const CrowAi::DiffusionProbeStatus probe = CrowAi::LocalDiffusionBridge::probeRuntime();
@@ -1028,6 +1035,7 @@ int runRenderOneShot(
             req.openPoseMap = cond.openPoseMap;
             req.stylePreset = stylePreset;
             req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
             req.protectCharacterMask = false;
             req.targetWidth = pw;
             req.targetHeight = ph;

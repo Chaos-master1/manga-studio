@@ -534,17 +534,28 @@ void drawPanelObjects(
                 }
             }
             if (isGuiApp && !sfxDisplay.isEmpty() && objRect.width() > 14.0 && objRect.height() > 10.0) {
+                const bool isTitleBadge = key.contains(QLatin1String("fin"))
+                    || key.contains(QLatin1String("end"))
+                    || key.contains(QLatin1String("one-shot"));
                 /* Render curved vector SFX lettering via HarfBuzz + FreeType outlines along an arc path */
                 QPainterPath sfxArc;
-                sfxArc.moveTo(objRect.left() + objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.14);
-                sfxArc.quadTo(
-                    QPointF(objRect.center().x(), objRect.center().y() - objRect.height() * 0.14),
-                    QPointF(objRect.right() - objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.06));
+                if (isTitleBadge) {
+                    sfxArc.moveTo(objRect.left() + objRect.width() * 0.04, objRect.center().y() + objRect.height() * 0.04);
+                    sfxArc.quadTo(
+                        QPointF(objRect.center().x(), objRect.center().y() - objRect.height() * 0.04),
+                        QPointF(objRect.right() - objRect.width() * 0.04, objRect.center().y() + objRect.height() * 0.04));
+                } else {
+                    sfxArc.moveTo(objRect.left() + objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.14);
+                    sfxArc.quadTo(
+                        QPointF(objRect.center().x(), objRect.center().y() - objRect.height() * 0.14),
+                        QPointF(objRect.right() - objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.06));
+                }
                 JapaneseTextShaper::VerticalLayoutOptions sfxOpts;
                 sfxOpts.fontFamily = mangaSfxFontFamily();
                 sfxOpts.bold = true;
-                sfxOpts.italic = true;
-                const qreal maxByWidth = objRect.width() / std::max(3.5, static_cast<qreal>(sfxDisplay.size()) * 0.62);
+                sfxOpts.italic = !isTitleBadge;
+                const qreal maxByWidth = (objRect.width() * (isTitleBadge ? 0.90 : 0.84))
+                    / std::max(3.5, static_cast<qreal>(sfxDisplay.size()) * 0.68);
                 sfxOpts.fontSizePx = qMax(8.0, std::min(objRect.height() * 0.36, maxByWidth));
                 const JapaneseTextShaper::ShapedPathText shapedSfx =
                     JapaneseTextShaper::layoutTextOnPath(sfxDisplay, sfxArc, sfxOpts);
@@ -553,8 +564,9 @@ void drawPanelObjects(
                 if (shapedSfx.usedHarfBuzz && !shapedSfx.glyphPath.isEmpty()) {
                     painter.save();
                     painter.setRenderHint(QPainter::Antialiasing, true);
-                    const qreal whiteW = qMax(2.8, objRect.height() * 0.056);
-                    const qreal outerInkW = whiteW + qMax(1.8, objRect.height() * 0.032);
+                    const qreal strokeRef = std::min(objRect.height(), sfxOpts.fontSizePx * 2.4);
+                    const qreal whiteW = qMax(2.2, strokeRef * 0.056);
+                    const qreal outerInkW = whiteW + qMax(1.4, strokeRef * 0.032);
                     /* Wave 44: Bold double-stroked SFX (outer dark ink -> white halo -> solid fill) */
                     painter.setPen(QPen(QColor("#0a0a0c"), outerInkW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                     painter.setBrush(Qt::NoBrush);
@@ -1813,9 +1825,18 @@ void PageRenderer::renderBalloon(
         } else {
             const QPointF rawDelta = tailTip - br.center();
             const qreal rawLen = std::hypot(rawDelta.x(), rawDelta.y());
-            const qreal maxTipDist = 0.75 * std::max(br.width(), br.height());
-            if (rawLen > maxTipDist && rawLen > 1e-3) {
-                tailTip = br.center() + rawDelta * (maxTipDist / rawLen);
+            if (rawLen > 1e-3) {
+                const qreal rx = std::max(1.0, br.width() * 0.5);
+                const qreal ry = std::max(1.0, br.height() * 0.5);
+                const qreal tx = (std::abs(rawDelta.x()) > 1e-4) ? (rx / std::abs(rawDelta.x())) : 1e9;
+                const qreal ty = (std::abs(rawDelta.y()) > 1e-4) ? (ry / std::abs(rawDelta.y())) : 1e9;
+                const qreal edgeDist = std::min(tx, ty) * rawLen;
+                const qreal maxTipDist = std::min(
+                    edgeDist + std::min(br.width(), br.height()) * 0.55,
+                    0.75 * std::max(br.width(), br.height()));
+                if (rawLen > maxTipDist) {
+                    tailTip = br.center() + rawDelta * (maxTipDist / rawLen);
+                }
             }
         }
         if ((tailTip - br.center()).manhattanLength() > std::min(br.width(), br.height()) * 0.25) {
