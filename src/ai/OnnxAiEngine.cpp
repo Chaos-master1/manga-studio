@@ -23,9 +23,12 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -87,6 +90,16 @@ const ModelSpec kModelSpecs[] = {
     }
 };
 
+const ModelSpec *findModelSpec(const char *key)
+{
+    for (const ModelSpec &spec : kModelSpecs) {
+        if (QString::fromLatin1(spec.key) == QLatin1String(key)) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
 #ifdef CROW_HAS_ONNXRUNTIME
 struct CachedSession
 {
@@ -108,6 +121,8 @@ struct EngineRuntime
     CachedSession upscale;
     CachedSession depthAnything;
     CachedSession comicTextDetector;
+    CachedSession dwpose;
+    CachedSession anime2sketch;
 
     void ensureEnv()
     {
@@ -123,6 +138,8 @@ struct EngineRuntime
         upscale = CachedSession{};
         depthAnything = CachedSession{};
         comicTextDetector = CachedSession{};
+        dwpose = CachedSession{};
+        anime2sketch = CachedSession{};
         env.reset();
         directMlProbed = false;
         directMlSupported = false;
@@ -304,7 +321,8 @@ OnnxRuntimeStatus OnnxAiEngine::inspectStatus()
     auto &rt = runtime();
     QMutexLocker lock(&rt.mutex);
     st.directMlActive = rt.moveNet.usingDirectMl || rt.colorize.usingDirectMl || rt.upscale.usingDirectMl
-        || rt.depthAnything.usingDirectMl || rt.comicTextDetector.usingDirectMl || rt.directMlSupported;
+        || rt.depthAnything.usingDirectMl || rt.comicTextDetector.usingDirectMl || rt.dwpose.usingDirectMl
+        || rt.directMlSupported;
     st.executionProviderName = st.directMlActive
         ? QStringLiteral("ONNX Runtime DirectML GPU")
         : (rt.directMlProbed ? QStringLiteral("ONNX Runtime CPU") : QStringLiteral("ONNX Runtime (DirectML unprobed)"));
@@ -1269,6 +1287,136 @@ NeuralImageResult OnnxAiEngine::convertPhotoToMangaBackdrop(const QImage &photo,
         }
     }
 
+#ifdef CROW_HAS_ONNXRUNTIME
+    /* Crow Studio v7.0: 7th/final ONNX model — Anime2Sketch neural line extraction (DirectML GPU or CPU).
+     * Falls back seamlessly to DoG+Sobel+Halftone when anime2sketch.onnx is not installed. */
+    if (const ModelSpec *a2sSpec = findModelSpec("anime2sketch")) {
+        const QString modelPath = QDir(modelsDirectory()).filePath(QString::fromLatin1(a2sSpec->fileName));
+        const QFileInfo modelInfo(modelPath);
+        if (modelInfo.exists() && modelInfo.size() > 1024 * 1024) {
+            auto &rt = runtime();
+            QMutexLocker lock(&rt.mutex);
+            QString loadErr;
+            if (rt.loadSession(modelPath, rt.anime2sketch, loadErr)) {
+                try {
+                    Ort::AllocatorWithDefaultOptions alloc;
+                    auto inNamePtr = rt.anime2sketch.session->GetInputNameAllocated(0, alloc);
+                    auto outNamePtr = rt.anime2sketch.session->GetOutputNameAllocated(0, alloc);
+                    const char *inName = inNamePtr.get();
+                    const char *outName = outNamePtr.get();
+                    const auto inInfo = rt.anime2sketch.session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
+                    const std::vector<int64_t> inShape = inInfo.GetShape();
+                    int netH = 512, netW = 512;
+                    if (inShape.size() == 4 && inShape[2] >= 64 && inShape[3] >= 64
+                        && inShape[2] <= 1024 && inShape[3] <= 1024) {
+                        netH = static_cast<int>(inShape[2]);
+                        netW = static_cast<int>(inShape[3]);
+                    }
+                    const QImage rgbScaled = src.scaled(netW, netH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                        .convertToFormat(QImage::Format_RGB888);
+                    const size_t planeSize = static_cast<size_t>(netW) * static_cast<size_t>(netH);
+                    std::vector<float> inputBuf(planeSize * 3);
+                    for (int c = 0; c < 3; ++c) {
+                        float *plane = inputBuf.data() + static_cast<size_t>(c) * planeSize;
+                        for (int y = 0; y < netH; ++y) {
+                            const uchar *row = rgbScaled.constScanLine(y);
+                            for (int x = 0; x < netW; ++x) {
+                                plane[static_cast<size_t>(y) * netW + x] =
+                                    (static_cast<float>(row[x * 3 + c]) / 255.0f - 0.5f) / 0.5f;
+                            }
+                        }
+                    }
+                    const auto memInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+                    std::array<int64_t, 4> dims{1, 3, netH, netW};
+                    auto inTensor = Ort::Value::CreateTensor<float>(
+                        memInfo, inputBuf.data(), inputBuf.size(), dims.data(), dims.size());
+                    auto outputs = rt.anime2sketch.session->Run(
+                        Ort::RunOptions{nullptr}, &inName, &inTensor, 1, &outName, 1);
+                    if (!outputs.empty() && outputs[0].IsTensor()) {
+                        const auto outTi = outputs[0].GetTensorTypeAndShapeInfo();
+                        const std::vector<int64_t> outShape = outTi.GetShape();
+                        if (outTi.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && outShape.size() == 4) {
+                            const int outC = static_cast<int>(std::max<int64_t>(1, outShape[1]));
+                            const int outH = static_cast<int>(std::max<int64_t>(1, outShape[2]));
+                            const int outW = static_cast<int>(std::max<int64_t>(1, outShape[3]));
+                            const size_t oPlane = static_cast<size_t>(outH) * static_cast<size_t>(outW);
+                            const float *oData = outputs[0].GetTensorData<float>();
+                            float vMin = std::numeric_limits<float>::infinity();
+                            float vMax = -std::numeric_limits<float>::infinity();
+                            for (size_t i = 0; i < oPlane; ++i) {
+                                const float v = oData[i];
+                                if (std::isfinite(v)) {
+                                    vMin = std::min(vMin, v);
+                                    vMax = std::max(vMax, v);
+                                }
+                            }
+                            const bool looksSigned = (vMin < -0.05f);
+                            QImage sketchNet(outW, outH, QImage::Format_Grayscale8);
+                            for (int y = 0; y < outH; ++y) {
+                                uchar *d = sketchNet.scanLine(y);
+                                for (int x = 0; x < outW; ++x) {
+                                    const size_t idx = static_cast<size_t>(y) * outW + x;
+                                    float v = oData[idx];
+                                    if (outC >= 3) {
+                                        v = (oData[idx] + oData[oPlane + idx] + oData[2 * oPlane + idx]) / 3.0f;
+                                    }
+                                    const float norm = looksSigned ? (v * 0.5f + 0.5f) : v;
+                                    d[x] = static_cast<uchar>(std::round(std::clamp(norm, 0.0f, 1.0f) * 255.0f));
+                                }
+                            }
+                            const QImage sketchFull = sketchNet.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                .convertToFormat(QImage::Format_Grayscale8);
+                            QImage result(w, h, QImage::Format_RGBA8888);
+                            QImage sketchRgb(w, h, QImage::Format_RGBA8888);
+                            constexpr float kPitch = 5.0f;
+                            constexpr float kCos45 = 0.70710678f;
+                            constexpr float kSin45 = 0.70710678f;
+                            for (int y = 0; y < h; ++y) {
+                                const uchar *skRow = sketchFull.constScanLine(y);
+                                uchar *dst = result.scanLine(y);
+                                uchar *skDst = sketchRgb.scanLine(y);
+                                for (int x = 0; x < w; ++x) {
+                                    const float sk = static_cast<float>(skRow[x]) / 255.0f;
+                                    const float lum = luma[static_cast<size_t>(y) * w + x];
+                                    skDst[x * 4 + 0] = skDst[x * 4 + 1] = skDst[x * 4 + 2] = skRow[x];
+                                    skDst[x * 4 + 3] = 255;
+                                    int v = 255;
+                                    if (toneStyle == 1) {
+                                        const float tonal = 0.12f + 0.88f * lum;
+                                        v = std::clamp(static_cast<int>(std::round(sk * tonal * 255.0f)), 0, 255);
+                                    } else if (sk < 0.72f || lum < 0.16f) {
+                                        v = 0;
+                                    } else if (lum < 0.72f) {
+                                        const float rx = x * kCos45 - y * kSin45;
+                                        const float ry = x * kSin45 + y * kCos45;
+                                        const float cx = (rx / kPitch) - std::floor(rx / kPitch) - 0.5f;
+                                        const float cy = (ry / kPitch) - std::floor(ry / kPitch) - 0.5f;
+                                        const float d = std::sqrt(cx * cx + cy * cy);
+                                        const float rDot = std::sqrt(std::clamp((0.72f - lum) / 0.56f, 0.0f, 1.0f)) * 0.46f;
+                                        v = (d < rDot) ? 0 : 255;
+                                    }
+                                    dst[x * 4 + 0] = dst[x * 4 + 1] = dst[x * 4 + 2] = static_cast<uchar>(v);
+                                    dst[x * 4 + 3] = 255;
+                                }
+                            }
+                            out.outputImage = result;
+                            out.edgeIoU = computeStructuralEdgeIoU(src, sketchRgb);
+                            out.executionProvider = rt.anime2sketch.usingDirectMl
+                                ? QStringLiteral("DirectML GPU (Anime2Sketch)")
+                                : QStringLiteral("CPU (Anime2Sketch)");
+                            out.elapsedMs = timer.elapsed();
+                            out.success = true;
+                            return out;
+                        }
+                    }
+                } catch (const Ort::Exception &) {
+                    // Fall through to deterministic DoG+Sobel+Halftone backdrop solver.
+                }
+            }
+        }
+    }
+#endif
+
     /* Fast 3x3 box blur for crisp Difference-of-Gaussians structural ink cue */
     std::vector<float> blur(luma.size(), 0.0f);
     for (int y = 0; y < h; ++y) {
@@ -1543,10 +1691,290 @@ TextDetectionResult OnnxAiEngine::detectMangaTextAndBalloons(const QImage &pageI
     return out;
 }
 
+bool OnnxAiEngine::decodeCocoWholeBody133(const QVector<float> &normalized133, WholeBody133Keypoints &out)
+{
+    constexpr int kPointCount = 133;
+    if (normalized133.size() < kPointCount * 3) {
+        return false;
+    }
+    out = WholeBody133Keypoints{};
+    const auto pointAt = [&normalized133](int index) {
+        const float x = normalized133[index * 3 + 0];
+        const float y = normalized133[index * 3 + 1];
+        const float s = normalized133[index * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(s)) {
+            return Keypoint2D{0.5f, 0.5f, 0.0f};
+        }
+        return Keypoint2D{std::clamp(x, 0.0f, 1.0f), std::clamp(y, 0.0f, 1.0f), std::clamp(s, 0.0f, 1.0f)};
+    };
+    for (int i = 0; i < 17; ++i) {
+        out.body[static_cast<size_t>(i)] = pointAt(i);
+    }
+    /* COCO-WholeBody face landmarks (23..90) follow standard iBUG/dlib-68 ordering
+     * (dlib[i] == cocoWholeBody[23 + i]), matching KalidoPoseSolver's expression solver 1:1. */
+    double faceScoreSum = 0.0;
+    for (int i = 0; i < 68; ++i) {
+        out.face[static_cast<size_t>(i)] = pointAt(23 + i);
+        faceScoreSum += out.face[static_cast<size_t>(i)].score;
+    }
+    out.hasFace = (faceScoreSum / 68.0 >= 0.30);
+
+    double leftScoreSum = 0.0;
+    double rightScoreSum = 0.0;
+    for (int i = 0; i < 21; ++i) {
+        out.leftHand[static_cast<size_t>(i)] = pointAt(91 + i);
+        leftScoreSum += out.leftHand[static_cast<size_t>(i)].score;
+        out.rightHand[static_cast<size_t>(i)] = pointAt(112 + i);
+        rightScoreSum += out.rightHand[static_cast<size_t>(i)].score;
+    }
+    out.hasHands = (leftScoreSum / 21.0 >= 0.30) || (rightScoreSum / 21.0 >= 0.30);
+    return true;
+}
+
+bool OnnxAiEngine::estimateWholeBodyKeypoints(const QImage &photo, WholeBody133Keypoints &out,
+                                              QString &providerOut, QString &errorOut)
+{
+    out = WholeBody133Keypoints{};
+    providerOut.clear();
+    errorOut.clear();
+    if (photo.isNull() || photo.width() < 8 || photo.height() < 8) {
+        errorOut = QStringLiteral("Input photo is empty or too small.");
+        return false;
+    }
+
+#ifndef CROW_HAS_ONNXRUNTIME
+    errorOut = QStringLiteral("ONNX Runtime SDK was not compiled into this build.");
+    return false;
+#else
+    const ModelSpec *dwSpec = findModelSpec("dwpose_wholebody");
+    const QString modelPath = QDir(modelsDirectory()).filePath(
+        QString::fromLatin1(dwSpec ? dwSpec->fileName : "dw-ll_ucoco_384.onnx"));
+    const QFileInfo modelInfo(modelPath);
+    if (!modelInfo.exists() || modelInfo.size() <= 1024 * 1024) {
+        errorOut = QStringLiteral("Missing DWPose model: %1 (download it from the AI Model Manager).").arg(modelPath);
+        return false;
+    }
+
+    auto &rt = runtime();
+    QMutexLocker lock(&rt.mutex);
+    if (!rt.loadSession(modelPath, rt.dwpose, errorOut)) {
+        return false;
+    }
+
+    const QImage rgbSrc = photo.convertToFormat(QImage::Format_RGB888);
+    const float srcW = static_cast<float>(rgbSrc.width());
+    const float srcH = static_cast<float>(rgbSrc.height());
+
+    try {
+        Ort::AllocatorWithDefaultOptions alloc;
+        auto inNamePtr = rt.dwpose.session->GetInputNameAllocated(0, alloc);
+        const char *inName = inNamePtr.get();
+        const auto inInfo = rt.dwpose.session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo();
+        const auto memInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+        if (inInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            errorOut = QStringLiteral("DWPose ONNX input is not float32; this export expects NCHW float input.");
+            return false;
+        }
+
+        /* dw-ll_ucoco_384.onnx takes [batch, 3, 384, 288] (H x W); read the real dims
+         * from the graph and fall back to the documented default when dynamic. */
+        int netH = 384;
+        int netW = 288;
+        const std::vector<int64_t> inShape = inInfo.GetShape();
+        if (inShape.size() == 4 && inShape[2] >= 32 && inShape[3] >= 32
+            && inShape[2] <= 2048 && inShape[3] <= 2048) {
+            netH = static_cast<int>(inShape[2]);
+            netW = static_cast<int>(inShape[3]);
+        }
+        const int inputCount = static_cast<int>(rt.dwpose.session->GetInputCount());
+        const int outputCount = static_cast<int>(rt.dwpose.session->GetOutputCount());
+        if (inputCount < 1 || outputCount < 1 || outputCount > 8) {
+            errorOut = QStringLiteral("DWPose ONNX model has an unexpected input/output count (%1/%2).")
+                           .arg(inputCount).arg(outputCount);
+            return false;
+        }
+
+        /* Letterbox preserving aspect ratio; DWPose preprocess is /255 + ImageNet mean/std. */
+        const float scale = std::min(static_cast<float>(netW) / srcW, static_cast<float>(netH) / srcH);
+        const int scaledW = std::max(1, static_cast<int>(std::round(srcW * scale)));
+        const int scaledH = std::max(1, static_cast<int>(std::round(srcH * scale)));
+        const int padX = (netW - scaledW) / 2;
+        const int padY = (netH - scaledH) / 2;
+
+        QImage canvas(netW, netH, QImage::Format_RGB888);
+        canvas.fill(QColor(18, 20, 26));
+        const QImage scaledImg = rgbSrc.scaled(scaledW, scaledH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        for (int y = 0; y < scaledH; ++y) {
+            const uchar *srcRow = scaledImg.constScanLine(y);
+            uchar *dstRow = canvas.scanLine(padY + y) + padX * 3;
+            std::memcpy(dstRow, srcRow, static_cast<size_t>(scaledW) * 3);
+        }
+
+        constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+        constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+        const size_t planeSize = static_cast<size_t>(netW) * static_cast<size_t>(netH);
+        std::vector<float> bufFloat(planeSize * 3);
+        for (int c = 0; c < 3; ++c) {
+            float *plane = bufFloat.data() + static_cast<size_t>(c) * planeSize;
+            for (int y = 0; y < netH; ++y) {
+                const uchar *row = canvas.constScanLine(y);
+                for (int x = 0; x < netW; ++x) {
+                    const float v = static_cast<float>(row[x * 3 + c]) / 255.0f;
+                    plane[static_cast<size_t>(y) * static_cast<size_t>(netW) + static_cast<size_t>(x)] =
+                        (v - kMean[c]) / kStd[c];
+                }
+            }
+        }
+        std::array<int64_t, 4> dims{1, 3, netH, netW};
+        std::vector<Ort::Value> inputs;
+        inputs.push_back(Ort::Value::CreateTensor<float>(
+            memInfo, bufFloat.data(), bufFloat.size(), dims.data(), dims.size()));
+
+        std::vector<Ort::AllocatedStringPtr> outNameStorage;
+        outNameStorage.reserve(static_cast<size_t>(outputCount));
+        std::vector<const char *> outNames;
+        outNames.reserve(static_cast<size_t>(outputCount));
+        for (int i = 0; i < outputCount; ++i) {
+            outNameStorage.push_back(rt.dwpose.session->GetOutputNameAllocated(i, alloc));
+            outNames.push_back(outNameStorage.back().get());
+        }
+
+        auto outputs = rt.dwpose.session->Run(
+            Ort::RunOptions{nullptr},
+            &inName, inputs.data(), 1,
+            outNames.data(), static_cast<size_t>(outputCount));
+
+        const float boxX0 = static_cast<float>(padX) / static_cast<float>(netW);
+        const float boxY0 = static_cast<float>(padY) / static_cast<float>(netH);
+        const float boxW = static_cast<float>(scaledW) / static_cast<float>(netW);
+        const float boxH = static_cast<float>(scaledH) / static_cast<float>(netH);
+        QVector<float> normalized133;
+        normalized133.reserve(133 * 3);
+
+        /* Native DWPose export (dw-ll_ucoco_384): two SimCC tensors simcc_x [1,133,W*2]
+         * and simcc_y [1,133,H*2]. Coordinate = argmax / split_ratio(2.0); confidence = min
+         * of the two peak logits (same convention as mmpose get_simcc_maximum). */
+        const bool simccLayout = outputs.size() >= 2
+            && outputs[0].IsTensor() && outputs[1].IsTensor();
+        if (simccLayout) {
+            const auto xTi = outputs[0].GetTensorTypeAndShapeInfo();
+            const auto yTi = outputs[1].GetTensorTypeAndShapeInfo();
+            if (xTi.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+                || yTi.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+                errorOut = QStringLiteral("DWPose SimCC outputs are not float32.");
+                return false;
+            }
+            const size_t xCount = xTi.GetElementCount();
+            const size_t yCount = yTi.GetElementCount();
+            if (xCount < 133u * 8u || yCount < 133u * 8u || xCount % 133u != 0 || yCount % 133u != 0) {
+                errorOut = QStringLiteral("DWPose SimCC output size mismatch (%1 / %2).")
+                               .arg(static_cast<qulonglong>(xCount)).arg(static_cast<qulonglong>(yCount));
+                return false;
+            }
+            const size_t xBins = xCount / 133u;
+            const size_t yBins = yCount / 133u;
+            const float *simccX = outputs[0].GetTensorData<float>();
+            const float *simccY = outputs[1].GetTensorData<float>();
+            constexpr float kSplitRatio = 2.0f;
+            for (int i = 0; i < 133; ++i) {
+                size_t bestX = 0;
+                size_t bestY = 0;
+                float bestXVal = -std::numeric_limits<float>::infinity();
+                float bestYVal = -std::numeric_limits<float>::infinity();
+                const float *rowX = simccX + static_cast<size_t>(i) * xBins;
+                const float *rowY = simccY + static_cast<size_t>(i) * yBins;
+                for (size_t b = 0; b < xBins; ++b) {
+                    if (rowX[b] > bestXVal) { bestXVal = rowX[b]; bestX = b; }
+                }
+                for (size_t b = 0; b < yBins; ++b) {
+                    if (rowY[b] > bestYVal) { bestYVal = rowY[b]; bestY = b; }
+                }
+                const float nx = static_cast<float>(bestX) / kSplitRatio / static_cast<float>(netW);
+                const float ny = static_cast<float>(bestY) / kSplitRatio / static_cast<float>(netH);
+                const float sc = std::min(bestXVal, bestYVal);
+                if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(sc)) {
+                    normalized133.append(0.5f);
+                    normalized133.append(0.5f);
+                    normalized133.append(0.0f);
+                    continue;
+                }
+                normalized133.append(std::clamp((nx - boxX0) / std::max(boxW, 1e-4f), 0.0f, 1.0f));
+                normalized133.append(std::clamp((ny - boxY0) / std::max(boxH, 1e-4f), 0.0f, 1.0f));
+                normalized133.append(std::clamp(sc, 0.0f, 1.0f));
+            }
+        } else {
+            /* Decoded single-tensor layouts ([1,133,3] or [1,3,133]) kept for other exports
+             * such as future RTMW3D drops that emit x,y,score directly. */
+            if (!outputs[0].IsTensor()) {
+                errorOut = QStringLiteral("DWPose output tensor invalid.");
+                return false;
+            }
+            const auto outTi = outputs[0].GetTensorTypeAndShapeInfo();
+            if (outTi.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
+                || outTi.GetElementCount() < 133 * 3) {
+                errorOut = QStringLiteral("DWPose output tensor type/count mismatch.");
+                return false;
+            }
+            const float *raw = outputs[0].GetTensorData<float>();
+            const std::vector<int64_t> shape = outTi.GetShape();
+            bool channelMajor = false;
+            if (shape.size() >= 2 && shape[shape.size() - 2] == 3 && shape[shape.size() - 1] == 133) {
+                channelMajor = true;
+            }
+            const auto rawAt = [raw, channelMajor](int point, int channel) {
+                return channelMajor ? raw[channel * 133 + point] : raw[point * 3 + channel];
+            };
+            float maxAbsCoord = 0.0f;
+            for (int i = 0; i < 133; ++i) {
+                maxAbsCoord = std::max({maxAbsCoord, std::fabs(rawAt(i, 0)), std::fabs(rawAt(i, 1))});
+            }
+            /* Defensive: some exports emit input-space pixel coords instead of normalized ones. */
+            const float absMax = static_cast<float>(std::max(netW, netH));
+            const float coordScale = maxAbsCoord > 2.0f ? 1.0f / absMax : 1.0f;
+            for (int i = 0; i < 133; ++i) {
+                const float nx = rawAt(i, 0) * coordScale;
+                const float ny = rawAt(i, 1) * coordScale;
+                const float sc = rawAt(i, 2);
+                if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(sc)) {
+                    normalized133.append(0.5f);
+                    normalized133.append(0.5f);
+                    normalized133.append(0.0f);
+                    continue;
+                }
+                normalized133.append(std::clamp((nx - boxX0) / std::max(boxW, 1e-4f), 0.0f, 1.0f));
+                normalized133.append(std::clamp((ny - boxY0) / std::max(boxH, 1e-4f), 0.0f, 1.0f));
+                normalized133.append(std::clamp(sc, 0.0f, 1.0f));
+            }
+        }
+
+        if (!decodeCocoWholeBody133(normalized133, out)) {
+            errorOut = QStringLiteral("DWPose keypoint decode failed.");
+            return false;
+        }
+        providerOut = rt.dwpose.usingDirectMl
+            ? QStringLiteral("DirectML GPU (DWPose)")
+            : QStringLiteral("CPU (DWPose)");
+        return true;
+    } catch (const Ort::Exception &e) {
+        errorOut = QStringLiteral("DWPose inference error: %1").arg(QString::fromUtf8(e.what()));
+        return false;
+    }
+#endif
+}
+
 WholeBodySolveResult OnnxAiEngine::estimateWholeBodyPose(const QImage &photo)
 {
+    /* Prefer DWPose COCO-WholeBody (body + both 21-point hands) when its weights are installed;
+     * fall back to the proven MoveNet 17-point path so pose estimation never regresses. */
     WholeBody133Keypoints wb;
+    QString provider;
+    QString error;
+    if (estimateWholeBodyKeypoints(photo, wb, provider, error)) {
+        return KalidoPoseSolver::solveWholeBody133(wb, 0.18f);
+    }
     const PoseEstimationResult base = estimatePoseFromImage(photo);
+    wb = WholeBody133Keypoints{};
     wb.body = base.keypoints;
     wb.hasHands = false;
     wb.hasFace = false;

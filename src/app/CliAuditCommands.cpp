@@ -1,0 +1,751 @@
+#include "CliCommands.h"
+#include "SelfTestExtra.h"
+#include "MainWindow.h"
+
+#include "core/crash/StudioCrashHandler.h"
+#include "core/log/StudioLog.h"
+#include "core/profiling/StudioProfiler.h"
+
+#include "DocumentModel.h"
+#include "core/units/PageGeometry.h"
+#include "core/color/ColorManager.h"
+#include "core/text/JapaneseTextShaper.h"
+#include "io/TiffWriter.h"
+#include "ProjectStore.h"
+#include "MockAssistBroker.h"
+#include "../ai/AssistGateways.h"
+#include "../ai/ByokKeyStore.h"
+#include "../ai/LocalHttpClient.h"
+#include "../ai/LocalStoryDirector.h"
+#include "ExportPipeline.h"
+#include "io/PdfPageBoxPatch.h"
+#include "CompliancePreflight.h"
+#include "CrowCharProfile.h"
+#include "CrowProjectDb.h"
+#include "PsdExporter.h"
+#include "ReaderPreviewDialog.h"
+#include "io/BookPublisher.h"
+#include "io/CrowPackManager.h"
+#include "io/ZipWriter.h"
+#include "AnimaticDialog.h"
+#include "PageCanvas.h"
+#include "Stage3DDock.h"
+#include "StoryboardWallWidget.h"
+#include "StudioIcons.h"
+#include "StudioTheme.h"
+#include "WebtoonExporter.h"
+#include "WebtoonPreviewDialog.h"
+#include "NavigatorDock.h"
+#include "ReferenceWindow.h"
+#include "drawing/VectorEraser.h"
+#include "PageRenderer.h"
+#include "Panel3DManager.h"
+#include "provider/ProviderTypes.h"
+
+#include "../render3d/AnimeCharacterBuilder.h"
+#include "../render3d/VrmExporter.h"
+#include "CharacterForgeDialog.h"
+#include "../render3d/D3D11Context.h"
+#include "../render3d/D3D11Internal.h"
+#include "../render3d/GizmoController.h"
+#include "../render3d/GlbVrmLoader.h"
+#include "../render3d/LtMangaRenderer.h"
+#include "../render3d/NormalizedBoneRig.h"
+#include "../render3d/PoseEngine.h"
+#include "../render3d/Stage3DRhiViewport.h"
+#include "../render3d/StagePropFactory.h"
+#include "../render3d/VrmaLoader.h"
+#include "../render3d/WicImageCodec.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QLabel>
+#include <QSet>
+#include <QVBoxLayout>
+#include <QVector2D>
+#include <QVector3D>
+#include "StudioSession.h"
+#include "LocalAiDock.h"
+#include "ModelManagerDialog.h"
+#include "../ai/MangaWorldEngine.h"
+#include "../ai/MangaVisualCritic.h"
+#include "../ai/MangaPageImporter.h"
+#include "../render3d/JoltClothHairSolver.h"
+#include "../render3d/MeshSculptKernel.h"
+#include "../render3d/MeshRaytracerBvh.h"
+#include "../render3d/OzzIkSolver.h"
+#include "../render3d/FastGltfBridge.h"
+#include "drawing/Blend2DCanvasBridge.h"
+#include "drawing/MyPaintBrushEngine.h"
+#include "../ai/LocalDiffusionBridge.h"
+#include "../render3d/VectorLineArtExtractor.h"
+#include "../ai/KalidoPoseSolver.h"
+#include "../ai/OnnxAiEngine.h"
+#include "drawing/StrokeEngine.h"
+#include "library/PanelTemplateLibrary.h"
+#include "library/PanelTemplateDialog.h"
+#include "library/BalloonStyleLibrary.h"
+#include "library/ScreentoneLibrary.h"
+#include "library/ScreentoneDialog.h"
+#include "library/SfxLibrary.h"
+#include "library/SfxDialog.h"
+#include "library/TextStyleLibrary.h"
+#include "library/CastLibrary.h"
+#include "library/CastDialog.h"
+#include "library/CastPreview.h"
+#include "core/shortcuts/ShortcutManager.h"
+#include "core/cursor/CursorManager.h"
+#include "core/threading/ExportWorker.h"
+
+#include <QFile>
+#include <QRegularExpression>
+#include <QEventLoop>
+#include <QThread>
+#include <QElapsedTimer>
+#include <QProgressBar>
+#include <QDoubleSpinBox>
+#include <QMenuBar>
+#include <QFontDatabase>
+#include <QCryptographicHash>
+#include <QLineEdit>
+#include <QStandardPaths>
+#include <QImage>
+#include <QPainter>
+#include <QSlider>
+
+#include <QAbstractButton>
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDockWidget>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QClipboard>
+#include <QMap>
+#include <QMimeData>
+#include <QPushButton>
+#include <QRectF>
+#include <QStyleFactory>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
+#include <QtGlobal>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <zlib.h>
+#include <cstring>
+#include <functional>
+#include <thread>
+
+int runVrmDemo(const QString &vrmPath, const QString &outDir)
+{
+    QDir().mkpath(outDir);
+    Panel3DManager mgr;
+    if (!mgr.ensureInitialized(false)) {
+        std::fprintf(stderr, "ERROR: Failed to initialize D3D11 backend.\n");
+        return 1;
+    }
+
+    const Render3D::VrmModel *model = mgr.loadOrGetModel(vrmPath);
+    if (!model || !model->valid) {
+        std::fprintf(stderr, "ERROR: Failed to load VRM model: %s\n", qPrintable(vrmPath));
+        return 2;
+    }
+
+    std::printf("=== Crow Studio VRM Demo ===\n");
+    std::printf("Adapter: %s (WARP=%s)\n",
+        qPrintable(mgr.backendDescription()),
+        mgr.isSoftwareWarp() ? "yes" : "no");
+    std::printf("VRM: %s | Version=%s | RotateY180=%s | Nodes=%zu Meshes=%zu Materials=%zu Skins=%zu HumanBones=%lld\n",
+        qPrintable(model->title),
+        model->specVersion == Render3D::VrmSpecVersion::Vrm0 ? "VRM0"
+            : (model->specVersion == Render3D::VrmSpecVersion::Vrm1 ? "VRM1" : "GLTF2"),
+        model->normalizeFacingRotateY180 ? "true" : "false",
+        model->nodes.size(),
+        model->meshes.size(),
+        model->materials.size(),
+        model->skins.size(),
+        static_cast<long long>(model->humanoid.boneNameToNodeIndex.size()));
+
+    auto makeScene = [&](const QString &pose, const QString &camPreset, int styleMode,
+                         const QString &expr = QStringLiteral("Neutral"), double exprW = 0.0,
+                         bool bluePencil = false, bool twoChar = false,
+                         int speedlinesMode = 0, double foreshorten = 0.35) {
+        PanelScene3D s;
+        s.enabled = true;
+        s.renderState = PanelRenderState::Live;
+        s.bluePencilDraftMode = bluePencil;
+        s.lt.styleMode = styleMode;
+        s.lt.speedlinesMode = speedlinesMode;
+        s.lt.foreshorteningStrength = foreshorten;
+        const Render3D::Camera3DParams defCam = Render3D::PoseEngine::presetCameraDefaults(camPreset);
+        s.camera.preset = defCam.preset;
+        s.camera.yawDeg = defCam.yawDeg;
+        s.camera.pitchDeg = defCam.pitchDeg;
+        s.camera.distance = defCam.distance;
+        s.camera.fovDeg = defCam.fovDeg;
+
+        if (twoChar) {
+            Panel3DCharacter a, b;
+            a.id = QStringLiteral("demo_a");
+            a.vrmFilePath = vrmPath;
+            a.posX = -0.38; a.posZ = 0.22; a.yawDeg = -135.0;
+            a.posePreset = pose;
+            b.id = QStringLiteral("demo_b");
+            b.vrmFilePath = vrmPath;
+            b.posX = 0.25; b.posZ = -0.35; b.yawDeg = 18.0;
+            b.posePreset = QStringLiteral("Hero Confident");
+            s.characters.append(a);
+            s.characters.append(b);
+            s.camera.distance = 2.05;
+            s.camera.yawDeg = 12.0;
+        } else {
+            Panel3DCharacter ch;
+            ch.id = QStringLiteral("demo_lead");
+            ch.vrmFilePath = vrmPath;
+            ch.posePreset = pose;
+            ch.expressionPreset = expr;
+            ch.expressionWeight = exprW;
+            s.characters.append(ch);
+        }
+        return s;
+    };
+
+    auto saveRender = [&](const char *fileName, const PanelScene3D &s, int w = 768, int h = 768, bool saveLayersToo = false) {
+        const Render3D::LtRenderOutput out = mgr.renderPanelScene(s, w, h, false);
+        const QString fullPath = QDir(outDir).filePath(QString::fromLatin1(fileName));
+        QString saveErr;
+        if (!out.success || !Render3D::WicImageCodec::savePng(out.compositePreview, fullPath, &saveErr)) {
+            std::fprintf(stderr, "Failed saving %s (%s %s)\n", fileName, qPrintable(out.errorMessage), qPrintable(saveErr));
+            return false;
+        }
+        std::printf("Saved %-26s (%lld ms)\n", fileName, static_cast<long long>(out.renderTimeMs));
+        if (saveLayersToo) {
+            Render3D::WicImageCodec::savePng(out.inkLayer, QDir(outDir).filePath(QStringLiteral("07_ink_layer_only.png")));
+            Render3D::WicImageCodec::savePng(out.toneLayer, QDir(outDir).filePath(QStringLiteral("08_tone_layer_only.png")));
+        }
+        return true;
+    };
+
+    const PanelScene3D s1 = makeScene(QStringLiteral("Neutral"), QStringLiteral("Bust"), 0);
+    saveRender("01_screentone_bust.png", s1, 768, 768, true);
+    saveRender("02_screentone_action.png", makeScene(QStringLiteral("Action Punch"), QStringLiteral("Full Body"), 0, QStringLiteral("Neutral"), 0.0, false, false, 1, 0.55), 768, 768);
+    saveRender("03_greyscale_hero.png", makeScene(QStringLiteral("Hero Confident"), QStringLiteral("Hero Low-Angle"), 1), 768, 768);
+    saveRender("04_webtoon_color.png", makeScene(QStringLiteral("Hero Confident"), QStringLiteral("Bust"), 2, QStringLiteral("Happy"), 0.85), 768, 768);
+    saveRender("05_two_char_srs.png", makeScene(QStringLiteral("Over Shoulder"), QStringLiteral("Three-Quarter"), 0, QStringLiteral("Neutral"), 0.0, false, true), 768, 768);
+    saveRender("06_blue_pencil_draft.png", makeScene(QStringLiteral("Dramatic Guard"), QStringLiteral("Bust"), 0, QStringLiteral("Neutral"), 0.0, true), 768, 768);
+
+    /* 09: Full 3-panel Crow Studio manga page rendered via unified ExportPipeline */
+    ProjectDocument pageDoc = makeCrowStudioStarterDocument();
+    for (PanelNode &p : pageDoc.pages[0].panels) {
+        for (Panel3DCharacter &ch : p.scene3d.characters) {
+            ch.vrmFilePath = vrmPath;
+        }
+    }
+    ExportPipeline pipe(DocumentSnapshot{pageDoc});
+    pipe.setPanel3DManager(&mgr);
+    const QImage fullPage = pipe.renderPage(0, 1200, 1720);
+    const QString pagePath = QDir(outDir).filePath(QStringLiteral("09_manga_page_export.png"));
+    QString pageErr;
+    if (!Render3D::WicImageCodec::savePng(fullPage, pagePath, &pageErr)) {
+        std::fprintf(stderr, "Failed saving 09_manga_page_export.png (%s)\n", qPrintable(pageErr));
+        return 3;
+    }
+    std::printf("Saved 09_manga_page_export.png (1200x1720)\n");
+    std::fflush(stdout);
+    return 0;
+}
+
+int runAuditVrmDir(const QString &rootDir, const QString &outContactPng)
+{
+    QDirIterator it(rootDir, QStringList() << QStringLiteral("*.vrm"), QDir::Files, QDirIterator::Subdirectories);
+    QStringList allVrms;
+    while (it.hasNext()) {
+        allVrms.append(it.next());
+    }
+    allVrms.sort(Qt::CaseInsensitive);
+    if (allVrms.isEmpty()) {
+        std::fprintf(stderr, "No .vrm files found under: %s\n", qPrintable(rootDir));
+        return 1;
+    }
+
+    Panel3DManager mgr;
+    if (!mgr.ensureInitialized(false)) {
+        std::fprintf(stderr, "ERROR: Failed to initialize D3D11 backend for VRM audit.\n");
+        return 2;
+    }
+
+    struct AuditEntry {
+        QString fileName;
+        size_t maxJoints = 0;
+        size_t matCount = 0;
+        QImage toneImg;
+        QImage colorImg;
+        bool ok = false;
+    };
+    std::vector<AuditEntry> entries;
+    QSet<QString> seenHashes;
+    int failCount = 0;
+
+    for (const QString &path : allVrms) {
+        const Render3D::VrmModel *m = mgr.loadOrGetModel(path);
+        const QString base = QFileInfo(path).fileName();
+        if (!m || !m->valid || m->sourcePath == QLatin1String("builtin://mannequin")) {
+            std::printf("[FAIL] %s -> failed load\n", qPrintable(base));
+            ++failCount;
+            continue;
+        }
+        if (seenHashes.contains(m->contentSha256)) {
+            continue;
+        }
+        seenHashes.insert(m->contentSha256);
+
+        size_t maxJ = 0;
+        for (const Render3D::VrmSkin &sk : m->skins) {
+            maxJ = std::max(maxJ, sk.jointNodeIndices.size());
+        }
+        int faceMats = 0, eyeMats = 0, hairMats = 0;
+        for (const Render3D::VrmMaterial &mat : m->materials) {
+            if (mat.role == Render3D::VrmMaterialRole::FaceSkin) ++faceMats;
+            else if (mat.role == Render3D::VrmMaterialRole::EyeFeature) ++eyeMats;
+            else if (mat.role == Render3D::VrmMaterialRole::Hair) ++hairMats;
+        }
+
+        auto makeAuditScene = [&](int styleMode) {
+            PanelScene3D s;
+            s.enabled = true;
+            s.renderState = PanelRenderState::Live;
+            s.lt.styleMode = styleMode;
+            const Render3D::Camera3DParams defCam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Bust"));
+            s.camera.preset = defCam.preset;
+            s.camera.yawDeg = defCam.yawDeg;
+            s.camera.pitchDeg = defCam.pitchDeg;
+            s.camera.distance = defCam.distance;
+            s.camera.fovDeg = defCam.fovDeg;
+            Panel3DCharacter ch;
+            ch.id = QStringLiteral("audit_char");
+            ch.vrmFilePath = path;
+            ch.posePreset = QStringLiteral("Hero Confident");
+            s.characters.append(ch);
+            return s;
+        };
+
+        const Render3D::LtRenderOutput outTone = mgr.renderPanelScene(makeAuditScene(0), 280, 280, false);
+        const Render3D::LtRenderOutput outColor = mgr.renderPanelScene(makeAuditScene(2), 280, 280, false);
+        AuditEntry entry;
+        entry.fileName = base;
+        entry.maxJoints = maxJ;
+        entry.matCount = m->materials.size();
+        entry.toneImg = outTone.compositePreview;
+        entry.colorImg = outColor.compositePreview;
+        entry.ok = outTone.success && outColor.success;
+        if (!entry.ok) {
+            ++failCount;
+        }
+        std::printf("[%s] %-16s joints=%3zu mats=%2zu (face=%d eye=%d hair=%d) tex=%zu\n",
+            entry.ok ? "PASS" : "FAIL",
+            qPrintable(base),
+            maxJ,
+            m->materials.size(),
+            faceMats,
+            eyeMats,
+            hairMats,
+            m->textures.size());
+        entries.push_back(std::move(entry));
+    }
+
+    if (!entries.empty()) {
+        const int cols = 4;
+        const int tileW = 560;
+        const int tileH = 316;
+        const int rows = static_cast<int>((entries.size() + cols - 1) / cols);
+        QImage sheet(cols * tileW, rows * tileH, QImage::Format_RGBA8888);
+        sheet.fill(QColor(24, 24, 28));
+        QPainter p(&sheet);
+        p.setFont(QFont(QStringLiteral("Consolas"), 11, QFont::Bold));
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const int r = static_cast<int>(i) / cols;
+            const int c = static_cast<int>(i) % cols;
+            const int x0 = c * tileW;
+            const int y0 = r * tileH;
+            const AuditEntry &e = entries[i];
+            if (!e.toneImg.isNull()) {
+                p.drawImage(QRect(x0 + 4, y0 + 4, 272, 272), e.toneImg);
+            }
+            if (!e.colorImg.isNull()) {
+                p.drawImage(QRect(x0 + 284, y0 + 4, 272, 272), e.colorImg);
+            }
+            p.fillRect(QRect(x0 + 4, y0 + 278, tileW - 8, 34), QColor(36, 36, 42));
+            p.setPen(e.ok ? QColor(220, 235, 220) : QColor(255, 120, 120));
+            p.drawText(
+                QRect(x0 + 10, y0 + 280, tileW - 20, 30),
+                Qt::AlignVCenter | Qt::AlignLeft,
+                QStringLiteral("%1 | %2 joints | %3 mats")
+                    .arg(e.fileName)
+                    .arg(e.maxJoints)
+                    .arg(e.matCount));
+        }
+        p.end();
+
+        QFileInfo outInfo(outContactPng);
+        QDir().mkpath(outInfo.absolutePath());
+        QString saveErr;
+        if (!Render3D::WicImageCodec::savePng(sheet, outContactPng, &saveErr)) {
+            std::fprintf(stderr, "Failed to save contact sheet %s: %s\n", qPrintable(outContactPng), qPrintable(saveErr));
+            return 3;
+        }
+        std::printf("Saved %zu unique VRM audit contact sheet -> %s (failures=%d)\n",
+            entries.size(), qPrintable(outContactPng), failCount);
+    }
+
+    std::fflush(stdout);
+    return (failCount == 0) ? 0 : 4;
+}
+
+int runExportVerifySamples(const QString &outDir)
+{
+    const QString absOut = QDir(outDir).absolutePath();
+    QDir().mkpath(absOut);
+    ProjectDocument doc = makeDefaultProjectDocument();
+    doc.title = QStringLiteral("Export Verification Chapter");
+    doc.readingDirection = ReadingDirection::Rtl;
+    /* Exactly 3 pages (pad if default template has 2), strip 3D for deterministic verification */
+    while (doc.pages.size() < 3 && !doc.pages.isEmpty()) {
+        PageNode extra = doc.pages.last();
+        extra.id = QStringLiteral("verify-pg-%1").arg(doc.pages.size() + 1);
+        doc.pages.append(extra);
+    }
+    while (doc.pages.size() > 3) doc.pages.removeLast();
+    for (int i = 0; i < doc.pages.size(); ++i) {
+        for (PanelNode &pn : doc.pages[i].panels) {
+            pn.scene3d.enabled = false;
+            pn.objects.clear(); /* pure B&W ink + halftone so colored-guide detection is exact */
+        }
+    }
+
+    StudioSession s;
+    s.replaceDocument(doc, 0, 0);
+    ExportPipeline pipe(&s);
+
+    ExportProfile pRgb;
+    pRgb.format = ExportFormat::Png;
+    pRgb.colorMode = ColorMode::Rgb;
+    pRgb.dpi = 600;
+    pRgb.exportAllPages = false;
+    pRgb.outputDirectory = absOut;
+    QString err;
+    ExportProfile pRgbSingle = pRgb;
+    pRgbSingle.outputFileName = QStringLiteral("rgb_page.png");
+    if (!pipe.exportPage(0, pRgbSingle, &err)) { std::fprintf(stderr, "rgb png failed: %s\n", qPrintable(err)); return 2; }
+
+    ExportProfile pGrayPng = pRgb;
+    pGrayPng.colorMode = ColorMode::Grayscale;
+    pGrayPng.outputFileName = QStringLiteral("gray_page.png");
+    if (!pipe.exportPage(0, pGrayPng, &err)) { std::fprintf(stderr, "gray png failed: %s\n", qPrintable(err)); return 3; }
+
+    const QStringList tifNames{QStringLiteral("gray_600.tif"), QStringLiteral("rgb_600.tif"), QStringLiteral("cmyk_600.tif")};
+    const ColorMode modes[3] = {ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk};
+    for (int k = 0; k < 3; ++k) {
+        ExportProfile tp;
+        tp.format = ExportFormat::Tiff;
+        tp.colorMode = modes[k];
+        tp.dpi = 600;
+        tp.exportAllPages = false;
+        tp.outputDirectory = absOut;
+        tp.outputFileName = tifNames[k];
+        if (!pipe.exportPage(0, tp, &err)) {
+            std::fprintf(stderr, "tiff failed (%s): %s\n", tifNames[k].toUtf8().constData(), qPrintable(err));
+            return 4;
+        }
+    }
+
+    ExportProfile pdfGray;
+    pdfGray.format = ExportFormat::Pdf;
+    pdfGray.colorMode = ColorMode::Grayscale;
+    pdfGray.dpi = 120;
+    pdfGray.exportAllPages = true;
+    if (!pipe.exportPdfDocument(pdfGray, QDir(absOut).filePath(QStringLiteral("multi_rtl.pdf")), &err)) {
+        std::fprintf(stderr, "multi_rtl.pdf failed: %s\n", qPrintable(err)); return 5;
+    }
+
+    ProjectDocument ltrDoc = doc;
+    ltrDoc.readingDirection = ReadingDirection::Ltr;
+    ExportPipeline ltrPipe(DocumentSnapshot{ltrDoc});
+    if (!ltrPipe.exportPdfDocument(pdfGray, QDir(absOut).filePath(QStringLiteral("multi_ltr.pdf")), &err)) {
+        std::fprintf(stderr, "multi_ltr.pdf failed: %s\n", qPrintable(err)); return 6;
+    }
+
+    ExportProfile pdfCmyk = pdfGray;
+    pdfCmyk.colorMode = ColorMode::Cmyk;
+    if (!pipe.exportPdfDocument(pdfCmyk, QDir(absOut).filePath(QStringLiteral("cmyk_3page.pdf")), &err)) {
+        std::fprintf(stderr, "cmyk_3page.pdf failed: %s\n", qPrintable(err)); return 7;
+    }
+
+    std::fprintf(stderr, "export-verify-samples written to %s\n", absOut.toUtf8().constData());
+    return 0;
+}
+
+int runGoldSet(const QString &outDir)
+{
+    QDir().mkpath(outDir);
+    Panel3DManager mgr;
+    if (!mgr.ensureInitialized(false)) {
+        std::fprintf(stderr, "gold-set: 3D backend init failed\n");
+        return 2;
+    }
+
+    auto composeSheet = [](const QString &title, const QStringList &colHeaders, const QStringList &rowHeaders,
+                           const QList<QList<QImage>> &tiles, int cellW, int cellH) -> QImage {
+        const int headerH = 56, labelW = 150, labelColH = 36, pad = 10;
+        const int cols = colHeaders.size();
+        const int rows = rowHeaders.size();
+        const int W = labelW + cols * (cellW + pad) + pad;
+        const int H = headerH + labelColH + rows * (cellH + pad) + pad;
+        QImage sheet(W, H, QImage::Format_ARGB32);
+        sheet.fill(QColor(14, 17, 24));
+        QPainter p(&sheet);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.fillRect(QRect(0, 0, W, headerH), QColor(20, 24, 33));
+        p.fillRect(QRect(0, headerH - 3, W, 3), QColor(220, 61, 52));
+        QFont fTitle(QStringLiteral("Segoe UI"), 13, QFont::Bold);
+        p.setFont(fTitle);
+        p.setPen(QColor(240, 243, 250));
+        p.drawText(QRect(18, 8, W - 36, 40), Qt::AlignVCenter | Qt::AlignLeft, title);
+
+        QFont fCol(QStringLiteral("Segoe UI"), 10, QFont::Bold);
+        p.setFont(fCol);
+        for (int c = 0; c < cols; ++c) {
+            p.setPen(QColor(125, 211, 252));
+            p.drawText(QRect(labelW + c * (cellW + pad), headerH, cellW, labelColH), Qt::AlignCenter, colHeaders[c]);
+        }
+        QFont fRow(QStringLiteral("Segoe UI"), 10, QFont::Bold);
+        p.setFont(fRow);
+        for (int r = 0; r < rows; ++r) {
+            const int y = headerH + labelColH + r * (cellH + pad);
+            p.setPen(QColor(226, 232, 240));
+            p.drawText(QRect(12, y, labelW - 20, cellH), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, rowHeaders[r]);
+            for (int c = 0; c < cols; ++c) {
+                const int x = labelW + c * (cellW + pad);
+                p.fillRect(QRect(x - 2, y - 2, cellW + 4, cellH + 4), QColor(38, 45, 60));
+                if (r < tiles.size() && c < tiles[r].size() && !tiles[r][c].isNull()) {
+                    p.drawImage(QRect(x, y, cellW, cellH), tiles[r][c]);
+                }
+            }
+        }
+        p.end();
+        return sheet;
+    };
+
+    auto renderSceneToTile = [&](const PanelScene3D &sc, int w, int h) -> QImage {
+        const Render3D::LtRenderOutput out = mgr.renderPanelScene(sc, w, h, true);
+        return out.success ? out.compositePreview : QImage();
+    };
+
+    /* Sheet 1: Mannequin pose x LT mode matrix */
+    const QStringList poses1{QStringLiteral("Hero Confident"), QStringLiteral("Action Punch"),
+                             QStringLiteral("Over Shoulder"), QStringLiteral("Neutral")};
+    const QStringList ltNames1{QStringLiteral("Manga Screentone (LT0)"), QStringLiteral("Greyscale (LT1)"), QStringLiteral("Webtoon Color (LT2)")};
+    QList<QList<QImage>> t1;
+    for (const QString &pose : poses1) {
+        QList<QImage> row;
+        for (int m = 0; m < 3; ++m) {
+            PanelScene3D sc;
+            sc.enabled = true; sc.renderState = PanelRenderState::Live;
+            Panel3DCharacter ch;
+            ch.id = QStringLiteral("gs1_%1_%2").arg(pose).arg(m);
+            ch.vrmFilePath = QStringLiteral("builtin://mannequin");
+            ch.posePreset = pose;
+            ch.expressionPreset = (pose == QLatin1String("Action Punch")) ? QStringLiteral("Angry") : QStringLiteral("Neutral");
+            ch.expressionWeight = 0.8;
+            sc.characters = {ch};
+            sc.camera.preset = QStringLiteral("Three-Quarter");
+            sc.camera.yawDeg = -22.0;
+            sc.lt.styleMode = m;
+            sc.lt.screentonePitchPx = 4.5;
+            row.append(renderSceneToTile(sc, 250, 310));
+        }
+        t1.append(row);
+    }
+    const QString sheet1Path = QDir(outDir).filePath(QStringLiteral("01_pose_lt_matrix.png"));
+    QString gsErr;
+    if (!Render3D::WicImageCodec::savePng(composeSheet(QStringLiteral("Crow Studio VRM Gold Set — Pose x LT Matrix (Built-in Mannequin)"), ltNames1, poses1, t1, 250, 310), sheet1Path, &gsErr)) {
+        std::fprintf(stderr, "gold-set sheet1 save failed: %s\n", gsErr.toUtf8().constData());
+        return 3;
+    }
+
+    /* Sheet 2: Optional local real .vrm expression x LT matrix */
+    const QString localVrmPath = QStringLiteral("E:/projects/01_FLAGSHIPS/sakura/3d models/8.vrm");
+    if (QFileInfo::exists(localVrmPath)) {
+        PanelScene3D probeSc;
+        probeSc.enabled = true;
+        Panel3DCharacter pc;
+        pc.vrmFilePath = localVrmPath;
+        probeSc.characters = {pc};
+        std::vector<Render3D::PosedCharacterInstance> pInsts = Panel3DManager::toRenderInstances(probeSc, mgr);
+        const Render3D::VrmModel *vrmM = pInsts.empty() ? nullptr : pInsts[0].model;
+        if (vrmM && !vrmM->expressions.isEmpty()) {
+            QList<QPair<QString, QString>> exprPairs;
+            const QStringList preferred{
+                QStringLiteral("joy"), QStringLiteral("happy"),
+                QStringLiteral("angry"), QStringLiteral("sorrow"), QStringLiteral("sad"),
+                QStringLiteral("fun"), QStringLiteral("surprised"),
+                QStringLiteral("blink"), QStringLiteral("a"), QStringLiteral("o")
+            };
+            QSet<QString> picked;
+            for (const QString &want : preferred) {
+                for (const Render3D::VrmExpressionPreset &ep : vrmM->expressions) {
+                    const QString low = ep.presetName.toLower();
+                    if (low == want && !picked.contains(low)) {
+                        exprPairs.append({ep.presetName, ep.presetName});
+                        picked.insert(low);
+                        break;
+                    }
+                }
+                if (exprPairs.size() >= 6) break;
+            }
+            for (const Render3D::VrmExpressionPreset &ep : vrmM->expressions) {
+                if (exprPairs.size() >= 6) break;
+                const QString low = ep.presetName.toLower();
+                if (low == QLatin1String("neutral") || picked.contains(low)) continue;
+                exprPairs.append({ep.presetName, ep.presetName});
+                picked.insert(low);
+            }
+            QStringList rowLabels;
+            rowLabels.append(QStringLiteral("Neutral (0 weight)"));
+            QList<QList<QImage>> t2;
+            QList<QImage> row0;
+            for (int m = 0; m < 3; ++m) {
+                PanelScene3D sc = probeSc;
+                sc.camera.preset = QStringLiteral("Close-Up");
+                sc.camera.distance = 1.05;
+                sc.lt.styleMode = m;
+                sc.lt.screentonePitchPx = 4.5;
+                row0.append(renderSceneToTile(sc, 230, 285));
+            }
+            t2.append(row0);
+            for (const auto &pair : exprPairs) {
+                rowLabels.append(pair.first);
+                QList<QImage> row;
+                for (int m = 0; m < 3; ++m) {
+                    PanelScene3D sc = probeSc;
+                    sc.characters[0].expressionPreset = pair.second;
+                    sc.characters[0].expressionWeight = 0.85;
+                    sc.characters[0].id = QStringLiteral("gs2_%1_%2").arg(pair.first).arg(m);
+                    sc.camera.preset = QStringLiteral("Close-Up");
+                    sc.camera.distance = 1.05;
+                    sc.lt.styleMode = m;
+                    sc.lt.screentonePitchPx = 4.5;
+                    row.append(renderSceneToTile(sc, 230, 285));
+                }
+                t2.append(row);
+            }
+            Render3D::WicImageCodec::savePng(composeSheet(QStringLiteral("Crow Studio Local VRM Expression Gold Set (local-only audit — never committed)"),
+                         ltNames1, rowLabels, t2, 230, 285), QDir(outDir).filePath(QStringLiteral("02_local_vrm_expressions.png")), &gsErr);
+        }
+    }
+
+    /* Sheet 3: Multi-prop sockets, StageSet, Dutch roll, True SRS */
+    QStringList col3{QStringLiteral("Render (LT)")};
+    QStringList row3{QStringLiteral("Katana hand socket + floor props"), QStringLiteral("StageSet Rooftop Showdown"),
+                     QStringLiteral("Dutch roll 26°"), QStringLiteral("True SRS camera orbit 180°")};
+    QList<QList<QImage>> t3;
+
+    {
+        PanelScene3D sc;
+        sc.enabled = true; sc.renderState = PanelRenderState::Live;
+        Panel3DCharacter ch;
+        ch.id = QStringLiteral("gs3_hero"); ch.vrmFilePath = QStringLiteral("builtin://mannequin"); ch.posePreset = QStringLiteral("Hero Confident");
+        sc.characters = {ch};
+        StagePropItem pKat; pKat.id = QStringLiteral("k"); pKat.propKey = QStringLiteral("katana"); pKat.socketBone = QStringLiteral("rightHand"); pKat.characterId = ch.id;
+        StagePropItem pTbl; pTbl.id = QStringLiteral("t"); pTbl.propKey = QStringLiteral("cafe_table"); pTbl.socketBone = QStringLiteral("floor"); pTbl.worldPos = QVector3D(0.7f, 0.0f, -0.2f);
+        StagePropItem pLamp; pLamp.id = QStringLiteral("l"); pLamp.propKey = QStringLiteral("street_lamp"); pLamp.socketBone = QStringLiteral("floor"); pLamp.worldPos = QVector3D(-0.85f, 0.0f, -0.55f);
+        sc.props = {pKat, pTbl, pLamp};
+        sc.camera.preset = QStringLiteral("Three-Quarter"); sc.camera.yawDeg = -28; sc.camera.distance = 2.65;
+        sc.lt.styleMode = 2;
+        t3.append({renderSceneToTile(sc, 520, 340)});
+    }
+    {
+        StudioSession ss;
+        ss.loadCrowStudioStarterChapter();
+        ss.selectPanel(0);
+        ss.applyStageSetToActivePanel(QStringLiteral("rooftop-showdown"));
+        PanelScene3D sc = ss.activePanel3DScene();
+        sc.lt.styleMode = 0;
+        t3.append({renderSceneToTile(sc, 520, 340)});
+    }
+    {
+        PanelScene3D sc;
+        sc.enabled = true; sc.renderState = PanelRenderState::Live;
+        Panel3DCharacter ch;
+        ch.id = QStringLiteral("gs3_dutch"); ch.vrmFilePath = QStringLiteral("builtin://mannequin"); ch.posePreset = QStringLiteral("Action Punch");
+        sc.characters = {ch};
+        sc.camera.preset = QStringLiteral("Dutch Action Tilt");
+        sc.camera.rollDeg = 26.0;
+        sc.camera.distance = 2.0;
+        sc.lt.styleMode = 0;
+        t3.append({renderSceneToTile(sc, 520, 340)});
+    }
+    {
+        StudioSession ss;
+        ss.loadCrowStudioStarterChapter();
+        ss.applyTwoCharStagingToActivePanel(QStringLiteral("builtin://mannequin"), QStringLiteral("builtin://mannequin"));
+        ss.flipActivePanelShotReverseShot();
+        PanelScene3D sc = ss.activePanel3DScene();
+        sc.camera.preset = QStringLiteral("Full Body");
+        sc.camera.distance = 3.0;
+        sc.lt.styleMode = 2;
+        t3.append({renderSceneToTile(sc, 520, 340)});
+    }
+    Render3D::WicImageCodec::savePng(composeSheet(QStringLiteral("Crow Studio Stage 3D Gold Set — Sockets, StageSets, Dutch Roll & SRS"),
+                 col3, row3, t3, 520, 340), QDir(outDir).filePath(QStringLiteral("03_props_dutch_srs_matrix.png")), &gsErr);
+
+    /* WARP golden hash manifest */
+    Render3D::D3D11Context wc;
+    if (wc.init(true)) {
+        Render3D::LtMangaRenderer wr;
+        if (wr.initialize(&wc)) {
+            Render3D::VrmModel v0 = Render3D::GlbVrmLoader::loadFromMemory(Render3D::GlbVrmLoader::buildMinimalTestVrmBytes(false), "v0.vrm");
+            Render3D::VrmModel v1 = Render3D::GlbVrmLoader::loadFromMemory(Render3D::GlbVrmLoader::buildMinimalTestVrmBytes(true), "v1.vrm");
+            Render3D::PosedCharacterInstance i0, i1;
+            i0.model = &v0; i1.model = &v1;
+            Render3D::Camera3DParams c; c.preset = QStringLiteral("Full Body"); c.distance = 2.5f;
+            Render3D::LtRenderParams p; p.width = 256; p.height = 256; p.styleMode = Render3D::LtStyleMode::MangaScreentone;
+            const auto o0 = wr.renderScene({i0}, c, p, nullptr);
+            const auto o1 = wr.renderScene({i1}, c, p, nullptr);
+            auto sha = [](const QImage &im) {
+                return QString::fromLatin1(QCryptographicHash::hash(
+                    QByteArray(reinterpret_cast<const char *>(im.constBits()), static_cast<int>(im.sizeInBytes())),
+                    QCryptographicHash::Sha256).toHex());
+            };
+            QJsonObject manifest{
+                {"backend", "Direct3D 11 WARP"},
+                {"date", QDate::currentDate().toString(Qt::ISODate)},
+                {"vrm0_ink_sha256", sha(o0.inkLayer)},
+                {"vrm0_comp_sha256", sha(o0.compositePreview)},
+                {"vrm1_ink_sha256", sha(o1.inkLayer)},
+                {"vrm1_comp_sha256", sha(o1.compositePreview)}
+            };
+            QFile mf(QDir(outDir).filePath(QStringLiteral("warp_golden_manifest.json")));
+            if (mf.open(QIODevice::WriteOnly)) {
+                mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
+                mf.close();
+            }
+        }
+    }
+
+    std::fprintf(stderr, "gold-set written to %s\n", outDir.toUtf8().constData());
+    return 0;
+}

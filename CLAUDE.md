@@ -1083,4 +1083,103 @@ Comprehensive pre-v7 code review, deep debugging, security/memory hardening, and
   - `--export-verify-samples out\final_release_verify` + `python scripts\verify_exports.py out\final_release_verify`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\final_release_showcase`: **`EXIT 0`, 30 PNGs**; high-res visual audits verified `01_main_window_single.png`, `17_character_forge_studio.png`, `27_v6_sculpted_anime_dqs_tinted_fxaa.png`, `28_v6_libmypaint_blend2d_live_sculpt.png`, and `29_v6_cinematic_sets_directml_flagship.png` with zero regressions.
 
+## §73. Crow Studio v7.0 — Audit Review Fixes, External `.glb` Props & Inspector, Full 133-pt DWPose + Sidecar UI, Importer 2.0 OCR/Bubble-Cleaning & 7/7 ONNX (`2026-12-27`)
 
+Following the post-`7122194` audit of the user's v6.2 changes (`dw-ll_ucoco_384.onnx` 6/7 models installed, `PoseSidecar`, Gradio 6 Hunyuan3D/TRELLIS prop gateway, legacy brush presets, and `#368`–`#374`), Crow Studio v7.0 resolved all identified bugs/gaps and landed high-impact production upgrades (**Waves 46–49**):
+
+- **Wave 46 — External `.glb` Props, Gradio Gateway Fixes, Prop Inspector & Full 133-pt DWPose + Sidecar UI:**
+  - `Panel3DManager.h/.cpp`: Added `resolvePropModelUri()` (handling `builtin://`, `set/`, `file://`, portable `blobs/...`, and absolute/relative `.glb`/`.gltf`/`.vrm` paths without wrapping them in `builtin://prop/`) and `recommendedPropScaleForModel()`, and updated `toRenderInstances()` to skip missing external `.glb` paths gracefully instead of spawning a mannequin fallback.
+  - `AssistGateways.h/.cpp`: Added `resolveGradioDownloadUrl()` (fixing Windows drive/UNC `FileData.path` encoding into `/gradio_api/file=...`), guarded empty `blobsRoot`, removed multi-MB `glbBase64` bloat from `offeredRevision.summary` (storing compact `savedGlbPath`, `relativeBlobPath`, `glbSha256`, `glbByteSize`, `autoStage`, `socketBone`, `prompt`).
+  - `MainWindow.cpp`: Replaced the prompt-only `Generate 3D Prop` inputs with a full modal dialog (provider, endpoint, prompt, reference image browser + active-panel snapshot capture, socket selector, auto-stage checkbox) and wired `assistJobRevisionOffered` to auto-stage the generated `.glb` into the active 3D panel using portable `blobs/` keys and accept the `AssistJob`.
+  - `Stage3DDock.h/.cpp`: Added **`Import .glb Prop...`** (content-addressed copy to `blobs/ext_prop_<sha>.glb` + auto-scale) and an interactive **Staged Props Inspector** (`stage3dStagedPropsCombo`, `Remove`, `Socket`, `Scale`, `Pos X/Y/Z`, `Prop Yaw`).
+  - `OnnxAiEngine.cpp`, `KalidoPoseSolver.h/.cpp`, `StudioSession.h/.cpp`, `LocalAiDock.h/.cpp`, `scripts/pose_sidecar.py`: Unlocked DWPose COCO-WholeBody face landmarks `23..90` (verified 1:1 with iBUG/dlib-68), added `drawWholeBodyOverlay()` (21-pt left/right hand skeletons + 68-pt eyes/brows/mouth), forwarded detected expressions into `applyActivePanelBoneRotations()`, added **External 3D Pose Sidecar** UI (`aiPoseSidecarScriptEdit`, `aiRunPoseSidecarBtn`), and safely quoted `{image}`/`{out}` paths in `scripts/pose_sidecar.py`.
+- **Wave 47 — Reverse-Studio Manga Page Importer 2.0 (Bubble Cleaning, Orientation Detection & Local OCR):**
+  - Created `src/ai/MangaOcrEngine.h/.cpp` + `scripts/manga_ocr_sidecar.py`: Tier 1 local Ollama Vision LLM detection/transcription, Tier 2 Python OCR sidecar (`manga-ocr` or safely-quoted `CROW_OCR_BACKEND_CMD`), Tier 3 clean offline fallback.
+  - Upgraded `src/ai/MangaPageImporter.h/.cpp`: Added `MangaImportOptions` (`runLocalOcr = false` on legacy 3-arg overload for fast deterministic `#371`, `true` in UI/session), complementary BFS enclosed-white bubble pass after RT-DETR (so rectangular narration boxes missed by `comic_text_detector.onnx` are never dropped), aspect + ink-projection orientation & narration-box style detection, border-preserving connected-component interior text erasure (`cleanBalloonInteriorOnInk`), and per-balloon OCR population.
+- **Wave 48 — Complete 7/7 ONNX (`anime2sketch.onnx`) + Multi-Conditioning Diffusion Controls:**
+  - `OnnxAiEngine.cpp`: Wired real DirectML/CPU ONNX inference for `anime2sketch.onnx` inside `convertPhotoToMangaBackdrop()` (falling back cleanly to DoG+Sobel+Halftone when weights are absent).
+  - `LocalDiffusionBridge.cpp`, `LocalAiDock.h/.cpp`: Added negative prompt to `sd.cpp`, ComfyUI `ControlNetLoader` + `ControlNetApply` graph splicing when conditioning maps are present, and `LocalAiDock` Diffusion Finish Settings (`aiSdPromptEdit`, `aiSdStyleCombo`, `aiSdStrengthSpin`, `aiSdCondition3dCheck`).
+- **Wave 49 — Dedicated `SelfTestV7` (`#375`–`#380`, `G41`–`G43`) & Final Release Gate (`2026-12-27`, `studio-2026-12-27.log`):**
+  - `scripts\build-quick.ps1 -Action build`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `--selftest`: **`383/383 assertions verified` (`EXIT 0`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#372`: `provider=DirectML GPU (DWPose) hands=0`
+    - `#375`: **`face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`** (live RTX 4070 DirectML face detection confirmed!)
+    - `#376`: External `.glb` `StagePropItem` floor + `rightHand` socket loading, D3D11 rendering & `.crow` round-trip **PASS**
+    - `#377`: Windows Gradio `FileData.path` URL encoding + `pose_sidecar.py` paths-with-spaces quoting **PASS**
+    - `#378`: Importer 2.0 complementary RT-DETR + BFS narration box, orientation V/H detection & border-preserving bubble cleaning **PASS**
+    - `#379`: `MangaOcrEngine` JSON contract + Python sidecar OCR round-trip **PASS**
+    - `#380`: `convertPhotoToMangaBackdrop` pure B&W + `LocalDiffusionBridge` 6-pass conditioning request **PASS**
+  - `--selftest-gui`: **`49/49 assertions verified` (`EXIT 0`)** (`G41` prop inspector, `G42` PoseSidecar UI, `G43` SD Finish controls).
+  - `--export-verify-samples out\verify_v7` + `python scripts\verify_exports.py out\verify_v7`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v7`: **`EXIT 0`, 30 PNGs**; visually audited `01_main_window_single.png`, `05_3d_prop_stage.png`, `09_photo_to_3d_pose_vrm.png`, and `29_v6_cinematic_sets_directml_flagship.png`. (Minor layout note: `"Remove"` button in `Stage3DDock`'s `3D Props` row sits close to the right edge at default dock width.)
+
+
+
+
+
+## §74. Crow Studio v7.1 — Architecture Modularization, Concurrency Safety, Non-Blocking AI UI & Studio Polish (`2026-12-28`)
+
+Maintenance, architectural hardening, concurrency/UI-responsiveness fixes, layout polish, placeholder elimination, and documentation alignment across the live v7.0 codebase:
+
+- **Modularization & Build Deduplication (`src/app/CliCommands.h`, `SelfTestCore.cpp`, `SelfTestGui.cpp`, `ShowcaseCapture.cpp`, `CliAuditCommands.cpp`, `main.cpp`, `CMakeLists.txt`):**
+  - Split monolithic `src/app/main.cpp` (8,591 lines / 448.5 KB) into lean `main.cpp` (235 lines), `SelfTestCore.cpp` (3,904 lines), `SelfTestGui.cpp` (1,826 lines), `ShowcaseCapture.cpp` (2,357 lines), and `CliAuditCommands.cpp` (751 lines) behind `CliCommands.h`.
+  - Deduplicated `CMakeLists.txt` via a single `CROW_STUDIO_SOURCES` list (849 -> 655 lines) reused across `qt_add_executable()` and `source_group()`, and moved `/bigobj` strictly onto the test/showcase TUs.
+  - Fixed a relative-path double-nesting bug in `runExportVerifySamples()` (`CliAuditCommands.cpp`) by resolving `absOut = QDir(outDir).absolutePath()` and passing bare filenames.
+- **Concurrency Safety & Non-Blocking AI UI (`ModelManagerDialog`, `LocalAiDock`, `StudioSession`, `Stage3DDock`):**
+  - Replaced cross-thread `QPointer` UAF on detached `std::thread` in `ModelManagerDialog::handleDownloadAll()` with mutex-guarded `std::shared_ptr<SharedState>` + `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`, and moved Ollama/Diffusion probes off the UI thread with monotonic `probeSeq` while keeping the 7-row ONNX table synchronous.
+  - Added mutex-guarded `std::shared_ptr<AsyncState>` in `LocalAiDock`, converted `refreshRuntimeStatus()`, `handleDownloadModels()`, `handleRunPoseSidecar()` (with RAII temp-file cleanup of `crow_sidecar_in_*.png`), `handleSdFinishPanel()`, and `handleImportMangaPage()` to non-blocking background workers, extracted `StudioSession::commitImportedMangaPage()`, switched photo/page import loaders to `WicImageCodec::loadFromFile()` with `QImage` fallback (`.webp` support), replaced the `Qt::UniqueConnection` lambda in `LocalAiDock::setContext()` with `handleSessionSelectionChanged()` (eliminating all runtime Qt connect warnings), and added `loadScriptAndProposeBeats()`.
+  - Updated `Stage3DDock::handleImportGlbProp()` to copy only self-contained `.glb` files (preserving `.gltf` absolute paths so external `.bin`/texture URIs remain intact) using atomic `QSaveFile`.
+- **Dock Layout Polish & Placeholder Elimination (`Stage3DDock`, `LocalAiDock`, `CharacterForgeDialog`, `MainWindow`):**
+  - Fixed `Stage3DDock` right-edge clipping at default `1600×960` dock width (full-width prop combo, 2-button `Stage Built-In` / `Import .glb...` row, shrinking staged combo + `Maximum` `Remove` button, compact `NoButtons` `Scale`/`Pos X/Y/Z` spinboxes) and removed duplicate `#include <QSignalBlocker>`.
+  - Split `LocalAiDock`'s 4-button status strip into two 2-button rows and escaped literal `&` -> `&&` across `Stage3DDock`, `LocalAiDock`, and `CharacterForgeDialog` groupbox/button/tab titles.
+  - Replaced the last two placeholder menu dialogs in `MainWindow`: `Edit -> Preferences...` now opens live `studioPreferencesDialog` (Blend2D AVX2 JIT toggle, CMYK soft-proof, gamut warning, reading direction, opt-in feedback ledger, project/logs/models folder openers, Local AI Model Hub), and `Assist -> Parse Story Scene` extracts active page text directly into `LocalAiDock::loadScriptAndProposeBeats()`.
+- **Tests & Documentation (`SelfTestV7.cpp`, `README.md`, `DEVELOPMENT.md`, `FINAL_REPORT.md`):**
+  - Added `#381` (`commitImportedMangaPage()` undo/redo + `WicImageCodec::loadFromFile()` round-trip), `G44` (5× rapid create/refresh/destroy lifecycle stress on `ModelManagerDialog` & `LocalAiDock`), and `G45` (zero `Stage3DDock` prop button clipping at `1600×960`, real `studioPreferencesDialog` with zero `"coming soon"` text, and live `loadScriptAndProposeBeats()`).
+- **Verified Final v7.1 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `--selftest`: **`384/384 assertions verified` (`EXIT 0`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#316`: `save=170ms, load=55ms, cold5Pages=44ms, cachedVp=5.55ms/frame, hiRes3D=28ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4021KB time=18770ms OK`
+    - `#350`–`#359`: NPR/DQS/FXAA/Blend2D (`10.16x`)/ozz IK (`0.00deg`)/fastgltf (`40.8x`, `1182MB/s`)/tinybvh (`11.66ms`)/DirectML 6/7 ready/8-page issue (`98.8/100`) — all **PASS**
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#381`: `pages=2->3 undo=2 redo=3 OK`
+  - `--selftest-gui`: **`51/51 assertions verified` (`EXIT 0`)** (`G44`, `G45` **PASS**; zero `Qt::UniqueConnection` warnings).
+  - `--export-verify-samples out\verify_v71` + `python scripts\verify_exports.py out\verify_v71`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v71`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` visually audited clean (zero `Stage3DDock` clipping, zero mnemonic underline).
+
+---
+
+## §75. Crow Studio v7.2 — Gesture Delta-Undo Fix, O(1-Page) Undo Expansion, StudioSession Split, Full Async AI Studio, Fast Loopback Probes & Idle Timer Fix (2026-12-28)
+
+Deep maintenance, responsiveness, and architecture hardening pass covering undo correctness, domain modularization, UI-thread responsiveness across ONNX/HTTP paths, idle timer elimination, and showcase capture determinism:
+
+- **Gesture Delta-Undo Overwrite Fix & O(1-Page) Expansion (`StudioSession.h/.cpp`):**
+  - Added `upgradeLastDeltaSnapshotToFull()` private helper and fixed the gesture overwrite bug in `pushUndoSnapshot()` and `pushPageDeltaUndo(int pageIndex)`: pure same-page delta gestures now remain O(1-page) and preserve the pre-gesture `deltaPage`, while cross-type upgrades preserve `old.deltaPage` and selection indices inside the upgraded full snapshot.
+  - Deduplicated `#include`s (`Panel3DManager.h`, `PoseEngine.h`, `QDir`).
+  - Converted 24 pure active-page mutations from full-document `mutateWithUndo` to `mutateActivePageWithDeltaUndo`: `setLayerVisibility`, `setLayerOpacity`, `setLayerBlendMode`, `setLayerLocked`, `moveLayer`, `setLayerClipped`, `setLayerLockTransparency`, `assignLayerToGroup`, `setLayerGroupVisibility`, `setLayerGroupOpacity`, `paintLayerMaskStroke`, `resizeSelectedPanelTo`, `resizeSelectedBalloonTo`, `resizeSelectedObjectTo`, `moveSelectedBalloonTailTo`, `moveSelectedObjectBy`, `moveSelectedBalloonBy`, `adjustStrokeWidth`, `simplifyStroke` (when `pageIndex == m_activePageIndex`), `setActiveObjectDepth`, `setActiveObjectRotation`, `setActiveObjectScale`, `setActiveObjectOpacity`, and `setActivePanelCompositionHint`.
+- **3-Way `StudioSession` Domain Split (`CMakeLists.txt`):**
+  - Split monolithic `StudioSession.cpp` (6,463 lines) into `StudioSession.cpp` (4,607 lines), `StudioSessionCastAssist.cpp` (934 lines; `attachCastLibrary`..`onGatewayCreditsRefunded`), and `StudioSession3DWorld.cpp` (971 lines; `readingDirection`..EOF) with minimal headers and zero anonymous-namespace leakage.
+  - Registered both new TUs in `CROW_STUDIO_SOURCES` (`CMakeLists.txt`: 658 lines, also linking `ws2_32` on `WIN32`).
+- **Full Async AI Studio, Fast Loopback Probes & Idle Timer Fix (`LocalAiDock`, `LocalHttpClient`, `PageCanvas`, `ShowcaseCapture`):**
+  - Moved the remaining 7 blocking DirectML ONNX handlers in `LocalAiDock` off the UI thread via mutex-guarded `std::shared_ptr<AsyncState>` + `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` (disabling/re-enabling trigger buttons during execution): `runPosePipeline`, `handleColorizePanel`, `handleUpscalePanel`, `handleEstimateDepth`, `handleSmartCutout`, `handleCleanupInpaint`, and `handlePhotoToBackdrop`. Promoted `m_loadPosePhotoBtn`/`m_panelPoseBtn` and exposed `isRuntimeProbePending()`.
+  - Fixed Windows TCP loopback SYN-retransmit stalls (~2,014–2,033 ms per closed port even with `timeout=200ms` and `WINHTTP_OPTION_CONNECT_RETRIES=0`) in `LocalHttpClient.cpp` by adding a non-blocking Winsock `WSAPoll` preflight (`isLoopbackPortReachable`, `50–120 ms` budget) for loopback requests with `timeoutMs <= 2000` plus `WINHTTP_OPTION_CONNECT_RETRIES=0`. Linked `ws2_32` in `CMakeLists.txt`. This cut 3-port AI runtime probing from ~6,100 ms down to `400 ms` and dramatically sped up offline tests (`#314`: `4,181 -> 413 ms`, `#315`: `8,022 -> 487 ms`, `#347`: `20,698 -> 5,465 ms`, `#359`: `20.8 -> 3.55 s`).
+  - Made `PageCanvas`'s 120 ms marching-ants `QTimer` (`m_antsTimer`) demand-driven via `syncMarchingAntsTimer()` and exposed `isMarchingAntsTimerActive()` — zero timer wakeups when no selection exists.
+  - Added bounded `isRuntimeProbePending()` wait (up to 1,500 ms) in `ShowcaseCapture.cpp` before grabbing Panel 4 (`AI Studio Dock`) of `16_elite_dialogs_showcase.png`.
+- **Tests & Docs (`SelfTestV7.cpp`, `README.md`, `DEVELOPMENT.md`, `FINAL_REPORT.md`):**
+  - Added **`#382`**: 100-page 20-frame delta gesture integrity (`deltaUndoEntryCount() == 1`, restores `10.0°` not `15.0°`), cross-type gesture upgrade (delta + `addPage()` undone atomically), and expanded delta-undo SHA-256 undo/redo parity across 5 representative mutations.
+  - Added **`G46`**: `PageCanvas` demand-driven timer (idle off → selection on → cleared off) + `LocalAiDock::isRuntimeProbePending()` resolution timing.
+- **Verified Final v7.2 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `--selftest`: **`385/385 assertions verified` (`EXIT 0`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#316`: `pages=100 (100 3D panels), save=391ms, load=115ms, cold5Pages=49ms, cachedVp=5.85ms/frame, hiRes3D=27ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4021KB time=5465ms OK`
+    - `#350`–`#359`: NPR/DQS/FXAA/Blend2D (`11.68x`)/ozz IK (`0.00deg`)/fastgltf (`44.3x`, `1014MB/s`)/tinybvh (`15.69ms`)/DirectML 6/7 ready/8-page issue (`98.8/100`, `3.55s`) — all **PASS**
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#381`: `pages=2->3 undo=2 redo=3 OK`
+    - `#382`: `gesture=1(10deg) upgrade=OK expanded=5/5 SHA256=OK`
+  - `--selftest-gui`: **`52/52 assertions verified` (`EXIT 0`)** (`G46`: `idleOff=1 activeOn=1 clearedOff=1 probeMs=400 OK`; GUI thread `49588`: `0` `unique connections require`, `0` `[WARN]`, `0` `[ERROR]`).
+  - `--export-verify-samples out\verify_v72` + `python scripts\verify_exports.py out\verify_v72`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v72`: **`EXIT 0`, 30 PNGs**; `16_elite_dialogs_showcase.png` visually audited clean — Panel 4 displays `Story: Clause Director · Diffusion: ONNX Built-In` (zero `"Probing..."`).

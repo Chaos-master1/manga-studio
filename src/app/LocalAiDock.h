@@ -7,10 +7,14 @@
 #include <QImage>
 #include <QList>
 #include <QWidget>
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 class Panel3DManager;
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -56,9 +60,12 @@ class LocalAiDock : public QDockWidget
     Q_OBJECT
 public:
     explicit LocalAiDock(QWidget *parent = nullptr);
+    ~LocalAiDock() override;
 
     void setContext(StudioSession *session, Panel3DManager *manager);
     void refreshRuntimeStatus();
+    bool isRuntimeProbePending() const;
+    bool loadScriptAndProposeBeats(const QString &script);
 
     /* §35 Reviewable Story Beat Workspace programmatic API (also exercised by GUI test G11) */
     bool proposeBeatCards();
@@ -90,6 +97,7 @@ private:
 
     void handleLoadPosePhoto();
     void handlePoseFromActivePanel();
+    void handleRunPoseSidecar();
     void handleApplySolvedPose();
     void handleColorizePanel();
     void handleUpscalePanel();
@@ -107,10 +115,20 @@ private:
     void handleAutoFixContinuity();
     void handleRunVisualCritic();
     void handleImportMangaPage();
+    void handleSessionSelectionChanged();
     void refreshWorldStateUi();
     QImage renderCurrentPanelImage(QImage *outCharMask = nullptr) const;
     void runPosePipeline(const QImage &photo);
 
+    struct AsyncState
+    {
+        std::mutex mu;
+        bool alive = true;
+        LocalAiDock *owner = nullptr;
+        std::atomic<uint64_t> probeSeq{0};
+    };
+
+    std::shared_ptr<AsyncState> m_async;
     StudioSession *m_session = nullptr;
     Panel3DManager *m_panel3DManager = nullptr;
 
@@ -139,15 +157,26 @@ private:
     QString m_pendingBeatBackend;
 
     /* Tab 2: Photo-to-3D-Pose */
+    QPushButton *m_loadPosePhotoBtn = nullptr;
+    QPushButton *m_panelPoseBtn = nullptr;
     QLabel *m_poseOverlayLabel = nullptr;
+    QLineEdit *m_poseSidecarScriptEdit = nullptr;
+    QPushButton *m_runPoseSidecarBtn = nullptr;
     QPushButton *m_applyPoseBtn = nullptr;
     QLabel *m_poseFeedback = nullptr;
     QList<Panel3DBoneRotation> m_lastSolvedRotations;
+    QString m_lastSolvedExpression;
+    float m_lastSolvedExpressionWeight = 0.0f;
+    QString m_lastPosePhotoPath;
 
     /* Tab 3: Colorize / Upscale / Diffusion + Diff */
     QPushButton *m_colorizeBtn = nullptr;
     QPushButton *m_upscaleBtn = nullptr;
     QPushButton *m_sdFinishBtn = nullptr;
+    QLineEdit *m_sdPromptEdit = nullptr;
+    QComboBox *m_sdStyleCombo = nullptr;
+    QDoubleSpinBox *m_sdStrengthSpin = nullptr;
+    QCheckBox *m_sdCondition3dCheck = nullptr;
     QPushButton *m_depthBtn = nullptr;
     QPushButton *m_cutoutBtn = nullptr;
     QPushButton *m_inpaintBtn = nullptr;

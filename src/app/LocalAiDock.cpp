@@ -4,18 +4,27 @@
 #include "StudioSession.h"
 #include "../ai/AssistGateways.h"
 #include "../ai/ByokKeyStore.h"
+#include "../ai/KalidoPoseSolver.h"
 #include "../ai/LocalDiffusionBridge.h"
 #include "../ai/LocalStoryDirector.h"
 #include "../ai/MangaWorldEngine.h"
 #include "../ai/OnnxAiEngine.h"
+#include "../ai/PoseSidecar.h"
 #include "../render3d/PoseEngine.h"
 #include "../render3d/WicImageCodec.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QDoubleSpinBox>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QElapsedTimer>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -38,6 +47,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <thread>
+
+namespace
+{
+
+QImage loadImageWithWicFallback(const QString &path)
+{
+    const QImage wic = Render3D::WicImageCodec::loadFromFile(path);
+    if (!wic.isNull()) {
+        return wic;
+    }
+    return QImage(path);
+}
+
+} // namespace
 
 SplitCompareWidget::SplitCompareWidget(QWidget *parent)
     : QWidget(parent)
@@ -154,7 +179,9 @@ void SplitCompareWidget::paintEvent(QPaintEvent *event)
 
 LocalAiDock::LocalAiDock(QWidget *parent)
     : QDockWidget(QStringLiteral("AI Studio"), parent)
+    , m_async(std::make_shared<AsyncState>())
 {
+    m_async->owner = this;
     setObjectName(QStringLiteral("localAiDock"));
     setAllowedAreas(Qt::AllDockWidgetAreas);
 
@@ -175,17 +202,20 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_statusBanner->setStyleSheet(QStringLiteral("QLabel { color: #c7d0df; font-size: 8.5pt; }"));
     statusLay->addWidget(m_statusBanner);
 
-    auto *statusBtnRow = new QHBoxLayout();
+    auto *statusBtnRow1 = new QHBoxLayout();
     m_refreshBtn = new QPushButton(QStringLiteral("Refresh"), statusBox);
-    m_downloadModelsBtn = new QPushButton(QStringLiteral("Download ONNX"), statusBox);
-    m_byokKeysBtn = new QPushButton(QStringLiteral("BYOK Keys..."), statusBox);
-    statusBtnRow->addWidget(m_refreshBtn);
-    statusBtnRow->addWidget(m_downloadModelsBtn);
-    statusBtnRow->addWidget(m_byokKeysBtn);
     m_modelHubBtn = new QPushButton(QStringLiteral("Model Hub..."), statusBox);
     m_modelHubBtn->setObjectName(QStringLiteral("localAiModelHubBtn"));
-    statusBtnRow->addWidget(m_modelHubBtn);
-    statusLay->addLayout(statusBtnRow);
+    statusBtnRow1->addWidget(m_refreshBtn);
+    statusBtnRow1->addWidget(m_modelHubBtn);
+    statusLay->addLayout(statusBtnRow1);
+
+    auto *statusBtnRow2 = new QHBoxLayout();
+    m_downloadModelsBtn = new QPushButton(QStringLiteral("Download ONNX"), statusBox);
+    m_byokKeysBtn = new QPushButton(QStringLiteral("BYOK Keys..."), statusBox);
+    statusBtnRow2->addWidget(m_downloadModelsBtn);
+    statusBtnRow2->addWidget(m_byokKeysBtn);
+    statusLay->addLayout(statusBtnRow2);
     rootLay->addWidget(statusBox);
 
     m_tabs = new QTabWidget(rootWidget);
@@ -259,7 +289,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     storyLay->addLayout(cardToolRow);
 
     auto *commitBeatRow = new QHBoxLayout();
-    m_acceptBeatsBtn = new QPushButton(QStringLiteral("Accept & Build Page"), storyTab);
+    m_acceptBeatsBtn = new QPushButton(QStringLiteral("Accept && Build Page"), storyTab);
     m_acceptBeatsBtn->setObjectName(QStringLiteral("aiAcceptBeatsBtn"));
     m_acceptBeatsBtn->setProperty("accent", true);
     m_acceptBeatsBtn->setEnabled(false);
@@ -286,17 +316,36 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     poseLay->setSpacing(6);
 
     auto *poseBtnRow = new QHBoxLayout();
-    auto *loadPhotoBtn = new QPushButton(QStringLiteral("Load Photo..."), poseTab);
-    auto *panelPoseBtn = new QPushButton(QStringLiteral("Detect Active Panel"), poseTab);
-    poseBtnRow->addWidget(loadPhotoBtn);
-    poseBtnRow->addWidget(panelPoseBtn);
+    m_loadPosePhotoBtn = new QPushButton(QStringLiteral("Load Photo..."), poseTab);
+    m_panelPoseBtn = new QPushButton(QStringLiteral("Detect Active Panel"), poseTab);
+    poseBtnRow->addWidget(m_loadPosePhotoBtn);
+    poseBtnRow->addWidget(m_panelPoseBtn);
     poseLay->addLayout(poseBtnRow);
 
-    m_poseOverlayLabel = new QLabel(QStringLiteral("Drop or load any pose photo.\nMoveNet Thunder (ONNX) extracts 17 joints\n-> KalidoPoseSolver fits VRM bones cleanly."), poseTab);
+    m_poseOverlayLabel = new QLabel(QStringLiteral("Drop or load any pose photo.\nDWPose 133-pt (Body + 30 Fingers + 68 Face)\nor MoveNet Thunder fits VRM bones cleanly."), poseTab);
     m_poseOverlayLabel->setAlignment(Qt::AlignCenter);
     m_poseOverlayLabel->setMinimumHeight(156);
     m_poseOverlayLabel->setStyleSheet(QStringLiteral("QLabel { background: #10131a; border: 1px solid #2b3242; border-radius: 5px; color: #8c96ab; }"));
     poseLay->addWidget(m_poseOverlayLabel);
+
+    auto *sidecarBox = new QGroupBox(QStringLiteral("External 3D Pose Sidecar (GVHMR / Kimodo / WiLoR)"), poseTab);
+    auto *sidecarLay = new QVBoxLayout(sidecarBox);
+    sidecarLay->setContentsMargins(6, 6, 6, 6);
+    sidecarLay->setSpacing(4);
+    m_poseSidecarScriptEdit = new QLineEdit(sidecarBox);
+    m_poseSidecarScriptEdit->setObjectName(QStringLiteral("aiPoseSidecarScriptEdit"));
+    m_poseSidecarScriptEdit->setPlaceholderText(QStringLiteral("scripts/pose_sidecar.py (optional custom path)"));
+    {
+        const QString cand1 = QDir::current().filePath(QStringLiteral("scripts/pose_sidecar.py"));
+        const QString cand2 = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../../scripts/pose_sidecar.py"));
+        if (QFileInfo::exists(cand1)) m_poseSidecarScriptEdit->setText(QFileInfo(cand1).absoluteFilePath());
+        else if (QFileInfo::exists(cand2)) m_poseSidecarScriptEdit->setText(QFileInfo(cand2).absoluteFilePath());
+    }
+    m_runPoseSidecarBtn = new QPushButton(QStringLiteral("Run 3D Sidecar on Photo / Panel..."), sidecarBox);
+    m_runPoseSidecarBtn->setObjectName(QStringLiteral("aiRunPoseSidecarBtn"));
+    sidecarLay->addWidget(m_poseSidecarScriptEdit);
+    sidecarLay->addWidget(m_runPoseSidecarBtn);
+    poseLay->addWidget(sidecarBox);
 
     m_applyPoseBtn = new QPushButton(QStringLiteral("Apply Solved Pose to 3D Lead"), poseTab);
     m_applyPoseBtn->setObjectName(QStringLiteral("aiApplyPoseBtn"));
@@ -348,6 +397,36 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_protectCharCheck = new QCheckBox(QStringLiteral("Protect 3D Character (AI paints background only)"), neuralTab);
     neuralLay->addWidget(m_protectCharCheck);
 
+    auto *sdBox = new QGroupBox(QStringLiteral("Diffusion Finish Settings"), neuralTab);
+    auto *sdForm = new QFormLayout(sdBox);
+    sdForm->setContentsMargins(6, 6, 6, 6);
+    sdForm->setSpacing(4);
+    m_sdPromptEdit = new QLineEdit(QStringLiteral("masterpiece, manga illustration, crisp ink lines, atmospheric lighting"), sdBox);
+    m_sdPromptEdit->setObjectName(QStringLiteral("aiSdPromptEdit"));
+    m_sdStyleCombo = new QComboBox(sdBox);
+    m_sdStyleCombo->setObjectName(QStringLiteral("aiSdStyleCombo"));
+    m_sdStyleCombo->addItems({
+        QStringLiteral("Published Manga Ink"),
+        QStringLiteral("Webtoon Color"),
+        QStringLiteral("G-Pen Ink & Screentone"),
+        QStringLiteral("Cinematic Anime")
+    });
+    auto *sdStrRow = new QHBoxLayout();
+    m_sdStrengthSpin = new QDoubleSpinBox(sdBox);
+    m_sdStrengthSpin->setObjectName(QStringLiteral("aiSdStrengthSpin"));
+    m_sdStrengthSpin->setRange(0.20, 0.90);
+    m_sdStrengthSpin->setSingleStep(0.05);
+    m_sdStrengthSpin->setValue(0.55);
+    m_sdCondition3dCheck = new QCheckBox(QStringLiteral("Pass 3D Depth/Normal/OpenPose"), sdBox);
+    m_sdCondition3dCheck->setObjectName(QStringLiteral("aiSdCondition3dCheck"));
+    m_sdCondition3dCheck->setChecked(true);
+    sdStrRow->addWidget(m_sdStrengthSpin);
+    sdStrRow->addWidget(m_sdCondition3dCheck, 1);
+    sdForm->addRow(QStringLiteral("Prompt:"), m_sdPromptEdit);
+    sdForm->addRow(QStringLiteral("Style:"), m_sdStyleCombo);
+    sdForm->addRow(QStringLiteral("Strength:"), sdStrRow);
+    neuralLay->addWidget(sdBox);
+
     m_splitCompare = new SplitCompareWidget(neuralTab);
     m_splitCompare->setObjectName(QStringLiteral("aiSplitCompare"));
     neuralLay->addWidget(m_splitCompare, 1);
@@ -357,7 +436,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     neuralLay->addWidget(m_edgeIoULabel);
 
     auto *commitRow = new QHBoxLayout();
-    m_acceptAiBtn = new QPushButton(QStringLiteral("Accept & Bake to Panel"), neuralTab);
+    m_acceptAiBtn = new QPushButton(QStringLiteral("Accept && Bake to Panel"), neuralTab);
     m_acceptAiBtn->setProperty("accent", true);
     m_acceptAiBtn->setEnabled(false);
     m_discardAiBtn = new QPushButton(QStringLiteral("Discard"), neuralTab);
@@ -404,7 +483,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     dirLay->addWidget(m_worldDirectiveStatusLabel);
     worldLay->addWidget(dirGroup);
 
-    auto *wsGroup = new QGroupBox(QStringLiteral("Persistent World State & Continuity"), worldTab);
+    auto *wsGroup = new QGroupBox(QStringLiteral("Persistent World State && Continuity"), worldTab);
     auto *wsLay = new QVBoxLayout(wsGroup);
     m_worldStateSummaryLabel = new QLabel(QStringLiteral("World State: —"), wsGroup);
     m_worldStateSummaryLabel->setWordWrap(true);
@@ -431,7 +510,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     worldLay->addWidget(wsGroup);
     worldLay->addStretch(1);
 
-    m_tabs->addTab(worldTab, QStringLiteral("World & Chapter"));
+    m_tabs->addTab(worldTab, QStringLiteral("World && Chapter"));
 
     rootLay->addWidget(m_tabs, 1);
     scroll->setWidget(rootWidget);
@@ -473,8 +552,9 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     connect(m_acceptBeatsBtn, &QPushButton::clicked, this, &LocalAiDock::handleAcceptBeats);
     connect(m_discardBeatsBtn, &QPushButton::clicked, this, &LocalAiDock::handleDiscardBeats);
 
-    connect(loadPhotoBtn, &QPushButton::clicked, this, &LocalAiDock::handleLoadPosePhoto);
-    connect(panelPoseBtn, &QPushButton::clicked, this, &LocalAiDock::handlePoseFromActivePanel);
+    connect(m_loadPosePhotoBtn, &QPushButton::clicked, this, &LocalAiDock::handleLoadPosePhoto);
+    connect(m_panelPoseBtn, &QPushButton::clicked, this, &LocalAiDock::handlePoseFromActivePanel);
+    connect(m_runPoseSidecarBtn, &QPushButton::clicked, this, &LocalAiDock::handleRunPoseSidecar);
     connect(m_applyPoseBtn, &QPushButton::clicked, this, &LocalAiDock::handleApplySolvedPose);
     connect(m_colorizeBtn, &QPushButton::clicked, this, &LocalAiDock::handleColorizePanel);
     connect(m_upscaleBtn, &QPushButton::clicked, this, &LocalAiDock::handleUpscalePanel);
@@ -503,6 +583,39 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     refreshWorldStateUi();
 }
 
+LocalAiDock::~LocalAiDock()
+{
+    if (m_async) {
+        std::lock_guard<std::mutex> lock(m_async->mu);
+        m_async->alive = false;
+        m_async->owner = nullptr;
+    }
+}
+
+bool LocalAiDock::isRuntimeProbePending() const
+{
+    return m_statusBanner && m_statusBanner->text().contains(QLatin1String("Probing..."));
+}
+
+bool LocalAiDock::loadScriptAndProposeBeats(const QString &script)
+{
+    if (m_scriptEdit && !script.trimmed().isEmpty()) {
+        m_scriptEdit->setPlainText(script.trimmed());
+    }
+    if (m_tabs) {
+        m_tabs->setCurrentIndex(0);
+    }
+    return proposeBeatCards();
+}
+
+void LocalAiDock::handleSessionSelectionChanged()
+{
+    m_pendingAfter = {};
+    if (m_acceptAiBtn) m_acceptAiBtn->setEnabled(false);
+    if (m_discardAiBtn) m_discardAiBtn->setEnabled(false);
+    refreshWorldStateUi();
+}
+
 void LocalAiDock::setContext(StudioSession *session, Panel3DManager *manager)
 {
     if (m_session && m_session != session) {
@@ -512,12 +625,7 @@ void LocalAiDock::setContext(StudioSession *session, Panel3DManager *manager)
     m_panel3DManager = manager;
     if (m_session) {
         connect(m_session, &StudioSession::documentChanged, this, &LocalAiDock::refreshWorldStateUi, Qt::UniqueConnection);
-        connect(m_session, &StudioSession::selectionChanged, this, [this]() {
-            m_pendingAfter = {};
-            if (m_acceptAiBtn) m_acceptAiBtn->setEnabled(false);
-            if (m_discardAiBtn) m_discardAiBtn->setEnabled(false);
-            refreshWorldStateUi();
-        }, Qt::UniqueConnection);
+        connect(m_session, &StudioSession::selectionChanged, this, &LocalAiDock::handleSessionSelectionChanged, Qt::UniqueConnection);
     }
     refreshWorldStateUi();
 }
@@ -525,47 +633,89 @@ void LocalAiDock::setContext(StudioSession *session, Panel3DManager *manager)
 void LocalAiDock::refreshRuntimeStatus()
 {
     const CrowAi::OnnxRuntimeStatus ort = CrowAi::OnnxAiEngine::inspectStatus();
-    const CrowAi::LocalLlmProbe llm = CrowAi::LocalStoryDirector::probeLocalLlms();
-    const CrowAi::DiffusionProbeStatus diff = CrowAi::LocalDiffusionBridge::probeRuntime();
     const QStringList byokProviders = CrowAi::ByokKeyStore::configuredProviders();
-
-    const QString llmText = llm.ollamaReachable
-        ? QStringLiteral("Ollama (%1)").arg(llm.ollamaModels.isEmpty() ? QStringLiteral("0 models") : llm.ollamaModels.first())
-        : (llm.llamaCppReachable ? QStringLiteral("llama.cpp Ready") : QStringLiteral("Clause Director"));
+    const QString ortEp = ort.executionProviderName.toHtmlEscaped();
+    const int readyModels = ort.readyModels();
+    const int totalModels = static_cast<int>(ort.models.size());
+    const QString byokText = byokProviders.isEmpty()
+        ? QStringLiteral("None (100% Local)")
+        : byokProviders.join(QStringLiteral(", ")).toHtmlEscaped();
 
     m_statusBanner->setText(QStringLiteral(
         "<b>GPU Engine:</b> %1 · <b>ONNX:</b> %2/%3<br>"
-        "<b>Story:</b> %4 · <b>Diffusion:</b> %5<br>"
-        "<b>BYOK DPAPI Keys:</b> %6")
-        .arg(ort.executionProviderName)
-        .arg(ort.readyModels())
-        .arg(ort.models.size())
-        .arg(llmText)
-        .arg(diff.comfyUiReachable ? QStringLiteral("ComfyUI Online") : (diff.sdCppCliFound ? QStringLiteral("sd.cpp CLI") : QStringLiteral("ONNX Built-In")))
-        .arg(byokProviders.isEmpty() ? QStringLiteral("None (100% Local)") : byokProviders.join(QStringLiteral(", "))));
+        "<b>Story:</b> Probing... · <b>Diffusion:</b> Probing...<br>"
+        "<b>BYOK DPAPI Keys:</b> %4")
+        .arg(ortEp)
+        .arg(readyModels)
+        .arg(totalModels)
+        .arg(byokText));
+    m_downloadModelsBtn->setEnabled(readyModels < totalModels);
 
-    m_downloadModelsBtn->setEnabled(ort.readyModels() < ort.models.size());
-    if (m_llmModelCombo) {
-        const QString prev = m_llmModelCombo->currentText();
-        m_llmModelCombo->clear();
-        m_llmModelCombo->addItem(QStringLiteral("Auto (Ollama -> Clause Director)"));
-        for (const QString &m : llm.ollamaModels) {
-            m_llmModelCombo->addItem(m);
+    const std::shared_ptr<AsyncState> st = m_async;
+    const uint64_t seq = st->probeSeq.fetch_add(1) + 1;
+    std::thread([st, seq, ortEp, readyModels, totalModels, byokText]() {
+        const CrowAi::LocalLlmProbe llm = CrowAi::LocalStoryDirector::probeLocalLlms();
+        const CrowAi::DiffusionProbeStatus diff = CrowAi::LocalDiffusionBridge::probeRuntime();
+        const QString llmText = llm.ollamaReachable
+            ? QStringLiteral("Ollama (%1)").arg(llm.ollamaModels.isEmpty() ? QStringLiteral("0 models") : llm.ollamaModels.first().toHtmlEscaped())
+            : (llm.llamaCppReachable ? QStringLiteral("llama.cpp Ready") : QStringLiteral("Clause Director"));
+        const QString diffText = diff.comfyUiReachable
+            ? QStringLiteral("ComfyUI Online")
+            : (diff.sdCppCliFound ? QStringLiteral("sd.cpp CLI") : QStringLiteral("ONNX Built-In"));
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner || st->probeSeq.load() != seq) {
+            return;
         }
-        const int idx = m_llmModelCombo->findText(prev);
-        if (idx >= 0) m_llmModelCombo->setCurrentIndex(idx);
-    }
+        QMetaObject::invokeMethod(st->owner, [st, seq, ortEp, readyModels, totalModels, llmText, diffText, byokText, models = llm.ollamaModels]() {
+            if (!st->alive || !st->owner || st->probeSeq.load() != seq) {
+                return;
+            }
+            LocalAiDock *dock = st->owner;
+            dock->m_statusBanner->setText(QStringLiteral(
+                "<b>GPU Engine:</b> %1 · <b>ONNX:</b> %2/%3<br>"
+                "<b>Story:</b> %4 · <b>Diffusion:</b> %5<br>"
+                "<b>BYOK DPAPI Keys:</b> %6")
+                .arg(ortEp)
+                .arg(readyModels)
+                .arg(totalModels)
+                .arg(llmText)
+                .arg(diffText)
+                .arg(byokText));
+            if (dock->m_llmModelCombo) {
+                const QString prev = dock->m_llmModelCombo->currentText();
+                dock->m_llmModelCombo->clear();
+                dock->m_llmModelCombo->addItem(QStringLiteral("Auto (Ollama -> Clause Director)"));
+                for (const QString &m : models) {
+                    dock->m_llmModelCombo->addItem(m);
+                }
+                const int idx = dock->m_llmModelCombo->findText(prev);
+                if (idx >= 0) dock->m_llmModelCombo->setCurrentIndex(idx);
+            }
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleDownloadModels()
 {
-    m_statusBanner->setText(QStringLiteral("Downloading missing ONNX neural models to %1...").arg(CrowAi::OnnxAiEngine::modelsDirectory()));
-    QString err;
-    const int n = CrowAi::OnnxAiEngine::downloadAllMissingModels(&err);
-    refreshRuntimeStatus();
-    if (n == 0 && !err.isEmpty()) {
-        m_statusBanner->setText(QStringLiteral("Model download error: %1").arg(err));
-    }
+    if (m_downloadModelsBtn) m_downloadModelsBtn->setEnabled(false);
+    m_statusBanner->setText(QStringLiteral("Downloading missing ONNX neural models to %1...")
+        .arg(CrowAi::OnnxAiEngine::modelsDirectory().toHtmlEscaped()));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st]() {
+        QString err;
+        const int n = CrowAi::OnnxAiEngine::downloadAllMissingModels(&err);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, n, err]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            dock->refreshRuntimeStatus();
+            if (n == 0 && !err.isEmpty()) {
+                dock->m_statusBanner->setText(QStringLiteral("Model download error: %1").arg(err.toHtmlEscaped()));
+            }
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleManageByokKeys()
@@ -886,6 +1036,7 @@ void LocalAiDock::handleLoadPosePhoto()
         m_poseFeedback->setText(QStringLiteral("Failed to decode reference photo: %1").arg(path));
         return;
     }
+    m_lastPosePhotoPath = path;
     runPosePipeline(photo);
 }
 
@@ -896,29 +1047,183 @@ void LocalAiDock::handlePoseFromActivePanel()
         m_poseFeedback->setText(QStringLiteral("Enable 3D Stage on a panel first."));
         return;
     }
+    m_lastPosePhotoPath.clear();
     runPosePipeline(img);
+}
+
+void LocalAiDock::handleRunPoseSidecar()
+{
+    QString scriptPath = m_poseSidecarScriptEdit ? m_poseSidecarScriptEdit->text().trimmed() : QString();
+    if (scriptPath.isEmpty()) {
+        scriptPath = QDir::current().filePath(QStringLiteral("scripts/pose_sidecar.py"));
+    }
+    if (!QFileInfo::exists(scriptPath)) {
+        m_poseFeedback->setText(QStringLiteral("Pose sidecar script not found: %1").arg(scriptPath));
+        return;
+    }
+
+    QString imgPath = m_lastPosePhotoPath;
+    QImage photo;
+    bool ownsTempImg = false;
+    if (imgPath.isEmpty() || !QFileInfo::exists(imgPath)) {
+        photo = renderCurrentPanelImage();
+        if (!photo.isNull()) {
+            imgPath = QDir::temp().filePath(
+                QStringLiteral("crow_sidecar_in_%1.png").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+            if (!Render3D::WicImageCodec::savePng(photo, imgPath)) {
+                m_poseFeedback->setText(QStringLiteral("Could not write temporary sidecar image."));
+                return;
+            }
+            ownsTempImg = true;
+        } else {
+            imgPath = QFileDialog::getOpenFileName(
+                this,
+                QStringLiteral("Select Reference Photo for 3D Pose Sidecar"),
+                QString(),
+                QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+            if (imgPath.isEmpty()) return;
+            photo = loadImageWithWicFallback(imgPath);
+        }
+    } else {
+        photo = loadImageWithWicFallback(imgPath);
+    }
+
+    if (photo.isNull()) {
+        if (ownsTempImg) QFile::remove(imgPath);
+        m_poseFeedback->setText(QStringLiteral("Could not load reference image for sidecar."));
+        return;
+    }
+
+    if (m_runPoseSidecarBtn) m_runPoseSidecarBtn->setEnabled(false);
+    m_poseFeedback->setText(QStringLiteral("Running 3D pose sidecar in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, imgPath, scriptPath, photo, ownsTempImg]() {
+        struct TempCleanup {
+            QString path;
+            bool owned = false;
+            ~TempCleanup() { if (owned && !path.isEmpty()) QFile::remove(path); }
+        } cleanup{imgPath, ownsTempImg};
+
+        CrowAi::WholeBody133Keypoints wb;
+        QString err;
+        QElapsedTimer timer;
+        timer.start();
+        const bool ok = CrowAi::PoseSidecar::runPoseSidecar(imgPath, scriptPath, wb, err, 120000);
+        CrowAi::WholeBodySolveResult solved;
+        QImage overlay;
+        if (ok) {
+            solved = CrowAi::KalidoPoseSolver::solveWholeBody133(wb, 0.18f);
+            overlay = CrowAi::KalidoPoseSolver::drawWholeBodyOverlay(photo, wb, 0.18f);
+        }
+        const qint64 elapsed = timer.elapsed();
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, ok, err, solved, overlay, elapsed]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_runPoseSidecarBtn) dock->m_runPoseSidecarBtn->setEnabled(true);
+            if (!ok) {
+                dock->m_poseFeedback->setText(QStringLiteral("Sidecar error: %1").arg(err));
+                return;
+            }
+            dock->m_lastSolvedRotations = solved.boneRotations;
+            dock->m_lastSolvedExpression = solved.detectedExpression;
+            dock->m_lastSolvedExpressionWeight = solved.expressionWeight;
+            if (dock->m_applyPoseBtn) dock->m_applyPoseBtn->setEnabled(!dock->m_lastSolvedRotations.isEmpty());
+            if (!overlay.isNull() && dock->m_poseOverlayLabel) {
+                dock->m_poseOverlayLabel->setPixmap(QPixmap::fromImage(overlay).scaled(
+                    dock->m_poseOverlayLabel->size().expandedTo(QSize(220, 150)),
+                    Qt::KeepAspectRatio,
+                    Qt::SmoothTransformation));
+            }
+            dock->m_poseFeedback->setText(
+                QStringLiteral("Sidecar solved %1 VRM bones (%2 body + %3 fingers) · Expr: %4 (%5) in %6 ms.")
+                    .arg(solved.boneRotations.size())
+                    .arg(solved.solvedBodyBones)
+                    .arg(solved.solvedFingerBones)
+                    .arg(solved.detectedExpression)
+                    .arg(solved.expressionWeight, 0, 'f', 2)
+                    .arg(elapsed));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::runPosePipeline(const QImage &photo)
 {
-    const CrowAi::PoseEstimationResult res = CrowAi::OnnxAiEngine::estimatePoseFromImage(photo);
-    if (!res.success) {
-        m_poseFeedback->setText(res.errorMessage);
-        return;
-    }
-    m_lastSolvedRotations = res.boneRotations;
-    m_applyPoseBtn->setEnabled(!m_lastSolvedRotations.isEmpty());
-    if (!res.overlayImage.isNull() && m_poseOverlayLabel) {
-        const QPixmap pm = QPixmap::fromImage(res.overlayImage).scaled(
-            m_poseOverlayLabel->size().expandedTo(QSize(220, 150)),
-            Qt::KeepAspectRatio,
-            Qt::SmoothTransformation);
-        m_poseOverlayLabel->setPixmap(pm);
-    }
-    m_poseFeedback->setText(QStringLiteral("Solved %1 VRM bones via %2 in %3 ms.")
-        .arg(m_lastSolvedRotations.size())
-        .arg(res.executionProvider)
-        .arg(res.elapsedMs));
+    if (m_loadPosePhotoBtn) m_loadPosePhotoBtn->setEnabled(false);
+    if (m_panelPoseBtn) m_panelPoseBtn->setEnabled(false);
+    if (m_poseFeedback) m_poseFeedback->setText(QStringLiteral("Running Photo-to-3D-Pose in background..."));
+
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, photo]() {
+        /* Prefer DWPose whole-body 133 keypoints (body + 30 finger bones + 68 face landmarks) when installed;
+         * fall back to the MoveNet 17-point solver. */
+        CrowAi::WholeBody133Keypoints wb;
+        QString dwProvider;
+        QString dwError;
+        QElapsedTimer timer;
+        timer.start();
+        const bool usedDw = CrowAi::OnnxAiEngine::estimateWholeBodyKeypoints(photo, wb, dwProvider, dwError);
+
+        QList<Panel3DBoneRotation> rots;
+        QString expr;
+        float exprWeight = 0.0f;
+        QImage overlay;
+        QString msg;
+        bool ok = false;
+        if (usedDw) {
+            const CrowAi::WholeBodySolveResult solved = CrowAi::KalidoPoseSolver::solveWholeBody133(wb, 0.18f);
+            rots = solved.boneRotations;
+            expr = solved.detectedExpression;
+            exprWeight = solved.expressionWeight;
+            overlay = CrowAi::KalidoPoseSolver::drawWholeBodyOverlay(photo, wb, 0.18f);
+            msg = QStringLiteral("Solved %1 VRM bones (%2 body + %3 fingers) · Expr: %4 (%5) via %6 in %7 ms.")
+                .arg(solved.boneRotations.size())
+                .arg(solved.solvedBodyBones)
+                .arg(solved.solvedFingerBones)
+                .arg(solved.detectedExpression)
+                .arg(solved.expressionWeight, 0, 'f', 2)
+                .arg(dwProvider)
+                .arg(timer.elapsed());
+            ok = true;
+        } else {
+            const CrowAi::PoseEstimationResult res = CrowAi::OnnxAiEngine::estimatePoseFromImage(photo);
+            if (!res.success) {
+                msg = res.errorMessage;
+            } else {
+                rots = res.boneRotations;
+                overlay = res.overlayImage;
+                msg = QStringLiteral("Solved %1 VRM bones via %2 in %3 ms.")
+                    .arg(res.boneRotations.size())
+                    .arg(res.executionProvider)
+                    .arg(res.elapsedMs);
+                ok = true;
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, ok, rots, expr, exprWeight, overlay, msg]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_loadPosePhotoBtn) dock->m_loadPosePhotoBtn->setEnabled(true);
+            if (dock->m_panelPoseBtn) dock->m_panelPoseBtn->setEnabled(true);
+            if (ok) {
+                dock->m_lastSolvedRotations = rots;
+                dock->m_lastSolvedExpression = expr;
+                dock->m_lastSolvedExpressionWeight = exprWeight;
+                if (dock->m_applyPoseBtn) dock->m_applyPoseBtn->setEnabled(!dock->m_lastSolvedRotations.isEmpty());
+                if (!overlay.isNull() && dock->m_poseOverlayLabel) {
+                    dock->m_poseOverlayLabel->setPixmap(QPixmap::fromImage(overlay).scaled(
+                        dock->m_poseOverlayLabel->size().expandedTo(QSize(220, 150)),
+                        Qt::KeepAspectRatio,
+                        Qt::SmoothTransformation));
+                }
+            }
+            if (dock->m_poseFeedback) dock->m_poseFeedback->setText(msg);
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleApplySolvedPose()
@@ -926,9 +1231,18 @@ void LocalAiDock::handleApplySolvedPose()
     if (!m_session || m_lastSolvedRotations.isEmpty()) {
         return;
     }
-    if (m_session->applyActivePanelBoneRotations(m_lastSolvedRotations)) {
-        m_poseFeedback->setText(QStringLiteral("Applied %1 solved joints directly onto active 3D lead! (Undoable)")
-            .arg(m_lastSolvedRotations.size()));
+    if (m_session->applyActivePanelBoneRotations(
+            m_lastSolvedRotations,
+            QStringLiteral("Applied Photo-to-3D-Pose"),
+            m_lastSolvedExpression,
+            m_lastSolvedExpressionWeight)) {
+        const QString exprInfo = (!m_lastSolvedExpression.isEmpty()
+            && m_lastSolvedExpression.compare(QLatin1String("neutral"), Qt::CaseInsensitive) != 0
+            && m_lastSolvedExpressionWeight > 0.05f)
+            ? QStringLiteral(" + expression '%1'").arg(m_lastSolvedExpression)
+            : QString();
+        m_poseFeedback->setText(QStringLiteral("Applied %1 solved joints%2 directly onto active 3D lead! (Undoable)")
+            .arg(m_lastSolvedRotations.size()).arg(exprInfo));
     } else {
         m_poseFeedback->setText(QStringLiteral("Active panel has no 3D character to pose."));
     }
@@ -984,25 +1298,41 @@ void LocalAiDock::handleColorizePanel()
         m_edgeIoULabel->setText(QStringLiteral("Select an active 3D panel first."));
         return;
     }
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::colorizeMangaPanel(src, true);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    QImage finalOut = res.outputImage;
-    if (m_protectCharCheck->isChecked() && !maskImg.isNull()) {
-        finalOut = CrowAi::OnnxAiEngine::compositeBackgroundOnly(src, finalOut, maskImg);
-    }
-    m_pendingBefore = src;
-    m_pendingAfter = finalOut;
-    m_pendingProvenanceTag = QStringLiteral("onnx_manga_colorize_v2");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("COLORIZED"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Colorized via %1 (%2 ms) · Edge IoU: %3")
-        .arg(res.executionProvider)
-        .arg(res.elapsedMs)
-        .arg(res.edgeIoU, 0, 'f', 2));
+    const bool protectChar = m_protectCharCheck && m_protectCharCheck->isChecked();
+    if (m_colorizeBtn) m_colorizeBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Colorizing panel in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src, maskImg, protectChar]() {
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::colorizeMangaPanel(src, true);
+        QImage finalOut;
+        if (res.success) {
+            finalOut = res.outputImage;
+            if (protectChar && !maskImg.isNull()) {
+                finalOut = CrowAi::OnnxAiEngine::compositeBackgroundOnly(src, finalOut, maskImg);
+            }
+        }
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, finalOut, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_colorizeBtn) dock->m_colorizeBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = finalOut;
+            dock->m_pendingProvenanceTag = QStringLiteral("onnx_manga_colorize_v2");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("COLORIZED"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Colorized via %1 (%2 ms) · Edge IoU: %3")
+                .arg(res.executionProvider)
+                .arg(res.elapsedMs)
+                .arg(res.edgeIoU, 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleUpscalePanel()
@@ -1012,23 +1342,35 @@ void LocalAiDock::handleUpscalePanel()
         m_edgeIoULabel->setText(QStringLiteral("Select an active 3D panel first."));
         return;
     }
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::upscaleImage4x(src);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    m_pendingBefore = src;
-    m_pendingAfter = res.outputImage;
-    m_pendingProvenanceTag = QStringLiteral("onnx_realesrgan_x4");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("4X UPSCALE"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("4x Upscaled to %1x%2 via %3 (%4 ms) · IoU: %5")
-        .arg(res.outputImage.width())
-        .arg(res.outputImage.height())
-        .arg(res.executionProvider)
-        .arg(res.elapsedMs)
-        .arg(res.edgeIoU, 0, 'f', 2));
+    if (m_upscaleBtn) m_upscaleBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Upscaling 4x in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src]() {
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::upscaleImage4x(src);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_upscaleBtn) dock->m_upscaleBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = res.outputImage;
+            dock->m_pendingProvenanceTag = QStringLiteral("onnx_realesrgan_x4");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("4X UPSCALE"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("4x Upscaled to %1x%2 via %3 (%4 ms) · IoU: %5")
+                .arg(res.outputImage.width())
+                .arg(res.outputImage.height())
+                .arg(res.executionProvider)
+                .arg(res.elapsedMs)
+                .arg(res.edgeIoU, 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleSdFinishPanel()
@@ -1044,18 +1386,53 @@ void LocalAiDock::handleSdFinishPanel()
     req.inkLayer = src;
     req.characterMask = maskImg;
     req.protectCharacterMask = m_protectCharCheck->isChecked();
-    const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
+    if (m_sdPromptEdit && !m_sdPromptEdit->text().trimmed().isEmpty()) {
+        req.prompt = m_sdPromptEdit->text().trimmed();
     }
-    m_pendingBefore = src;
-    m_pendingAfter = res.outputImage;
-    m_pendingProvenanceTag = QStringLiteral("local_diffusion_") + res.backendUsed;
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("SD FINISH"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Finished via %1 · Edge IoU: %2").arg(res.backendUsed).arg(res.edgeIoU, 0, 'f', 2));
+    if (m_sdStyleCombo) {
+        req.stylePreset = m_sdStyleCombo->currentText();
+    }
+    if (m_sdStrengthSpin) {
+        req.strength = m_sdStrengthSpin->value();
+    }
+    if (m_sdCondition3dCheck && m_sdCondition3dCheck->isChecked() && m_session && m_panel3DManager) {
+        const PanelScene3D sc = m_session->activePanel3DScene();
+        if (sc.enabled) {
+            const Render3D::LtRenderOutput cond = m_panel3DManager->renderPanelConditioning(sc, 512, 512);
+            if (cond.success) {
+                if (!cond.inkLayer.isNull()) req.inkLayer = cond.inkLayer;
+                req.depthMap = cond.depthMap;
+                req.normalMap = cond.normalMap;
+                req.instanceIdMap = cond.instanceIdMap;
+                req.openPoseMap = cond.openPoseMap;
+                if (!cond.maskLayer.isNull()) req.characterMask = cond.maskLayer;
+            }
+        }
+    }
+    if (m_sdFinishBtn) m_sdFinishBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Running diffusion finish in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src, req]() {
+        const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_sdFinishBtn) dock->m_sdFinishBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = res.outputImage;
+            dock->m_pendingProvenanceTag = QStringLiteral("local_diffusion_") + res.backendUsed;
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("SD FINISH"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Finished via %1 · Edge IoU: %2").arg(res.backendUsed).arg(res.edgeIoU, 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleEstimateDepth()
@@ -1065,18 +1442,34 @@ void LocalAiDock::handleEstimateDepth()
         m_edgeIoULabel->setText(QStringLiteral("Select an active 3D panel first."));
         return;
     }
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::estimateBackdropDepth(src);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    m_pendingBefore = src;
-    m_pendingAfter = res.outputImage.convertToFormat(QImage::Format_RGBA8888);
-    m_pendingProvenanceTag = QStringLiteral("onnx_depth_map");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("DEPTH MAP"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Depth Map via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+    if (m_depthBtn) m_depthBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Estimating depth map in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src]() {
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::estimateBackdropDepth(src);
+        QImage outRgba;
+        if (res.success) {
+            outRgba = res.outputImage.convertToFormat(QImage::Format_RGBA8888);
+        }
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, outRgba, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_depthBtn) dock->m_depthBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = outRgba;
+            dock->m_pendingProvenanceTag = QStringLiteral("onnx_depth_map");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("DEPTH MAP"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Depth Map via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleSmartCutout()
@@ -1086,19 +1479,31 @@ void LocalAiDock::handleSmartCutout()
         m_edgeIoULabel->setText(QStringLiteral("Select an active 3D panel first."));
         return;
     }
-    QImage cutoutRgba;
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::extractForegroundMask(src, &cutoutRgba);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    m_pendingBefore = src;
-    m_pendingAfter = cutoutRgba;
-    m_pendingProvenanceTag = QStringLiteral("smart_foreground_cutout");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("CUTOUT"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Smart Cutout via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+    if (m_cutoutBtn) m_cutoutBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Extracting foreground cutout in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src]() {
+        QImage cutoutRgba;
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::extractForegroundMask(src, &cutoutRgba);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, cutoutRgba, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_cutoutBtn) dock->m_cutoutBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = cutoutRgba;
+            dock->m_pendingProvenanceTag = QStringLiteral("smart_foreground_cutout");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("CUTOUT"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Smart Cutout via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleCleanupInpaint()
@@ -1133,18 +1538,30 @@ void LocalAiDock::handleCleanupInpaint()
                        std::max<qreal>(4.0, rNorm.height() * src.height())), Qt::white);
     mp.end();
 
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::inpaintRegion(src, mask);
-    if (!res.success) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    m_pendingBefore = src;
-    m_pendingAfter = res.outputImage;
-    m_pendingProvenanceTag = QStringLiteral("harmonic_cleanup_inpaint");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("CLEANED"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Cleanup Inpaint via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+    if (m_inpaintBtn) m_inpaintBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Running cleanup inpaint in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, src, mask]() {
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::inpaintRegion(src, mask);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, src, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_inpaintBtn) dock->m_inpaintBtn->setEnabled(true);
+            if (!res.success) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = src;
+            dock->m_pendingAfter = res.outputImage;
+            dock->m_pendingProvenanceTag = QStringLiteral("harmonic_cleanup_inpaint");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("CLEANED"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Cleanup Inpaint via %1 (%2 ms)").arg(res.executionProvider).arg(res.elapsedMs));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleExportConditioningBundle()
@@ -1285,24 +1702,36 @@ void LocalAiDock::handlePhotoToBackdrop()
         this, QStringLiteral("Select Photo to Convert to Manga Backdrop"), {},
         QStringLiteral("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
     if (path.isEmpty()) return;
-    const QImage photo(path);
+    const QImage photo = loadImageWithWicFallback(path);
     if (photo.isNull()) {
         m_edgeIoULabel->setText(QStringLiteral("Failed to load selected photo."));
         return;
     }
-    const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::convertPhotoToMangaBackdrop(photo, 0);
-    if (!res.success || res.outputImage.isNull()) {
-        m_edgeIoULabel->setText(res.errorMessage);
-        return;
-    }
-    m_pendingBefore = photo;
-    m_pendingAfter = res.outputImage;
-    m_pendingProvenanceTag = QStringLiteral("clean_photo_halftone_backdrop");
-    m_splitCompare->setImages(m_pendingBefore, m_pendingAfter, QStringLiteral("AFTER · HALFTONE"));
-    m_acceptAiBtn->setEnabled(true);
-    m_discardAiBtn->setEnabled(true);
-    m_edgeIoULabel->setText(QStringLiteral("Converted photo -> 45° halftone backdrop (IoU=%1, %2 ms).")
-        .arg(res.edgeIoU, 0, 'f', 2).arg(res.elapsedMs));
+    if (m_photoToBackdropBtn) m_photoToBackdropBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Converting photo to halftone backdrop in background..."));
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, photo]() {
+        const CrowAi::NeuralImageResult res = CrowAi::OnnxAiEngine::convertPhotoToMangaBackdrop(photo, 0);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, photo, res]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_photoToBackdropBtn) dock->m_photoToBackdropBtn->setEnabled(true);
+            if (!res.success || res.outputImage.isNull()) {
+                dock->m_edgeIoULabel->setText(res.errorMessage);
+                return;
+            }
+            dock->m_pendingBefore = photo;
+            dock->m_pendingAfter = res.outputImage;
+            dock->m_pendingProvenanceTag = QStringLiteral("clean_photo_halftone_backdrop");
+            dock->m_splitCompare->setImages(dock->m_pendingBefore, dock->m_pendingAfter, QStringLiteral("AFTER · HALFTONE"));
+            dock->m_acceptAiBtn->setEnabled(true);
+            dock->m_discardAiBtn->setEnabled(true);
+            dock->m_edgeIoULabel->setText(QStringLiteral("Converted photo -> 45° halftone backdrop (IoU=%1, %2 ms).")
+                .arg(res.edgeIoU, 0, 'f', 2).arg(res.elapsedMs));
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::handleRunVisualCritic()
@@ -1323,15 +1752,36 @@ void LocalAiDock::handleImportMangaPage()
         this, QStringLiteral("Import Existing Manga Page"), {},
         QStringLiteral("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
     if (path.isEmpty()) return;
-    const QImage img(path);
+    const QImage img = loadImageWithWicFallback(path);
     if (img.isNull()) {
         m_worldDirectiveStatusLabel->setText(QStringLiteral("Failed to load manga page image."));
         return;
     }
-    QString summary;
-    const bool ok = m_session->importMangaPageImage(img, m_panel3DManager, true, &summary);
-    m_worldDirectiveStatusLabel->setText(ok ? summary : QStringLiteral("Import failed: %1").arg(summary));
-    refreshWorldStateUi();
+    if (m_worldImportMangaPageBtn) m_worldImportMangaPageBtn->setEnabled(false);
+    m_worldDirectiveStatusLabel->setText(QStringLiteral("Importing & segmenting manga page in background..."));
+    CrowAi::MangaImportOptions opts;
+    opts.rtlReadingOrder = true;
+    opts.cleanBalloonInteriors = true;
+    opts.autoDetectTextOrientation = true;
+    opts.runLocalOcr = true;
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, img, opts]() {
+        const CrowAi::ImportedMangaPage imp = CrowAi::MangaPageImporter::importFromImage(img, opts);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, imp]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_worldImportMangaPageBtn) dock->m_worldImportMangaPageBtn->setEnabled(true);
+            if (!dock->m_session) return;
+            QString summary;
+            const bool ok = dock->m_session->commitImportedMangaPage(imp, dock->m_panel3DManager, &summary);
+            if (dock->m_worldDirectiveStatusLabel) {
+                dock->m_worldDirectiveStatusLabel->setText(ok ? summary : QStringLiteral("Import failed: %1").arg(summary));
+            }
+            dock->refreshWorldStateUi();
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void LocalAiDock::refreshWorldStateUi()

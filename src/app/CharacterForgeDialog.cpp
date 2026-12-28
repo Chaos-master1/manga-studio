@@ -554,7 +554,7 @@ QWidget *CharacterForgeDialog::buildFaceTab()
     auto *w = new QWidget(scroll);
     auto *lay = new QVBoxLayout(w);
 
-    auto *cranBox = new QGroupBox(QStringLiteral("Cranium, Jaw & Features"), w);
+    auto *cranBox = new QGroupBox(QStringLiteral("Cranium, Jaw && Features"), w);
     auto *cl = new QVBoxLayout(cranBox);
     cl->addWidget(makeSliderRow(QStringLiteral("Head Width"), &m_params.headWidth, 0.85f, 1.18f, 66, m_syncCallbacks));
     cl->addWidget(makeSliderRow(QStringLiteral("Head Length"), &m_params.headLength, 0.85f, 1.18f, 66, m_syncCallbacks));
@@ -569,7 +569,7 @@ QWidget *CharacterForgeDialog::buildFaceTab()
     cl->addWidget(makeSliderRow(QStringLiteral("Ear Size"), &m_params.earSize, 0.70f, 1.45f, 75, m_syncCallbacks));
     lay->addWidget(cranBox);
 
-    auto *eyeBox = new QGroupBox(QStringLiteral("3D Layered Eyes, Brows & Marks"), w);
+    auto *eyeBox = new QGroupBox(QStringLiteral("3D Layered Eyes, Brows && Marks"), w);
     auto *el = new QVBoxLayout(eyeBox);
     el->addWidget(makeSliderRow(QStringLiteral("Eye Scale"), &m_params.eyeScale, 0.72f, 1.38f, 66, m_syncCallbacks));
     el->addWidget(makeSliderRow(QStringLiteral("Eye Tilt"), &m_params.eyeTiltDeg, -14.0f, 14.0f, 56, m_syncCallbacks, QStringLiteral("°")));
@@ -610,7 +610,7 @@ QWidget *CharacterForgeDialog::buildBodyTab()
 {
     auto *w = new QWidget(this);
     auto *lay = new QVBoxLayout(w);
-    auto *box = new QGroupBox(QStringLiteral("Proportions & Anatomy DNA"), w);
+    auto *box = new QGroupBox(QStringLiteral("Proportions && Anatomy DNA"), w);
     auto *bl = new QVBoxLayout(box);
     bl->addWidget(makeSliderRow(QStringLiteral("Height Scale"), &m_params.heightScale, 0.72f, 1.18f, 92, m_syncCallbacks));
     bl->addWidget(makeSliderRow(QStringLiteral("Head Ratio (Chibi)"), &m_params.headRatio, 0.86f, 1.48f, 62, m_syncCallbacks));
@@ -685,7 +685,7 @@ QWidget *CharacterForgeDialog::buildWardrobeTab()
 {
     auto *w = new QWidget(this);
     auto *lay = new QVBoxLayout(w);
-    auto *box = new QGroupBox(QStringLiteral("Wardrobe & Accessories"), w);
+    auto *box = new QGroupBox(QStringLiteral("Wardrobe && Accessories"), w);
     auto *bl = new QVBoxLayout(box);
 
     auto *form = new QFormLayout();

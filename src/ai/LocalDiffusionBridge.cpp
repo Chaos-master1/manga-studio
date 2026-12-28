@@ -104,6 +104,7 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
             QStringLiteral("-m"), ckpt,
             QStringLiteral("-i"), inPath,
             QStringLiteral("-p"), req.prompt,
+            QStringLiteral("-n"), QStringLiteral("blurry, distorted anatomy, watermark, lowres"),
             QStringLiteral("--strength"), QString::number(req.strength, 'f', 2),
             QStringLiteral("--steps"), QStringLiteral("16"),
             QStringLiteral("-o"), outPath
@@ -200,8 +201,9 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
         const QString uploadedName = upObj.value(QStringLiteral("name")).toString(QStringLiteral("crow_panel.png"));
         const QString ckptName = !ckpt.isEmpty() ? QFileInfo(ckpt).fileName() : QStringLiteral("model.safetensors");
 
-        /* Submit conditioned img2img workflow graph to ComfyUI /prompt */
-        const QJsonObject workflow{
+        /* Submit conditioned img2img workflow graph to ComfyUI /prompt (with optional ControlNet pass) */
+        QJsonValue positiveCondRef = QJsonArray{QStringLiteral("4"), 0};
+        QJsonObject workflow{
             {QStringLiteral("1"), QJsonObject{
                 {QStringLiteral("class_type"), QStringLiteral("CheckpointLoaderSimple")},
                 {QStringLiteral("inputs"), QJsonObject{{QStringLiteral("ckpt_name"), ckptName}}}
@@ -230,37 +232,90 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
                     {QStringLiteral("text"), QStringLiteral("blurry, distorted anatomy, watermark")},
                     {QStringLiteral("clip"), QJsonArray{QStringLiteral("1"), 1}}
                 }}
-            }},
-            {QStringLiteral("6"), QJsonObject{
-                {QStringLiteral("class_type"), QStringLiteral("KSampler")},
-                {QStringLiteral("inputs"), QJsonObject{
-                    {QStringLiteral("model"), QJsonArray{QStringLiteral("1"), 0}},
-                    {QStringLiteral("positive"), QJsonArray{QStringLiteral("4"), 0}},
-                    {QStringLiteral("negative"), QJsonArray{QStringLiteral("5"), 0}},
-                    {QStringLiteral("latent_image"), QJsonArray{QStringLiteral("3"), 0}},
-                    {QStringLiteral("seed"), 42},
-                    {QStringLiteral("steps"), 18},
-                    {QStringLiteral("cfg"), 7.0},
-                    {QStringLiteral("sampler_name"), QStringLiteral("euler")},
-                    {QStringLiteral("scheduler"), QStringLiteral("normal")},
-                    {QStringLiteral("denoise"), req.strength}
-                }}
-            }},
-            {QStringLiteral("7"), QJsonObject{
-                {QStringLiteral("class_type"), QStringLiteral("VAEDecode")},
-                {QStringLiteral("inputs"), QJsonObject{
-                    {QStringLiteral("samples"), QJsonArray{QStringLiteral("6"), 0}},
-                    {QStringLiteral("vae"), QJsonArray{QStringLiteral("1"), 2}}
-                }}
-            }},
-            {QStringLiteral("8"), QJsonObject{
-                {QStringLiteral("class_type"), QStringLiteral("SaveImage")},
-                {QStringLiteral("inputs"), QJsonObject{
-                    {QStringLiteral("images"), QJsonArray{QStringLiteral("7"), 0}},
-                    {QStringLiteral("filename_prefix"), QStringLiteral("crow_out")}
-                }}
             }}
         };
+        const QImage condImg = !req.depthMap.isNull()
+            ? req.depthMap
+            : (!req.openPoseMap.isNull() ? req.openPoseMap : (!req.normalMap.isNull() ? req.normalMap : QImage()));
+        if (!req.controlNetPath.isEmpty() && !condImg.isNull()) {
+            const QString tmpCond = QDir::temp().filePath(
+                QStringLiteral("crow_comfy_cond_%1.png").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+            if (Render3D::WicImageCodec::savePng(condImg, tmpCond)) {
+                QFile cf(tmpCond);
+                QByteArray condBytes;
+                if (cf.open(QIODevice::ReadOnly)) {
+                    condBytes = cf.readAll();
+                    cf.close();
+                }
+                QFile::remove(tmpCond);
+                if (!condBytes.isEmpty()) {
+                    QByteArray cmp;
+                    cmp.append("--" + boundary.toLatin1() + "\r\n");
+                    cmp.append("Content-Disposition: form-data; name=\"image\"; filename=\"crow_cond.png\"\r\n");
+                    cmp.append("Content-Type: image/png\r\n\r\n");
+                    cmp.append(condBytes);
+                    cmp.append("\r\n--" + boundary.toLatin1() + "--\r\n");
+                    const HttpResponse cup = LocalHttpClient::postRaw(
+                        st.comfyUrl + QStringLiteral("/upload/image"),
+                        cmp,
+                        QStringLiteral("multipart/form-data; boundary=") + boundary,
+                        15000);
+                    if (cup.ok) {
+                        const QString condName = QJsonDocument::fromJson(cup.body).object()
+                            .value(QStringLiteral("name")).toString(QStringLiteral("crow_cond.png"));
+                        workflow.insert(QStringLiteral("9"), QJsonObject{
+                            {QStringLiteral("class_type"), QStringLiteral("ControlNetLoader")},
+                            {QStringLiteral("inputs"), QJsonObject{
+                                {QStringLiteral("control_net_name"), QFileInfo(req.controlNetPath).fileName()}
+                            }}
+                        });
+                        workflow.insert(QStringLiteral("10"), QJsonObject{
+                            {QStringLiteral("class_type"), QStringLiteral("LoadImage")},
+                            {QStringLiteral("inputs"), QJsonObject{{QStringLiteral("image"), condName}}}
+                        });
+                        workflow.insert(QStringLiteral("11"), QJsonObject{
+                            {QStringLiteral("class_type"), QStringLiteral("ControlNetApply")},
+                            {QStringLiteral("inputs"), QJsonObject{
+                                {QStringLiteral("conditioning"), QJsonArray{QStringLiteral("4"), 0}},
+                                {QStringLiteral("control_net"), QJsonArray{QStringLiteral("9"), 0}},
+                                {QStringLiteral("image"), QJsonArray{QStringLiteral("10"), 0}},
+                                {QStringLiteral("strength"), 0.85}
+                            }}
+                        });
+                        positiveCondRef = QJsonArray{QStringLiteral("11"), 0};
+                    }
+                }
+            }
+        }
+        workflow.insert(QStringLiteral("6"), QJsonObject{
+            {QStringLiteral("class_type"), QStringLiteral("KSampler")},
+            {QStringLiteral("inputs"), QJsonObject{
+                {QStringLiteral("model"), QJsonArray{QStringLiteral("1"), 0}},
+                {QStringLiteral("positive"), positiveCondRef},
+                {QStringLiteral("negative"), QJsonArray{QStringLiteral("5"), 0}},
+                {QStringLiteral("latent_image"), QJsonArray{QStringLiteral("3"), 0}},
+                {QStringLiteral("seed"), 42},
+                {QStringLiteral("steps"), 18},
+                {QStringLiteral("cfg"), 7.0},
+                {QStringLiteral("sampler_name"), QStringLiteral("euler")},
+                {QStringLiteral("scheduler"), QStringLiteral("normal")},
+                {QStringLiteral("denoise"), req.strength}
+            }}
+        });
+        workflow.insert(QStringLiteral("7"), QJsonObject{
+            {QStringLiteral("class_type"), QStringLiteral("VAEDecode")},
+            {QStringLiteral("inputs"), QJsonObject{
+                {QStringLiteral("samples"), QJsonArray{QStringLiteral("6"), 0}},
+                {QStringLiteral("vae"), QJsonArray{QStringLiteral("1"), 2}}
+            }}
+        });
+        workflow.insert(QStringLiteral("8"), QJsonObject{
+            {QStringLiteral("class_type"), QStringLiteral("SaveImage")},
+            {QStringLiteral("inputs"), QJsonObject{
+                {QStringLiteral("images"), QJsonArray{QStringLiteral("7"), 0}},
+                {QStringLiteral("filename_prefix"), QStringLiteral("crow_out")}
+            }}
+        });
         const HttpResponse pr = LocalHttpClient::postJson(
             st.comfyUrl + QStringLiteral("/prompt"),
             QJsonObject{{QStringLiteral("prompt"), workflow}},

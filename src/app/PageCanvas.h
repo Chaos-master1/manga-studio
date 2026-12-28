@@ -17,6 +17,7 @@ class QMenu;
 class QMouseEvent;
 class QPaintEvent;
 class QTabletEvent;
+class QTimer;
 class QWheelEvent;
 class StudioSession;
 
@@ -75,6 +76,7 @@ public:
     /* Wave 42: Live Blend2D AVX2 JIT vector stroke canvas toggle */
     void setUseBlend2DCanvas(bool enabled);
     bool useBlend2DCanvas() const { return m_useBlend2DCanvas; }
+    bool isMarchingAntsTimerActive() const;
 
     /* Magnetic 1/2/3-point perspective ray snap in normalized page coords (shared between live ink & tests). */
     static QPointF snapPointToPerspectiveRay(
@@ -195,7 +197,9 @@ private:
     QColor m_sampledColor = QColor("#1a1410");
     CursorManager m_cursorManager;
     /* Wave 15A/15B interactive state */
+    QTimer *m_antsTimer = nullptr;
     qreal m_marchingAntsOffset = 0.0;
+    void syncMarchingAntsTimer();
     bool m_freeTransformActive = false;
     QRectF m_ftBaseRectNorm;
     qreal m_ftScaleX = 1.0;

@@ -5,6 +5,7 @@
 #include "StudioSession.h"
 #include "../render3d/AnimeCharacterBuilder.h"
 #include "../render3d/GizmoController.h"
+#include "../render3d/GlbVrmLoader.h"
 #include "../render3d/PoseEngine.h"
 #include "../render3d/Stage3DRhiViewport.h"
 #include "../render3d/StagePropFactory.h"
@@ -12,10 +13,13 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -28,10 +32,10 @@
 #include <QPainter>
 #include <QPolygonF>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
-#include <QSignalBlocker>
 #include <QUuid>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -612,17 +616,90 @@ void Stage3DDock::buildUi()
     sceneRow2b->addWidget(m_reverseShotBtn);
     stageLay->addLayout(sceneRow2b);
 
-    auto *propGroup = new QGroupBox(QStringLiteral("Built-In 3D Props"), stageBody);
-    auto *propRow = new QHBoxLayout(propGroup);
+    auto *propGroup = new QGroupBox(QStringLiteral("3D Props (Built-In && Custom .glb)"), stageBody);
+    auto *propGroupLay = new QVBoxLayout(propGroup);
     m_propCombo = new QComboBox(propGroup);
     m_propCombo->setObjectName(QStringLiteral("stage3dPropCombo"));
+    m_propCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_propCombo->setMinimumContentsLength(10);
     for (const QString &key : Render3D::StagePropFactory::availablePropKeys()) {
         m_propCombo->addItem(Render3D::StagePropFactory::displayNameForKey(key), key);
     }
-    m_stagePropBtn = new QPushButton(QStringLiteral("Stage Prop"), propGroup);
+    propGroupLay->addWidget(m_propCombo);
+
+    auto *propActionRow = new QHBoxLayout();
+    m_stagePropBtn = new QPushButton(QStringLiteral("Stage Built-In"), propGroup);
     m_stagePropBtn->setObjectName(QStringLiteral("stage3dStagePropBtn"));
-    propRow->addWidget(m_propCombo, 1);
-    propRow->addWidget(m_stagePropBtn);
+    m_importGlbPropBtn = new QPushButton(QStringLiteral("Import .glb..."), propGroup);
+    m_importGlbPropBtn->setObjectName(QStringLiteral("stage3dImportGlbPropBtn"));
+    propActionRow->addWidget(m_stagePropBtn, 1);
+    propActionRow->addWidget(m_importGlbPropBtn, 1);
+    propGroupLay->addLayout(propActionRow);
+
+    auto *stagedRow = new QHBoxLayout();
+    m_stagedPropsCombo = new QComboBox(propGroup);
+    m_stagedPropsCombo->setObjectName(QStringLiteral("stage3dStagedPropsCombo"));
+    m_stagedPropsCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_stagedPropsCombo->setMinimumContentsLength(8);
+    m_stagedPropsCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_removePropBtn = new QPushButton(QStringLiteral("Remove"), propGroup);
+    m_removePropBtn->setObjectName(QStringLiteral("stage3dRemovePropBtn"));
+    m_removePropBtn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    stagedRow->addWidget(m_stagedPropsCombo, 1);
+    stagedRow->addWidget(m_removePropBtn);
+    propGroupLay->addLayout(stagedRow);
+
+    auto *propXformForm = new QFormLayout();
+    auto *sockScaleRow = new QHBoxLayout();
+    m_propSocketCombo = new QComboBox(propGroup);
+    m_propSocketCombo->setObjectName(QStringLiteral("stage3dPropSocketCombo"));
+    m_propSocketCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_propSocketCombo->setMinimumContentsLength(6);
+    m_propSocketCombo->addItems({
+        QStringLiteral("floor"),
+        QStringLiteral("rightHand"),
+        QStringLiteral("leftHand"),
+        QStringLiteral("head"),
+        QStringLiteral("back")
+    });
+    m_propScaleSpin = new QDoubleSpinBox(propGroup);
+    m_propScaleSpin->setObjectName(QStringLiteral("stage3dPropScaleSpin"));
+    m_propScaleSpin->setRange(0.05, 10.0);
+    m_propScaleSpin->setSingleStep(0.05);
+    m_propScaleSpin->setValue(1.0);
+    m_propScaleSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    m_propScaleSpin->setMinimumWidth(42);
+    m_propScaleSpin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    sockScaleRow->addWidget(m_propSocketCombo, 1);
+    sockScaleRow->addWidget(new QLabel(QStringLiteral("Scale"), propGroup));
+    sockScaleRow->addWidget(m_propScaleSpin, 1);
+    propXformForm->addRow(QStringLiteral("Socket"), sockScaleRow);
+
+    auto *xyzRow = new QHBoxLayout();
+    m_propPosXSpin = new QDoubleSpinBox(propGroup);
+    m_propPosXSpin->setObjectName(QStringLiteral("stage3dPropPosXSpin"));
+    m_propPosYSpin = new QDoubleSpinBox(propGroup);
+    m_propPosYSpin->setObjectName(QStringLiteral("stage3dPropPosYSpin"));
+    m_propPosZSpin = new QDoubleSpinBox(propGroup);
+    m_propPosZSpin->setObjectName(QStringLiteral("stage3dPropPosZSpin"));
+    for (QDoubleSpinBox *sp : {m_propPosXSpin, m_propPosYSpin, m_propPosZSpin}) {
+        sp->setRange(-10.0, 10.0);
+        sp->setSingleStep(0.05);
+        sp->setDecimals(2);
+        sp->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        sp->setMinimumWidth(42);
+        sp->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        xyzRow->addWidget(sp, 1);
+    }
+    propXformForm->addRow(QStringLiteral("Pos X/Y/Z"), xyzRow);
+
+    m_propYawSpin = new QDoubleSpinBox(propGroup);
+    m_propYawSpin->setObjectName(QStringLiteral("stage3dPropYawSpin"));
+    m_propYawSpin->setRange(-180.0, 180.0);
+    m_propYawSpin->setSingleStep(5.0);
+    m_propYawSpin->setSuffix(QStringLiteral("°"));
+    propXformForm->addRow(QStringLiteral("Prop Yaw"), m_propYawSpin);
+    propGroupLay->addLayout(propXformForm);
     stageLay->addWidget(propGroup);
 
     auto *setGroup = new QGroupBox(QStringLiteral("3D Manga Stage Sets (Architecture)"), stageBody);
@@ -719,7 +796,7 @@ void Stage3DDock::buildUi()
     poseForm->addRow(m_ozzLookAtCheck);
     poseLay->addWidget(poseGroup);
 
-    auto *windGroup = new QGroupBox(QStringLiteral("Hair & Cloth Wind Physics (SpringBone)"), poseBody);
+    auto *windGroup = new QGroupBox(QStringLiteral("Hair && Cloth Wind Physics (SpringBone)"), poseBody);
     auto *windForm = new QFormLayout(windGroup);
     m_windEnableCheck = new QCheckBox(QStringLiteral("Enable Verlet Wind Simulation"), windGroup);
     m_windStrengthSlider = new QSlider(Qt::Horizontal, windGroup);
@@ -956,6 +1033,17 @@ void Stage3DDock::buildUi()
     connect(m_pinFeetCheck, &QCheckBox::toggled, this, &Stage3DDock::handlePoseOrExprChanged);
     connect(m_ozzLookAtCheck, &QCheckBox::toggled, this, &Stage3DDock::handlePoseOrExprChanged);
     connect(m_stagePropBtn, &QPushButton::clicked, this, &Stage3DDock::handleStageProp);
+    connect(m_importGlbPropBtn, &QPushButton::clicked, this, &Stage3DDock::handleImportGlbProp);
+    connect(m_removePropBtn, &QPushButton::clicked, this, &Stage3DDock::handleRemoveStagedProp);
+    connect(m_stagedPropsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        syncFromSession();
+    });
+    connect(m_propSocketCombo, &QComboBox::currentTextChanged, this, &Stage3DDock::handleStagedPropTransformChanged);
+    connect(m_propScaleSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleStagedPropTransformChanged);
+    connect(m_propPosXSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleStagedPropTransformChanged);
+    connect(m_propPosYSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleStagedPropTransformChanged);
+    connect(m_propPosZSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleStagedPropTransformChanged);
+    connect(m_propYawSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &Stage3DDock::handleStagedPropTransformChanged);
     connect(m_loadStageSetBtn, &QPushButton::clicked, this, &Stage3DDock::handleLoadStageSet);
     connect(m_gizmoBoneCombo, &QComboBox::currentTextChanged, this, [this](const QString &bone) {
         if (m_preview) {
@@ -1075,6 +1163,9 @@ void Stage3DDock::syncFromSession()
     if (m_ozzLookAtCheck) m_ozzLookAtCheck->setEnabled(enabled);
     if (m_stagePropBtn) {
         m_stagePropBtn->setEnabled(hasPanel);
+    }
+    if (m_importGlbPropBtn) {
+        m_importGlbPropBtn->setEnabled(hasPanel);
     }
     if (m_loadStageSetBtn) {
         m_loadStageSetBtn->setEnabled(hasPanel);
@@ -1312,6 +1403,50 @@ void Stage3DDock::syncFromSession()
     if (m_preview) {
         m_preview->refreshPreview();
     }
+
+    if (m_stagedPropsCombo) {
+        const QSignalBlocker bSp(m_stagedPropsCombo);
+        const int prevIdx = m_stagedPropsCombo->currentIndex();
+        m_stagedPropsCombo->clear();
+        for (int pi = 0; pi < s.props.size(); ++pi) {
+            const StagePropItem &pr = s.props[pi];
+            const QString rawKey = pr.propKey.trimmed();
+            const QString baseName = (rawKey.contains(QLatin1Char('/')) || rawKey.contains(QLatin1Char('\\')))
+                ? QFileInfo(rawKey).fileName()
+                : rawKey;
+            m_stagedPropsCombo->addItem(
+                QStringLiteral("%1. %2 [%3]").arg(pi + 1).arg(baseName, pr.socketBone.isEmpty() ? QStringLiteral("floor") : pr.socketBone),
+                pi);
+        }
+        const bool hasProps = !s.props.isEmpty();
+        const int safePropIdx = hasProps ? std::clamp(prevIdx, 0, static_cast<int>(s.props.size()) - 1) : -1;
+        m_stagedPropsCombo->setCurrentIndex(safePropIdx);
+        m_stagedPropsCombo->setEnabled(hasProps);
+        if (m_removePropBtn) m_removePropBtn->setEnabled(hasProps);
+        if (m_propSocketCombo) m_propSocketCombo->setEnabled(hasProps);
+        if (m_propScaleSpin) m_propScaleSpin->setEnabled(hasProps);
+        if (m_propPosXSpin) m_propPosXSpin->setEnabled(hasProps);
+        if (m_propPosYSpin) m_propPosYSpin->setEnabled(hasProps);
+        if (m_propPosZSpin) m_propPosZSpin->setEnabled(hasProps);
+        if (m_propYawSpin) m_propYawSpin->setEnabled(hasProps);
+        if (hasProps && safePropIdx >= 0) {
+            const StagePropItem &pr = s.props[safePropIdx];
+            const QSignalBlocker bSk(m_propSocketCombo);
+            const QSignalBlocker bSc(m_propScaleSpin);
+            const QSignalBlocker bPx(m_propPosXSpin);
+            const QSignalBlocker bPy(m_propPosYSpin);
+            const QSignalBlocker bPz(m_propPosZSpin);
+            const QSignalBlocker bYw(m_propYawSpin);
+            const QString sock = pr.socketBone.trimmed().isEmpty() ? QStringLiteral("floor") : pr.socketBone.trimmed();
+            const int sockIdx = m_propSocketCombo->findText(sock, Qt::MatchFixedString);
+            if (sockIdx >= 0) m_propSocketCombo->setCurrentIndex(sockIdx);
+            m_propScaleSpin->setValue(std::clamp(pr.scale, 0.05, 10.0));
+            m_propPosXSpin->setValue(pr.worldPos.x());
+            m_propPosYSpin->setValue(pr.worldPos.y());
+            m_propPosZSpin->setValue(pr.worldPos.z());
+            m_propYawSpin->setValue(pr.yawDeg);
+        }
+    }
 }
 
 int Stage3DDock::selectedCharacterIndex(const PanelScene3D &s) const
@@ -1446,6 +1581,116 @@ void Stage3DDock::handleStageProp()
         }
     }
     s.props.append(p);
+    applySceneUpdate(s, true);
+    syncFromSession();
+}
+
+void Stage3DDock::handleImportGlbProp()
+{
+    if (!m_session) return;
+    const QString file = QFileDialog::getOpenFileName(
+        this,
+        QStringLiteral("Import External 3D Prop (.glb / .gltf)"),
+        QString(),
+        QStringLiteral("3D Prop Models (*.glb *.gltf);;All Files (*.*)"));
+    if (file.isEmpty()) return;
+
+    const Render3D::VrmModel propModel = Render3D::GlbVrmLoader::loadFromFile(file);
+    if (!propModel.valid) {
+        QMessageBox::warning(this, QStringLiteral("Import .glb Prop"),
+            propModel.errorMessage.isEmpty() ? QStringLiteral("Failed to load .glb prop model.") : propModel.errorMessage);
+        return;
+    }
+
+    PanelScene3D s = m_session->activePanel3DScene();
+    if (!s.enabled) {
+        m_session->enable3DOnActivePanel(QStringLiteral("builtin://mannequin"));
+        s = m_session->activePanel3DScene();
+    }
+    if (m_panel3DManager) {
+        m_panel3DManager->invalidateModel(file);
+    }
+
+    const QFileInfo fi(file);
+    QString propKey = fi.absoluteFilePath();
+    const bool isSelfContainedGlb = (fi.suffix().compare(QLatin1String("glb"), Qt::CaseInsensitive) == 0);
+    if (isSelfContainedGlb && m_panel3DManager && !m_panel3DManager->projectBlobsRoot().isEmpty()) {
+        const QString blobsRoot = m_panel3DManager->projectBlobsRoot();
+        QFile inF(file);
+        if (inF.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = inF.readAll();
+            inF.close();
+            if (!bytes.isEmpty()) {
+                const QString sha = QString::fromLatin1(
+                    QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().left(16));
+                QDir().mkpath(blobsRoot);
+                const QString destName = QStringLiteral("ext_prop_%1.glb").arg(sha);
+                const QString destPath = QDir(blobsRoot).filePath(destName);
+                if (!QFileInfo::exists(destPath)) {
+                    QSaveFile outF(destPath);
+                    if (outF.open(QIODevice::WriteOnly)) {
+                        if (outF.write(bytes) == bytes.size()) {
+                            outF.commit();
+                        } else {
+                            outF.cancelWriting();
+                        }
+                    }
+                }
+                if (QFileInfo::exists(destPath)) {
+                    propKey = QStringLiteral("blobs/") + destName;
+                }
+            }
+        }
+    }
+
+    StagePropItem p;
+    p.id = QStringLiteral("prop-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
+    p.propKey = propKey;
+    p.socketBone = QStringLiteral("floor");
+    p.floorSnap = true;
+    p.scale = Panel3DManager::recommendedPropScaleForModel(propModel, 0.65);
+    const int n = static_cast<int>(s.props.size());
+    p.worldPos = QVector3D(static_cast<float>(-0.4 + 0.45 * (n % 4)), 0.0f, static_cast<float>(0.2 + 0.12 * n));
+    s.props.append(p);
+    applySceneUpdate(s, true);
+    syncFromSession();
+    if (m_stagedPropsCombo) {
+        m_stagedPropsCombo->setCurrentIndex(static_cast<int>(s.props.size()) - 1);
+    }
+}
+
+void Stage3DDock::handleRemoveStagedProp()
+{
+    if (!m_session || !m_stagedPropsCombo) return;
+    PanelScene3D s = m_session->activePanel3DScene();
+    const int idx = m_stagedPropsCombo->currentIndex();
+    if (!s.enabled || idx < 0 || idx >= s.props.size()) return;
+    s.props.removeAt(idx);
+    applySceneUpdate(s, true);
+    syncFromSession();
+}
+
+void Stage3DDock::handleStagedPropTransformChanged()
+{
+    if (!m_session || !m_stagedPropsCombo) return;
+    PanelScene3D s = m_session->activePanel3DScene();
+    const int idx = m_stagedPropsCombo->currentIndex();
+    if (!s.enabled || idx < 0 || idx >= s.props.size()) return;
+    StagePropItem &p = s.props[idx];
+    const QString sock = m_propSocketCombo ? m_propSocketCombo->currentText().trimmed() : QStringLiteral("floor");
+    p.socketBone = sock.isEmpty() ? QStringLiteral("floor") : sock;
+    p.floorSnap = (p.socketBone.compare(QLatin1String("floor"), Qt::CaseInsensitive) == 0);
+    if (!p.floorSnap && p.characterId.isEmpty() && !s.characters.isEmpty()) {
+        p.characterId = s.characters[selectedCharacterIndex(s)].id;
+    }
+    if (m_propScaleSpin) p.scale = std::clamp(m_propScaleSpin->value(), 0.05, 10.0);
+    if (m_propPosXSpin && m_propPosYSpin && m_propPosZSpin) {
+        p.worldPos = QVector3D(
+            static_cast<float>(m_propPosXSpin->value()),
+            static_cast<float>(m_propPosYSpin->value()),
+            static_cast<float>(m_propPosZSpin->value()));
+    }
+    if (m_propYawSpin) p.yawDeg = m_propYawSpin->value();
     applySceneUpdate(s, true);
     syncFromSession();
 }

@@ -17,3 +17,5 @@ vcpkg_installed/
 *.log
 *.tmp
 *.cache
+__pycache__/
+*.pyc

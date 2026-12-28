@@ -1890,6 +1890,15 @@ ProjectDocument deserializeDocument(const QJsonObject &json)
         document.exportProfiles.append(ep);
     }
 
+    // Legacy files without toolState must not lose the default brush presets.
+    if (document.toolState.brushPresets.isEmpty()) {
+        const ProjectDocument defaults = makeDefaultProjectDocument();
+        document.toolState.brushPresets = defaults.toolState.brushPresets;
+        document.toolState.activeBrushPresetIndex = std::clamp(
+            defaults.toolState.activeBrushPresetIndex, 0,
+            qMax(0, static_cast<int>(document.toolState.brushPresets.size()) - 1));
+    }
+
     return document;
 }
 

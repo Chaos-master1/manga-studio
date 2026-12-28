@@ -3,6 +3,7 @@
 #include "../app/AssistGatewayClient.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
 #include <QMutex>
@@ -28,6 +29,17 @@ CostEstimate estimateAssistCost(
     const QString &providerId,
     const QString &taskType,
     int inputUnits = 1);
+
+/* Gradio queue helpers for local text/image-to-3D servers (Hunyuan3D/TRELLIS).
+ * Pure functions (unit-testable). NOTE: Gradio fn_index and the order of
+ * `data` inputs are deployment-specific; callers may override both via the
+ * job payload keys `gradioData` (array) and `fnIndex` (int). */
+QJsonObject buildGradioQueueJoinPayload(
+    const QString &prompt,
+    const QString &imageDataUri,
+    int fnIndex);
+QStringList extractGradioGlbUrls(const QJsonObject &queueJson);
+QString resolveGradioDownloadUrl(const QString &endpointUrl, const QString &rawUrlOrPath);
 
 /* Real async off-thread Local AI Gateway (Ollama / llama.cpp / ComfyUI / sd.cpp / ONNX).
  * Zero cloud calls, $0 cost, Edge IoU >= 0.55 quality guard on conditioned image finishes. */

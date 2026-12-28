@@ -10,7 +10,9 @@
 #include "AnimaticDialog.h"
 #include "CharacterForgeDialog.h"
 #include "ModelManagerDialog.h"
+#include "../ai/AssistGateways.h"
 #include "../ai/MangaWorldEngine.h"
+#include "../ai/OnnxAiEngine.h"
 #include "../render3d/AnimeCharacterBuilder.h"
 #include "core/threading/ExportWorker.h"
 #include <QProgressBar>
@@ -28,12 +30,17 @@
 #include "Theme.h"
 #include "ProjectStore.h"
 #include "CrowProjectDb.h"
+#include "../render3d/GlbVrmLoader.h"
 #include "../render3d/WicImageCodec.h"
 
 #include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QGroupBox>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPixmap>
 #include <QStackedWidget>
@@ -172,6 +179,65 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     m_session = new StudioSession(this);
+    m_localGatewayClient = new CrowAi::LocalGatewayClient(this);
+    m_session->setGatewayClient(m_localGatewayClient);
+    connect(m_session, &StudioSession::assistJobRevisionOffered, this, [this](const QString &jobId) {
+        const AssistJob *job = m_session ? m_session->assistJobById(jobId) : nullptr;
+        if (!job || !job->taskType.contains(QLatin1String("prop_to_3d"))) return;
+        const QJsonObject rev = QJsonDocument::fromJson(job->offeredRevision.summary.toUtf8()).object();
+        const QString saved = rev.value(QStringLiteral("savedGlbPath")).toString();
+        const QString relBlob = rev.value(QStringLiteral("relativeBlobPath")).toString();
+        const bool autoStage = rev.value(QStringLiteral("autoStage")).toBool(true);
+        const QString socketBone = rev.value(QStringLiteral("socketBone")).toString(QStringLiteral("floor"));
+        if (saved.isEmpty() || !QFileInfo::exists(saved)) {
+            statusBar()->showMessage(
+                QStringLiteral("Local 3D prop job offered, but GLB file was missing: %1").arg(saved), 9000);
+            return;
+        }
+        if (m_panel3DManager) {
+            m_panel3DManager->invalidateModel(saved);
+        }
+        if (autoStage && m_session->activePanel()) {
+            PanelScene3D sc = m_session->activePanel3DScene();
+            if (!sc.enabled) {
+                m_session->enable3DOnActivePanel(QStringLiteral("builtin://mannequin"));
+                sc = m_session->activePanel3DScene();
+            }
+            const Render3D::VrmModel propModel = Render3D::GlbVrmLoader::loadFromFile(saved);
+            const QString blobsRoot = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+            const bool insideBlobs = !blobsRoot.isEmpty() && !relBlob.isEmpty()
+                && QFileInfo(saved).absoluteFilePath().startsWith(QFileInfo(blobsRoot).absoluteFilePath(), Qt::CaseInsensitive);
+            StagePropItem prop;
+            prop.id = QStringLiteral("ai-prop-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+            prop.propKey = insideBlobs ? relBlob : QFileInfo(saved).absoluteFilePath();
+            prop.socketBone = socketBone.trimmed().isEmpty() ? QStringLiteral("floor") : socketBone.trimmed();
+            prop.floorSnap = (prop.socketBone.compare(QLatin1String("floor"), Qt::CaseInsensitive) == 0);
+            prop.scale = propModel.valid
+                ? Panel3DManager::recommendedPropScaleForModel(propModel, prop.floorSnap ? 0.65 : 0.35)
+                : 1.0;
+            if (!prop.floorSnap && !sc.characters.isEmpty()) {
+                prop.characterId = sc.characters.first().id;
+            } else {
+                prop.worldPos = QVector3D(0.35f, 0.0f, 0.25f);
+            }
+            sc.props.append(prop);
+            m_session->updateActivePanel3DScene(sc, true);
+            m_session->acceptAssistRevision(jobId);
+            refreshUi();
+            statusBar()->showMessage(
+                QStringLiteral("Staged local 3D prop into active panel: %1").arg(QFileInfo(saved).fileName()), 9000);
+        } else {
+            statusBar()->showMessage(
+                QStringLiteral("Local 3D prop ready: %1").arg(saved), 9000);
+        }
+    });
+    connect(m_session, &StudioSession::assistJobStateChanged, this,
+            [this](const QString &jobId, AssistJobState, AssistJobState newState) {
+        if (newState != AssistJobState::FailedRetryable && newState != AssistJobState::FailedTerminal) return;
+        const AssistJob *job = m_session ? m_session->assistJobById(jobId) : nullptr;
+        if (!job || !job->taskType.contains(QLatin1String("prop_to_3d"))) return;
+        statusBar()->showMessage(QStringLiteral("Local 3D prop job failed: %1").arg(job->lastError), 9000);
+    });
     m_panelTemplateLibrary = new PanelTemplateLibrary(this);
     m_panelTemplateLibrary->load();
     m_session->attachPanelTemplateLibrary(m_panelTemplateLibrary);
@@ -766,11 +832,8 @@ void MainWindow::buildMenus()
     auto *sendBackwardAction = editMenu->addAction("Send Back");
     sendBackwardAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_BracketLeft));
     auto *preferencesAction = editMenu->addAction("Preferences...");
-    connect(preferencesAction, &QAction::triggered, this, [this]() {
-        QMessageBox::information(this, "Preferences",
-            "Preferences dialog coming soon.\n\n"
-            "Current settings are stored in the project session file.");
-    });
+    preferencesAction->setObjectName(QStringLiteral("actionPreferences"));
+    connect(preferencesAction, &QAction::triggered, this, &MainWindow::showPreferencesDialog);
 
     auto *pageMenu = menuBar()->addMenu("&Page");
     auto *addPageAction = pageMenu->addAction("Add Page");
@@ -877,13 +940,178 @@ void MainWindow::buildMenus()
         }
         m_session->dispatchAssistJob("polish-panel");
     });
+    auto *localPropAction = assistMenu->addAction("Generate 3D Prop (Local Hunyuan3D / TRELLIS)...");
+    connect(localPropAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Generate 3D Prop (Local Hunyuan3D / TRELLIS)"));
+        dlg.resize(500, 290);
+        auto *form = new QFormLayout(&dlg);
+
+        auto *provCombo = new QComboBox(&dlg);
+        provCombo->addItems({QStringLiteral("hunyuan3d"), QStringLiteral("trellis")});
+
+        auto *endpointEdit = new QLineEdit(QStringLiteral("http://127.0.0.1:7860"), &dlg);
+        connect(provCombo, &QComboBox::currentTextChanged, &dlg, [endpointEdit](const QString &p) {
+            const QString cur = endpointEdit->text().trimmed();
+            if (cur == QLatin1String("http://127.0.0.1:7860") || cur == QLatin1String("http://127.0.0.1:7861") || cur.isEmpty()) {
+                endpointEdit->setText(p == QLatin1String("trellis")
+                    ? QStringLiteral("http://127.0.0.1:7861")
+                    : QStringLiteral("http://127.0.0.1:7860"));
+            }
+        });
+
+        auto *promptEdit = new QLineEdit(&dlg);
+        promptEdit->setPlaceholderText(QStringLiteral("e.g. vintage Japanese lantern, samurai helmet, sci-fi crate"));
+
+        auto *imgRow = new QHBoxLayout();
+        auto *imgEdit = new QLineEdit(&dlg);
+        imgEdit->setPlaceholderText(QStringLiteral("Reference image (required by Hunyuan3D-2 server)"));
+        auto *browseBtn = new QPushButton(QStringLiteral("Browse..."), &dlg);
+        auto *captureBtn = new QPushButton(QStringLiteral("Capture Panel"), &dlg);
+        imgRow->addWidget(imgEdit, 1);
+        imgRow->addWidget(browseBtn);
+        imgRow->addWidget(captureBtn);
+
+        connect(browseBtn, &QPushButton::clicked, &dlg, [&dlg, imgEdit]() {
+            const QString picked = QFileDialog::getOpenFileName(
+                &dlg, QStringLiteral("Select Prop Reference Image"), QString(),
+                QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+            if (!picked.isEmpty()) imgEdit->setText(picked);
+        });
+        connect(captureBtn, &QPushButton::clicked, &dlg, [this, imgEdit]() {
+            const PanelNode *pn = m_session ? m_session->activePanel() : nullptr;
+            if (!pn) {
+                statusBar()->showMessage(QStringLiteral("Select an active panel first."), 4000);
+                return;
+            }
+            QImage snap;
+            if (pn->scene3d.enabled && m_panel3DManager) {
+                const auto ro = m_panel3DManager->renderPanelScene(pn->scene3d, 512, 512, false);
+                if (ro.success) snap = ro.compositePreview;
+            } else if (const PageNode *pg = m_session->activePage()) {
+                QImage full(960, 1280, QImage::Format_ARGB32);
+                full.fill(Qt::white);
+                QPainter pp(&full);
+                PageRenderOptions ro;
+                PageRenderer::renderPage(pp, *pg, QRectF(0, 0, full.width(), full.height()), ro);
+                pp.end();
+                const QRect crop(
+                    qRound(pn->normalizedRect.left() * full.width()),
+                    qRound(pn->normalizedRect.top() * full.height()),
+                    qMax(16, qRound(pn->normalizedRect.width() * full.width())),
+                    qMax(16, qRound(pn->normalizedRect.height() * full.height())));
+                snap = full.copy(crop.intersected(full.rect()));
+            }
+            if (snap.isNull()) {
+                statusBar()->showMessage(QStringLiteral("Could not capture active panel image."), 4000);
+                return;
+            }
+            const QString outPath = QDir::temp().filePath(
+                QStringLiteral("crow_prop_ref_%1.png").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+            if (Render3D::WicImageCodec::savePng(snap, outPath)) {
+                imgEdit->setText(outPath);
+            }
+        });
+
+        auto *socketCombo = new QComboBox(&dlg);
+        socketCombo->addItem(QStringLiteral("Floor (Auto-Snap)"), QStringLiteral("floor"));
+        socketCombo->addItem(QStringLiteral("Right Hand"), QStringLiteral("rightHand"));
+        socketCombo->addItem(QStringLiteral("Left Hand"), QStringLiteral("leftHand"));
+        socketCombo->addItem(QStringLiteral("Back"), QStringLiteral("back"));
+        socketCombo->addItem(QStringLiteral("Head"), QStringLiteral("head"));
+
+        auto *autoStageCheck = new QCheckBox(QStringLiteral("Auto-stage generated .glb into active 3D panel"), &dlg);
+        autoStageCheck->setChecked(true);
+
+        auto *noteLbl = new QLabel(
+            QStringLiteral("Cost: $0.00 (local Gradio server). Start scripts/hunyuan3d_server.py before dispatching."),
+            &dlg);
+        noteLbl->setWordWrap(true);
+        noteLbl->setStyleSheet(QStringLiteral("color: #9ca6b8; font-size: 8pt;"));
+
+        form->addRow(QStringLiteral("Provider:"), provCombo);
+        form->addRow(QStringLiteral("Endpoint:"), endpointEdit);
+        form->addRow(QStringLiteral("Prompt:"), promptEdit);
+        form->addRow(QStringLiteral("Reference Image:"), imgRow);
+        form->addRow(QStringLiteral("Attach Socket:"), socketCombo);
+        form->addRow(autoStageCheck);
+        form->addRow(noteLbl);
+
+        auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        btns->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Generate Prop"));
+        form->addRow(btns);
+        connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (dlg.exec() != QDialog::Accepted) return;
+
+        const QString provider = provCombo->currentText().trimmed().toLower();
+        const QString prompt = promptEdit->text().trimmed();
+        const QString imagePath = imgEdit->text().trimmed();
+        if (prompt.isEmpty() && imagePath.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Generate 3D Prop"),
+                QStringLiteral("Provide a reference image and/or prompt before dispatching."));
+            return;
+        }
+        if (provider == QLatin1String("hunyuan3d") && imagePath.isEmpty()) {
+            const auto ans = QMessageBox::question(
+                this, QStringLiteral("No Reference Image"),
+                QStringLiteral("The bundled Hunyuan3D-2 server requires a reference image.\nContinue anyway?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (ans != QMessageBox::Yes) return;
+        }
+
+        const CrowAi::CostEstimate est = CrowAi::estimateAssistCost(provider, QStringLiteral("prop_to_3d_glb"));
+        AssistJob job;
+        job.id = QStringLiteral("local-prop-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(10);
+        job.name = QStringLiteral("Generate 3D Prop (%1)").arg(provider);
+        job.taskType = QStringLiteral("prop_to_3d_glb");
+        job.summary = prompt.isEmpty() ? QFileInfo(imagePath).fileName() : prompt;
+        job.state = AssistJobState::Draft;
+        job.creditCostCents = est.estimatedCents;
+        job.currency = est.currency;
+        job.createdAt = QDateTime::currentDateTimeUtc();
+        job.updatedAt = job.createdAt;
+        m_session->addAssistJob(job);
+        m_session->requestCreditsForJob(job.id);
+        m_session->dispatchAssistJob(job.id, QJsonObject{
+            {QStringLiteral("providerId"), provider},
+            {QStringLiteral("endpointUrl"), endpointEdit->text().trimmed()},
+            {QStringLiteral("prompt"), prompt},
+            {QStringLiteral("inputImagePath"), imagePath},
+            {QStringLiteral("autoStage"), autoStageCheck->isChecked()},
+            {QStringLiteral("socketBone"), socketCombo->currentData().toString()}
+        });
+        statusBar()->showMessage(
+            QStringLiteral("Dispatched local %1 prop generation job %2...").arg(provider, job.id), 6000);
+    });
     auto *naturalizePoseAction = assistMenu->addAction("Naturalize Pose");
     connect(naturalizePoseAction, &QAction::triggered, this, &MainWindow::naturalizePoseForActive);
     auto *parseStorySceneAction = assistMenu->addAction("Parse Story Scene");
+    parseStorySceneAction->setObjectName(QStringLiteral("actionParseStoryScene"));
     connect(parseStorySceneAction, &QAction::triggered, this, [this]() {
-        QMessageBox::information(this, "Parse Story Scene",
-            "Story scene parsing will analyze the active page's dialogue and composition\n"
-            "to suggest panel splits and balloon placement.");
+        if (!m_session || !m_localAiDock) return;
+        QStringList lines;
+        if (const PageNode *pg = m_session->activePage()) {
+            for (const PanelNode &pn : pg->panels) {
+                for (const SpeechBalloonNode &bn : pn.balloons) {
+                    const QString t = bn.text.trimmed();
+                    if (!t.isEmpty() && t != QLatin1String("…")) {
+                        lines.append(QStringLiteral("\"%1\"").arg(t));
+                    }
+                }
+            }
+            if (lines.isEmpty() && !pg->notes.trimmed().isEmpty()) {
+                lines.append(pg->notes.trimmed());
+            }
+        }
+        if (lines.isEmpty() && !m_session->document().storyLogline.trimmed().isEmpty()) {
+            lines.append(m_session->document().storyLogline.trimmed());
+        }
+        m_localAiDock->show();
+        m_localAiDock->raise();
+        m_localAiDock->loadScriptAndProposeBeats(lines.join(QLatin1Char('\n')));
+        statusBar()->showMessage(QStringLiteral("Parsed active page into reviewable §35 story beat cards."), 5000);
     });
     auto *genChapterAction = assistMenu->addAction("Generate Autonomous Manga Chapter (Crow Noir)");
     genChapterAction->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G));
@@ -2786,6 +3014,7 @@ bool MainWindow::saveProjectToCrow(const QString &crowPath, QString *errorOut)
     if (m_panel3DManager) {
         m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
     }
+    syncLocalGatewayBlobsRoot();
     m_isDirty = false;
     m_projectStore.clearAutosave(nullptr);
     if (m_promptOnCloseEnabled && !m_skipPersistOnClose) {
@@ -2813,6 +3042,7 @@ bool MainWindow::openProjectFromCrow(const QString &crowPath, QString *errorOut)
     if (m_panel3DManager) {
         m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
     }
+    syncLocalGatewayBlobsRoot();
     m_isDirty = false;
     m_projectStore.clearAutosave(nullptr);
     if (m_promptOnCloseEnabled && !m_skipPersistOnClose) {
@@ -2845,6 +3075,7 @@ void MainWindow::loadStudioProject()
         if (m_panel3DManager) {
             m_panel3DManager->setProjectBlobsRoot(m_projectStore.blobsRootPath());
         }
+        syncLocalGatewayBlobsRoot();
         m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
         m_isDirty = false;
         return;
@@ -2853,8 +3084,17 @@ void MainWindow::loadStudioProject()
     if (m_panel3DManager) {
         m_panel3DManager->setProjectBlobsRoot(QDir(m_projectRootPath).filePath(QStringLiteral("blobs")));
     }
+    syncLocalGatewayBlobsRoot();
     m_session->replaceDocument(state.document, state.activePageIndex, state.activePanelIndex);
     m_isDirty = false;
+}
+
+void MainWindow::syncLocalGatewayBlobsRoot()
+{
+    if (!m_localGatewayClient) return;
+    QString root = m_panel3DManager ? m_panel3DManager->projectBlobsRoot() : QString();
+    if (root.isEmpty()) root = m_projectStore.blobsRootPath();
+    m_localGatewayClient->setBlobsRoot(root);
 }
 
 void MainWindow::persistStudioProject()
@@ -3048,6 +3288,137 @@ void MainWindow::openExternalPath(const QString &path)
 void MainWindow::openProjectFolder()
 {
     openExternalPath(m_projectRootPath);
+}
+
+QDialog *MainWindow::createPreferencesDialog(QWidget *parent)
+{
+    auto *dlg = new QDialog(parent ? parent : this);
+    dlg->setObjectName(QStringLiteral("studioPreferencesDialog"));
+    dlg->setWindowTitle(QStringLiteral("Crow Studio — Preferences"));
+    dlg->resize(520, 390);
+    dlg->setStyleSheet(QStringLiteral(
+        "QDialog { background: #14171f; color: #e6eaf2; }"
+        "QLabel { color: #d8dee9; }"
+        "QGroupBox { color: #cfd6e6; border: 1px solid #353c4d; border-radius: 5px; margin-top: 8px; padding-top: 8px; font-weight: 600; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
+        "QCheckBox { color: #e6eaf2; }"
+        "QComboBox, QLineEdit { background: #1b202b; color: #e6eaf2; border: 1px solid #353c4d; border-radius: 3px; padding: 4px; }"
+        "QPushButton { background: #252b38; color: #e6eaf2; border: 1px solid #3d465c; border-radius: 4px; padding: 5px 10px; }"
+        "QPushButton:hover { background: #31394a; }"));
+
+    auto *root = new QVBoxLayout(dlg);
+    root->setContentsMargins(14, 14, 14, 14);
+    root->setSpacing(10);
+
+    auto *renderBox = new QGroupBox(QStringLiteral("Canvas && Color"), dlg);
+    auto *renderLay = new QVBoxLayout(renderBox);
+
+    auto *blend2dCheck = new QCheckBox(QStringLiteral("Blend2D AVX2 JIT Vector Canvas"), renderBox);
+    blend2dCheck->setObjectName(QStringLiteral("prefBlend2DCheck"));
+    blend2dCheck->setChecked(m_canvas ? m_canvas->useBlend2DCanvas() : true);
+    connect(blend2dCheck, &QCheckBox::toggled, dlg, [this](bool checked) {
+        if (m_viewToggleBlend2D) {
+            m_viewToggleBlend2D->setChecked(checked);
+        } else if (m_canvas) {
+            m_canvas->setUseBlend2DCanvas(checked);
+        }
+    });
+
+    auto *softProofCheck = new QCheckBox(QStringLiteral("CMYK Soft-Proof Preview (ICC)"), renderBox);
+    softProofCheck->setObjectName(QStringLiteral("prefSoftProofCheck"));
+    softProofCheck->setChecked(m_session ? m_session->document().view.softProofCmyk : false);
+    connect(softProofCheck, &QCheckBox::toggled, dlg, [this](bool checked) {
+        if (m_session) m_session->setSoftProofCmyk(checked);
+    });
+
+    auto *gamutCheck = new QCheckBox(QStringLiteral("Out-of-Gamut Warning Overlay"), renderBox);
+    gamutCheck->setObjectName(QStringLiteral("prefGamutWarningCheck"));
+    gamutCheck->setChecked(m_session ? m_session->document().view.gamutWarning : false);
+    connect(gamutCheck, &QCheckBox::toggled, dlg, [this](bool checked) {
+        if (m_session) m_session->setGamutWarning(checked);
+    });
+
+    renderLay->addWidget(blend2dCheck);
+    renderLay->addWidget(softProofCheck);
+    renderLay->addWidget(gamutCheck);
+    root->addWidget(renderBox);
+
+    auto *docBox = new QGroupBox(QStringLiteral("Document && Privacy"), dlg);
+    auto *docForm = new QFormLayout(docBox);
+
+    auto *dirCombo = new QComboBox(docBox);
+    dirCombo->setObjectName(QStringLiteral("prefReadingDirCombo"));
+    dirCombo->addItem(QStringLiteral("RTL Manga (Right-to-Left)"), static_cast<int>(ReadingDirection::Rtl));
+    dirCombo->addItem(QStringLiteral("LTR Comic (Left-to-Right)"), static_cast<int>(ReadingDirection::Ltr));
+    dirCombo->addItem(QStringLiteral("Webtoon Vertical Scroll"), static_cast<int>(ReadingDirection::VerticalScroll));
+    if (m_session) {
+        const int idx = dirCombo->findData(static_cast<int>(m_session->readingDirection()));
+        if (idx >= 0) dirCombo->setCurrentIndex(idx);
+    }
+    connect(dirCombo, qOverload<int>(&QComboBox::currentIndexChanged), dlg, [this, dirCombo](int) {
+        if (m_session) {
+            m_session->setReadingDirection(static_cast<ReadingDirection>(dirCombo->currentData().toInt()));
+        }
+    });
+
+    auto *feedbackCheck = new QCheckBox(QStringLiteral("Opt-In Local Creative Feedback Ledger (Private by Default)"), docBox);
+    feedbackCheck->setObjectName(QStringLiteral("prefOptInFeedbackCheck"));
+    feedbackCheck->setChecked(m_session ? m_session->worldState().optInFeedbackEnabled : false);
+    connect(feedbackCheck, &QCheckBox::toggled, dlg, [this](bool checked) {
+        if (m_session) m_session->setOptInFeedbackEnabled(checked);
+    });
+
+    docForm->addRow(QStringLiteral("Reading Direction:"), dirCombo);
+    docForm->addRow(feedbackCheck);
+    root->addWidget(docBox);
+
+    auto *pathsBox = new QGroupBox(QStringLiteral("Studio Directories && Models"), dlg);
+    auto *pathsForm = new QFormLayout(pathsBox);
+
+    auto makePathRow = [&](const QString &pathStr, const QString &btnLabel, std::function<void()> onClick) {
+        auto *row = new QHBoxLayout();
+        auto *edit = new QLineEdit(pathStr, pathsBox);
+        edit->setReadOnly(true);
+        auto *btn = new QPushButton(btnLabel, pathsBox);
+        connect(btn, &QPushButton::clicked, dlg, std::move(onClick));
+        row->addWidget(edit, 1);
+        row->addWidget(btn);
+        return row;
+    };
+
+    const QString logsDir = StudioLog::logsRootPath();
+    const QString modelsDir = CrowAi::OnnxAiEngine::modelsDirectory();
+    pathsForm->addRow(QStringLiteral("Project:"), makePathRow(m_projectRootPath, QStringLiteral("Open"), [this]() { openProjectFolder(); }));
+    pathsForm->addRow(QStringLiteral("Logs:"), makePathRow(logsDir, QStringLiteral("Open"), [this, logsDir]() { openExternalPath(logsDir); }));
+    pathsForm->addRow(QStringLiteral("ONNX Models:"), makePathRow(modelsDir, QStringLiteral("Open"), [this, modelsDir]() {
+        QDir().mkpath(modelsDir);
+        openExternalPath(modelsDir);
+    }));
+    root->addWidget(pathsBox);
+
+    auto *bottomRow = new QHBoxLayout();
+    auto *modelHubBtn = new QPushButton(QStringLiteral("Local AI Model Hub..."), dlg);
+    modelHubBtn->setObjectName(QStringLiteral("prefModelHubBtn"));
+    connect(modelHubBtn, &QPushButton::clicked, dlg, [this, dlg]() {
+        ModelManagerDialog hub(dlg);
+        hub.exec();
+        if (m_localAiDock) m_localAiDock->refreshRuntimeStatus();
+    });
+    auto *closeBtn = new QPushButton(QStringLiteral("Close"), dlg);
+    connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::accept);
+    bottomRow->addWidget(modelHubBtn);
+    bottomRow->addStretch(1);
+    bottomRow->addWidget(closeBtn);
+    root->addLayout(bottomRow);
+
+    return dlg;
+}
+
+void MainWindow::showPreferencesDialog()
+{
+    QDialog *dlg = createPreferencesDialog(this);
+    dlg->exec();
+    dlg->deleteLater();
 }
 
 void MainWindow::openSnapshotsFolder()

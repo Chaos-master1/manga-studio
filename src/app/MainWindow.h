@@ -40,6 +40,7 @@ class ReferenceWindow;
 class Stage3DDock;
 class StoryboardWallWidget;
 class StudioSession;
+namespace CrowAi { class LocalGatewayClient; }
 
 class MainWindow : public QMainWindow
 {
@@ -56,6 +57,8 @@ public:
     void setViewModeForDemo(int modeIndex);
     void setSkipPersistOnCloseForDemo(bool skip) { m_skipPersistOnClose = skip; }
     void setClosePromptEnabled(bool enabled) { m_promptOnCloseEnabled = enabled; }
+    QDialog *createPreferencesDialog(QWidget *parent = nullptr);
+    void showPreferencesDialog();
     bool saveProjectToCrow(const QString &crowPath, QString *errorOut = nullptr);
     bool openProjectFromCrow(const QString &crowPath, QString *errorOut = nullptr);
     QString activeCrowPath() const { return m_activeProjectCrowPath; }
@@ -80,6 +83,7 @@ private:
     void buildCanvas();
     void buildDockPanels();
     void loadStudioProject();
+    void syncLocalGatewayBlobsRoot();
     void persistStudioProject();
     void scheduleAutosave();
     void flushAutosave();
@@ -175,6 +179,7 @@ private:
     bool m_initialDockLayoutApplied = false;
     QString m_activeProjectCrowPath;
     StudioSession *m_session = nullptr;
+    CrowAi::LocalGatewayClient *m_localGatewayClient = nullptr;
     PageCanvas *m_canvas = nullptr;
     QStackedWidget *m_centerStack = nullptr;
     StoryboardWallWidget *m_storyboardWall = nullptr;

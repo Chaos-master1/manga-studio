@@ -1,4 +1,5 @@
 #include "SelfTestExtra.h"
+#include "SelfTestV7.h"
 
 #include "MainWindow.h"
 
@@ -70,6 +71,7 @@
 #include "../ai/MangaWorldEngine.h"
 #include "../ai/MangaVisualCritic.h"
 #include "../ai/MangaPageImporter.h"
+#include "../ai/PoseSidecar.h"
 #include "../render3d/JoltClothHairSolver.h"
 #include "../render3d/MeshSculptKernel.h"
 #include "../render3d/MeshRaytracerBvh.h"
@@ -4641,6 +4643,329 @@ int runSelfTestPart3(int &verifiedAssertions)
         ++verifiedAssertions;
     }
 
+    /* #368: DWPose COCO-WholeBody 133 decode -> 30 finger bones (straight vs curled) */
+    {
+        QVector<float> n133(133 * 3, 0.0f);
+        auto setPt = [&n133](int idx, float x, float y, float s) {
+            n133[idx * 3 + 0] = x; n133[idx * 3 + 1] = y; n133[idx * 3 + 2] = s;
+        };
+        for (int i = 0; i < 17; ++i) setPt(i, 0.5f, 0.05f + i * 0.04f, 0.9f);
+        for (int side = 0; side < 2; ++side) {
+            const int base = (side == 0) ? 91 : 112;
+            const float ox = (side == 0) ? 0.30f : 0.65f;
+            setPt(base + 0, ox, 0.50f, 0.9f);
+            for (int f = 0; f < 5; ++f) {
+                const int b = base + 1 + f * 4;
+                const float fx = ox + (f - 1) * 0.02f; // index (f=1) collinear with wrist -> 0 deg
+                setPt(b + 0, fx, 0.45f, 0.9f);
+                setPt(b + 1, fx, 0.40f, 0.9f);
+                setPt(b + 2, fx, 0.35f, 0.9f);
+                setPt(b + 3, fx, 0.30f, 0.9f);
+            }
+        }
+        CrowAi::WholeBody133Keypoints wb368;
+        const bool decoded = CrowAi::OnnxAiEngine::decodeCocoWholeBody133(n133, wb368);
+        const auto solvedStraight = CrowAi::KalidoPoseSolver::solveWholeBody133(wb368);
+        double straightMax = 1e9;
+        for (const Panel3DBoneRotation &r : solvedStraight.boneRotations) {
+            if (r.boneName == QLatin1String("leftIndexProximal")) {
+                straightMax = qMax(qAbs(r.pitchDeg), qMax(qAbs(r.yawDeg), qAbs(r.rollDeg)));
+            }
+        }
+        // Curl left index finger 90 degrees per joint and re-solve.
+        wb368.leftHand[5] = {0.30f, 0.45f, 0.9f};
+        wb368.leftHand[6] = {0.35f, 0.45f, 0.9f};
+        wb368.leftHand[7] = {0.35f, 0.40f, 0.9f};
+        wb368.leftHand[8] = {0.40f, 0.40f, 0.9f};
+        const auto solvedCurled = CrowAi::KalidoPoseSolver::solveWholeBody133(wb368);
+        double curledMax = 0.0;
+        for (const Panel3DBoneRotation &r : solvedCurled.boneRotations) {
+            if (r.boneName == QLatin1String("leftIndexProximal")) {
+                curledMax = qMax(qAbs(r.pitchDeg), qMax(qAbs(r.yawDeg), qAbs(r.rollDeg)));
+            }
+        }
+        if (!decoded || !wb368.hasHands || wb368.hasFace
+            || solvedStraight.solvedFingerBones != 30 || straightMax > 1.0
+            || solvedCurled.solvedFingerBones != 30 || curledMax < 80.0) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 368: decoded=%1 hands=%2 face=%3 fingers=%4 straight=%5 curled=%6")
+                    .arg(decoded).arg(wb368.hasHands).arg(wb368.hasFace)
+                    .arg(solvedStraight.solvedFingerBones).arg(straightMax).arg(curledMax));
+            return 145;
+        }
+        ++verifiedAssertions;
+    }
+
+    /* #369: PoseSidecar JSON contract (valid whole-body + invalid short body rejected) */
+    {
+        auto ptArray = [](int n, float x0, float y0) {
+            QJsonArray arr;
+            for (int i = 0; i < n; ++i) {
+                arr.append(QJsonArray{x0, y0 + i * 0.01f, 0.9});
+            }
+            return arr;
+        };
+        const QJsonObject good369{
+            {QStringLiteral("body"), ptArray(17, 0.5f, 0.05f)},
+            {QStringLiteral("left_hand"), ptArray(21, 0.3f, 0.4f)},
+            {QStringLiteral("right_hand"), ptArray(21, 0.65f, 0.4f)}
+        };
+        CrowAi::WholeBody133Keypoints wb369;
+        QString err369;
+        const bool okGood = CrowAi::PoseSidecar::parseWholeBodyJson(good369, wb369, err369);
+        const QJsonObject bad369{{QStringLiteral("body"), ptArray(5, 0.5f, 0.05f)}};
+        CrowAi::WholeBody133Keypoints wbBad;
+        QString errBad;
+        const bool okBad = CrowAi::PoseSidecar::parseWholeBodyJson(bad369, wbBad, errBad);
+        if (!okGood || !wb369.hasHands || okBad || errBad.isEmpty()) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 369: good=%1 hands=%2 badAccepted=%3 err='%4'/%5")
+                    .arg(okGood).arg(wb369.hasHands).arg(okBad).arg(err369, errBad));
+            return 146;
+        }
+        ++verifiedAssertions;
+    }
+
+    /* #370: Hunyuan3D/TRELLIS local-free cost + Gradio queue payload/url helpers */
+    {
+        const CrowAi::CostEstimate cHunyuan = CrowAi::estimateAssistCost(
+            QStringLiteral("hunyuan3d"), QStringLiteral("prop_to_3d_glb"));
+        const CrowAi::CostEstimate cTrellis = CrowAi::estimateAssistCost(
+            QStringLiteral("trellis"), QStringLiteral("prop_to_3d_glb"));
+        const QJsonObject join370 = CrowAi::buildGradioQueueJoinPayload(
+            QStringLiteral("a chair"), QStringLiteral("data:image/png;base64,xx"), 0);
+        const QJsonObject nested370{
+            {QStringLiteral("data"), QJsonArray{
+                QJsonObject{{QStringLiteral("url"), QStringLiteral("http://x/a.glb")}},
+                QJsonObject{{QStringLiteral("url"), QStringLiteral("http://x/b.png")}}}}
+        };
+        const QStringList urls370 = CrowAi::extractGradioGlbUrls(nested370);
+        if (!cHunyuan.isLocalFree || cHunyuan.estimatedCents != 0
+            || !cTrellis.isLocalFree || cTrellis.estimatedCents != 0
+            || join370.value(QStringLiteral("data")).toArray().size() != 2
+            || join370.value(QStringLiteral("fn_index")).toInt(-1) != 0
+            || urls370.size() != 1 || urls370.first() != QLatin1String("http://x/a.glb")) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 370: hunyuanFree=%1 trellisFree=%2 data=%3 urls=%4")
+                    .arg(cHunyuan.isLocalFree).arg(cTrellis.isLocalFree)
+                    .arg(join370.value(QStringLiteral("data")).toArray().size()).arg(urls370.join(QLatin1Char(','))));
+            return 147;
+        }
+        ++verifiedAssertions;
+    }
+
+    /* #371: Importer balloon rects are page-normalized, inside owning panel */
+    {
+        QImage pageImg371(600, 840, QImage::Format_RGBA8888);
+        pageImg371.fill(Qt::white);
+        QPainter ip371(&pageImg371);
+        ip371.setRenderHint(QPainter::Antialiasing, true);
+        const QRect panels371[4] = {
+            QRect(30, 30, 260, 370), QRect(310, 30, 260, 370),
+            QRect(30, 420, 260, 390), QRect(310, 420, 260, 390)
+        };
+        for (int i = 0; i < 4; ++i) {
+            ip371.fillRect(panels371[i], QColor(200, 200, 200));
+            ip371.setBrush(Qt::NoBrush);
+            ip371.setPen(QPen(Qt::black, 4));
+            ip371.drawRect(panels371[i]);
+            ip371.setBrush(Qt::black);
+            ip371.drawEllipse(panels371[i].center().x() - 28, panels371[i].bottom() - 160, 56, 62);
+            ip371.drawRect(panels371[i].center().x() - 40, panels371[i].bottom() - 95, 80, 90);
+            if (i < 3) {
+                ip371.setBrush(Qt::white);
+                ip371.setPen(QPen(Qt::black, 3));
+                ip371.drawEllipse(panels371[i].left() + 26, panels371[i].top() + 30, 82, 120);
+            }
+        }
+        ip371.end();
+        const auto imp371 = CrowAi::MangaPageImporter::importFromImage(
+            pageImg371, true, QStringLiteral("Bounds Test"));
+        int balloonCount371 = 0;
+        bool boundsOk371 = imp371.success;
+        for (const PanelNode &panel : imp371.page.panels) {
+            for (const SpeechBalloonNode &bal : panel.balloons) {
+                ++balloonCount371;
+                const QRectF r = bal.normalizedRect;
+                if (!r.isValid() || r.left() < -0.001 || r.top() < -0.001
+                    || r.right() > 1.001 || r.bottom() > 1.001
+                    || !panel.normalizedRect.contains(r.center())) {
+                    boundsOk371 = false;
+                }
+            }
+        }
+        if (!boundsOk371 || imp371.detectedPanels != 4 || balloonCount371 < 1) {
+            StudioLog::writeLine(StudioLog::Level::Error,
+                QStringLiteral("Self-test FAIL 371: ok=%1 panels=%2 balloons=%3 bounds=%4")
+                    .arg(imp371.success).arg(imp371.detectedPanels).arg(balloonCount371).arg(boundsOk371));
+            return 148;
+        }
+        ++verifiedAssertions;
+    }
+
+    /* #372: Optional live DWPose ONNX smoke test when the weights are installed */
+    {
+        const QString dwPath372 = QDir(CrowAi::OnnxAiEngine::modelsDirectory())
+                                      .filePath(QStringLiteral("dw-ll_ucoco_384.onnx"));
+        if (QFileInfo(dwPath372).exists() && QFileInfo(dwPath372).size() > 1024 * 1024) {
+            QImage img372(288, 384, QImage::Format_RGB888);
+            img372.fill(QColor(210, 210, 205));
+            QPainter p372(&img372);
+            p372.setPen(Qt::NoPen);
+            p372.setBrush(QColor(60, 60, 70));
+            p372.drawRect(110, 110, 68, 200);
+            p372.end();
+            CrowAi::WholeBody133Keypoints wb372;
+            QString prov372, err372;
+            const bool ok372 = CrowAi::OnnxAiEngine::estimateWholeBodyKeypoints(img372, wb372, prov372, err372);
+            bool boundsOk372 = ok372 && prov372.contains(QLatin1String("DWPose"));
+            for (int i = 0; i < 17 && boundsOk372; ++i) {
+                const CrowAi::Keypoint2D &k = wb372.body[static_cast<size_t>(i)];
+                if (!std::isfinite(k.x) || !std::isfinite(k.y) || !std::isfinite(k.score)
+                    || k.x < 0.0f || k.x > 1.0f || k.y < 0.0f || k.y > 1.0f) {
+                    boundsOk372 = false;
+                }
+            }
+            if (!boundsOk372) {
+                StudioLog::writeLine(StudioLog::Level::Error,
+                    QStringLiteral("Self-test FAIL 372: ok=%1 provider='%2' err='%3'").arg(ok372).arg(prov372, err372));
+                return 149;
+            }
+            StudioLog::writeLine(StudioLog::Level::Info,
+                QStringLiteral("Self-test 372 [DWPose live]: provider=%1 hands=%2").arg(prov372).arg(wb372.hasHands));
+            ++verifiedAssertions;
+        }
+    }
+
+    /* #373: PoseSidecar QProcess bridge end-to-end with a fake backend script */
+    {
+        const QString pyExe = !QStandardPaths::findExecutable(QStringLiteral("python")).isEmpty()
+            ? QStringLiteral("python")
+            : QStandardPaths::findExecutable(QStringLiteral("py"));
+        if (!pyExe.isEmpty()) {
+            QTemporaryDir tmp373;
+            bool ok373 = tmp373.isValid();
+            if (ok373) {
+                const QString imgPath = tmp373.filePath(QStringLiteral("pose.png"));
+                QFile imgFile(imgPath);
+                ok373 = imgFile.open(QIODevice::WriteOnly) && imgFile.write("fake") == 4;
+                imgFile.close();
+                const QString scriptPath = tmp373.filePath(QStringLiteral("fake_backend.py"));
+                const QByteArray script =
+                    "import argparse, json\n"
+                    "ap = argparse.ArgumentParser(); ap.add_argument('--image'); ap.add_argument('--out')\n"
+                    "a = ap.parse_args()\n"
+                    "body = [[0.5, 0.1 + 0.04 * i, 0.9] for i in range(17)]\n"
+                    "hand = [[0.3 + 0.01 * i, 0.5, 0.9] for i in range(21)]\n"
+                    "json.dump({'body': body, 'left_hand': hand, 'right_hand': hand}, open(a.out, 'w'))\n";
+                QFile sf(scriptPath);
+                ok373 = ok373 && sf.open(QIODevice::WriteOnly) && sf.write(script) == script.size();
+                sf.close();
+                CrowAi::WholeBody133Keypoints wb373;
+                QString err373;
+                const bool ran373 = CrowAi::PoseSidecar::runPoseSidecar(
+                    imgPath, scriptPath, wb373, err373, 30000);
+                CrowAi::WholeBody133Keypoints wbMissing;
+                QString errMissing;
+                const bool missingOk = !CrowAi::PoseSidecar::runPoseSidecar(
+                    imgPath, tmp373.filePath(QStringLiteral("absent.py")), wbMissing, errMissing, 5000);
+                if (!ok373 || !ran373 || !wb373.hasHands || wb373.body[0].score < 0.89f
+                    || !missingOk || errMissing.isEmpty()) {
+                    StudioLog::writeLine(StudioLog::Level::Error,
+                        QStringLiteral("Self-test FAIL 373: ran=%1 hands=%2 missingRejected=%3 err='%4'/%5")
+                            .arg(ran373).arg(wb373.hasHands).arg(missingOk).arg(err373, errMissing));
+                    return 150;
+                }
+                ++verifiedAssertions;
+            }
+        }
+    }
+
+    /* #374: Optional live Gradio prop gateway test (set CROW_TEST_GRADIO_ENDPOINT=http://127.0.0.1:7860) */
+    {
+        const QString gradioUrl = qEnvironmentVariable("CROW_TEST_GRADIO_ENDPOINT");
+        if (!gradioUrl.isEmpty()) {
+            QTemporaryDir tmp374;
+            bool ok374 = tmp374.isValid();
+            if (ok374) {
+                CrowAi::LocalGatewayClient gw374;
+                gw374.setBlobsRoot(tmp374.filePath(QStringLiteral("blobs")));
+                StudioSession sess374;
+                sess374.setGatewayClient(&gw374);
+                AssistJob job374;
+                job374.id = QStringLiteral("gradio_prop_live_374");
+                job374.name = QStringLiteral("Gradio Prop Live Test");
+                job374.taskType = QStringLiteral("prop_to_3d_glb");
+                job374.summary = QStringLiteral("a chair");
+                job374.idempotencyKey = QStringLiteral("idem-gradio-374");
+                sess374.addAssistJob(job374);
+                sess374.requestCreditsForJob(job374.id);
+                QImage img374(128, 128, QImage::Format_RGB888);
+                img374.fill(QColor(245, 245, 245));
+                {
+                    QPainter gp374(&img374);
+                    gp374.setRenderHint(QPainter::Antialiasing, true);
+                    gp374.setBrush(QColor(60, 70, 95));
+                    gp374.setPen(Qt::NoPen);
+                    gp374.drawRoundedRect(QRectF(34, 30, 60, 68), 10, 10);
+                }
+                const QString imgPath374 = tmp374.filePath(QStringLiteral("input.png"));
+                Render3D::WicImageCodec::savePng(img374, imgPath374);
+                sess374.dispatchAssistJob(job374.id, QJsonObject{
+                    {QStringLiteral("providerId"), QStringLiteral("hunyuan3d")},
+                    {QStringLiteral("endpointUrl"), gradioUrl},
+                    {QStringLiteral("inputImagePath"), imgPath374},
+                    {QStringLiteral("prompt"), QStringLiteral("a chair")}
+                });
+                const int timeout374 = qMax(20000, qEnvironmentVariableIntValue("CROW_TEST_GRADIO_TIMEOUT_MS"));
+                QElapsedTimer wt374;
+                wt374.start();
+                while (wt374.elapsed() < timeout374) {
+                    const AssistJob *j = sess374.assistJobById(job374.id);
+                    if (j && (j->state == AssistJobState::Offered
+                              || j->state == AssistJobState::FailedRetryable
+                              || j->state == AssistJobState::FailedTerminal
+                              || j->state == AssistJobState::RefundPending
+                              || j->state == AssistJobState::Refunded)) {
+                        break;
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(10);
+                }
+                const AssistJob *doneJob = sess374.assistJobById(job374.id);
+                QString savedPath;
+                QStringList glbUrls;
+                if (doneJob) {
+                    const QJsonObject rev = QJsonDocument::fromJson(doneJob->offeredRevision.summary.toUtf8()).object();
+                    savedPath = rev.value(QStringLiteral("savedGlbPath")).toString();
+                }
+                if (!savedPath.isEmpty()) {
+                    QFile gf(savedPath);
+                    if (gf.open(QIODevice::ReadOnly)) {
+                        const QByteArray bytes = gf.read(8);
+                        ok374 = bytes.startsWith("glTF");
+                    }
+                }
+                ok374 = ok374 && doneJob && doneJob->state == AssistJobState::Offered
+                    && !savedPath.isEmpty() && QFileInfo::exists(savedPath);
+                if (!ok374) {
+                    StudioLog::writeLine(StudioLog::Level::Error,
+                        QStringLiteral("Self-test FAIL 374: state=%1 saved='%2' err='%3'")
+                            .arg(doneJob ? assistJobStateName(doneJob->state) : QStringLiteral("null"))
+                            .arg(savedPath, doneJob ? doneJob->lastError : QStringLiteral("")));
+                    return 151;
+                }
+                StudioLog::writeLine(StudioLog::Level::Info,
+                    QStringLiteral("Self-test 374 [Gradio prop live]: saved=%1").arg(savedPath));
+                ++verifiedAssertions;
+            }
+        }
+    }
+
+    if (const int v7Rc = runSelfTestV7(verifiedAssertions); v7Rc != 0) {
+        return v7Rc;
+    }
+
     StudioLog::writeLine(StudioLog::Level::Info,
         QStringLiteral("Self-test PASS (%1/%1 assertions verified).").arg(verifiedAssertions));
     return 0;
@@ -4730,6 +5055,9 @@ int runSelfTestGuiV61(int &guiVerified)
             return 70;
         }
         ++guiVerified;
+    }
+    if (const int v7GuiRc = runSelfTestGuiV7(guiVerified); v7GuiRc != 0) {
+        return v7GuiRc;
     }
     return 0;
 }

@@ -342,11 +342,18 @@ set_target_properties(clipper2_bundled sqlite3_bundled sqlitecpp_bundled tinygiz
     PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
 )
 
-qt_add_executable(mangastudio_native
+set(CROW_STUDIO_SOURCES
+    src/app/CliCommands.h
     src/app/main.cpp
+    src/app/SelfTestCore.cpp
     src/app/SelfTestPart1b.cpp
+    src/app/SelfTestGui.cpp
+    src/app/ShowcaseCapture.cpp
+    src/app/CliAuditCommands.cpp
     src/app/SelfTestExtra.cpp
     src/app/SelfTestExtra.h
+    src/app/SelfTestV7.cpp
+    src/app/SelfTestV7.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h
@@ -360,6 +367,8 @@ qt_add_executable(mangastudio_native
     src/app/ProjectStore.cpp
     src/app/ProjectStore.h
     src/app/StudioSession.cpp
+    src/app/StudioSessionCastAssist.cpp
+    src/app/StudioSession3DWorld.cpp
     src/app/StudioSession.h
     src/app/MainWindow.cpp
     src/app/MainWindow.h
@@ -499,6 +508,10 @@ qt_add_executable(mangastudio_native
     src/ai/MangaVisualCritic.h
     src/ai/MangaPageImporter.cpp
     src/ai/MangaPageImporter.h
+    src/ai/MangaOcrEngine.cpp
+    src/ai/MangaOcrEngine.h
+    src/ai/PoseSidecar.cpp
+    src/ai/PoseSidecar.h
     src/render3d/VrmTypes.h
     src/render3d/AnimeCharacterBuilder.cpp
     src/render3d/AnimeCharacterBuilder.h
@@ -538,6 +551,8 @@ qt_add_executable(mangastudio_native
     src/render3d/WicImageCodec.cpp
     src/render3d/WicImageCodec.h
 )
+
+qt_add_executable(mangastudio_native ${CROW_STUDIO_SOURCES})
 
 qt_add_resources(mangastudio_native "library_resources"
     PREFIX "/library"
@@ -583,7 +598,7 @@ target_include_directories(mangastudio_native PRIVATE
 
 if(MSVC)
     target_compile_options(mangastudio_native PRIVATE /W4 /permissive-)
-    set_source_files_properties(src/app/main.cpp src/app/SelfTestPart1b.cpp src/app/SelfTestExtra.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+    set_source_files_properties(src/app/SelfTestCore.cpp src/app/SelfTestPart1b.cpp src/app/SelfTestExtra.cpp src/app/SelfTestGui.cpp src/app/SelfTestV7.cpp src/app/ShowcaseCapture.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 else()
     target_compile_options(mangastudio_native PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -597,6 +612,7 @@ if(WIN32)
         windowscodecs
         ole32
         winhttp
+        ws2_32
         crypt32
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib/onnxruntime.lib"
     )
@@ -623,202 +639,7 @@ target_compile_definitions(mangastudio_native PRIVATE
     CROW_HAS_TINYBVH=1
 )
 
-source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES
-    src/app/main.cpp
-    src/app/SelfTestPart1b.cpp
-    src/app/SelfTestExtra.cpp
-    src/app/SelfTestExtra.h
-    src/app/DocumentModel.cpp
-    src/app/DocumentModel.h
-    src/app/Theme.h
-    src/app/provider/ProviderTypes.h
-    src/app/core/units/PageGeometry.cpp
-    src/app/core/units/PageGeometry.h
-    src/app/core/color/ColorManager.cpp
-    src/app/core/color/ColorManager.h
-    src/app/core/text/JapaneseTextShaper.cpp
-    src/app/core/text/JapaneseTextShaper.h
-    src/app/ProjectStore.cpp
-    src/app/ProjectStore.h
-    src/app/StudioSession.cpp
-    src/app/StudioSession.h
-    src/app/MainWindow.cpp
-    src/app/MainWindow.h
-    src/app/PageCanvas.cpp
-    src/app/PageCanvas.h
-    src/app/core/log/StudioLog.cpp
-    src/app/core/log/StudioLog.h
-    src/app/core/crash/StudioCrashHandler.cpp
-    src/app/core/crash/StudioCrashHandler.h
-    src/app/core/profiling/StudioProfiler.cpp
-    src/app/core/profiling/StudioProfiler.h
-    src/app/core/shortcuts/ShortcutManager.cpp
-    src/app/core/shortcuts/ShortcutManager.h
-    src/app/core/cursor/CursorManager.cpp
-    src/app/core/cursor/CursorManager.h
-    src/app/core/threading/ExportWorker.cpp
-    src/app/core/threading/ExportWorker.h
-    src/app/drawing/StrokeEngine.cpp
-    src/app/drawing/StrokeEngine.h
-    src/app/drawing/Blend2DCanvasBridge.cpp
-    src/app/drawing/Blend2DCanvasBridge.h
-    src/app/drawing/MyPaintBrushEngine.cpp
-    src/app/drawing/MyPaintBrushEngine.h
-    src/app/drawing/StrokeGeometry.cpp
-    src/app/drawing/StrokeGeometry.h
-    src/app/drawing/VectorEraser.cpp
-    src/app/drawing/VectorEraser.h
-    src/app/library/PanelTemplateLibrary.cpp
-    src/app/library/PanelTemplateLibrary.h
-    src/app/library/PanelTemplatePreview.cpp
-    src/app/library/PanelTemplatePreview.h
-    src/app/library/PanelTemplateDialog.cpp
-    src/app/library/PanelTemplateDialog.h
-    src/app/library/BalloonStyleLibrary.cpp
-    src/app/library/BalloonStyleLibrary.h
-    src/app/library/BalloonStylePreview.cpp
-    src/app/library/BalloonStylePreview.h
-    src/app/library/BalloonStyleDialog.cpp
-    src/app/library/BalloonStyleDialog.h
-    src/app/library/ScreentoneLibrary.cpp
-    src/app/library/ScreentoneLibrary.h
-    src/app/library/ScreentonePreview.cpp
-    src/app/library/ScreentonePreview.h
-    src/app/library/ScreentoneDialog.cpp
-    src/app/library/ScreentoneDialog.h
-    src/app/library/SfxLibrary.cpp
-    src/app/library/SfxLibrary.h
-    src/app/library/SfxPreview.cpp
-    src/app/library/SfxPreview.h
-    src/app/library/SfxDialog.cpp
-    src/app/library/SfxDialog.h
-    src/app/library/TextStyleLibrary.cpp
-    src/app/library/TextStyleLibrary.h
-    src/app/library/TextStylePreview.cpp
-    src/app/library/TextStylePreview.h
-    src/app/library/TextStyleDialog.cpp
-    src/app/library/TextStyleDialog.h
-    src/app/library/CastLibrary.cpp
-    src/app/library/CastLibrary.h
-    src/app/library/CastPreview.cpp
-    src/app/library/CastPreview.h
-    src/app/library/CastDialog.cpp
-    src/app/library/CastDialog.h
-    src/app/AssistGatewayClient.cpp
-    src/app/AssistGatewayClient.h
-    src/app/MockAssistBroker.cpp
-    src/app/MockAssistBroker.h
-    src/app/ExportPipeline.cpp
-    src/app/ExportPipeline.h
-    src/app/io/TiffWriter.cpp
-    src/app/io/TiffWriter.h
-    src/app/io/PngMetadata.cpp
-    src/app/io/PngMetadata.h
-    src/app/io/PdfPageBoxPatch.cpp
-    src/app/io/PdfPageBoxPatch.h
-    src/app/io/ZipWriter.cpp
-    src/app/io/ZipWriter.h
-    src/app/io/BookPublisher.cpp
-    src/app/io/BookPublisher.h
-    src/app/io/CrowPackManager.cpp
-    src/app/io/CrowPackManager.h
-    src/app/PsdExporter.cpp
-    src/app/PsdExporter.h
-    src/app/CrowProjectDb.cpp
-    src/app/CrowProjectDb.h
-    src/app/CrowCharProfile.cpp
-    src/app/CrowCharProfile.h
-    src/app/StoryboardWallWidget.cpp
-    src/app/StoryboardWallWidget.h
-    src/app/WebtoonExporter.cpp
-    src/app/WebtoonExporter.h
-    src/app/WebtoonPreviewDialog.cpp
-    src/app/WebtoonPreviewDialog.h
-    src/app/ReaderPreviewDialog.cpp
-    src/app/ReaderPreviewDialog.h
-    src/app/AnimaticDialog.cpp
-    src/app/AnimaticDialog.h
-    src/app/CharacterForgeDialog.cpp
-    src/app/CharacterForgeDialog.h
-    src/app/NavigatorDock.cpp
-    src/app/NavigatorDock.h
-    src/app/ReferenceWindow.cpp
-    src/app/ReferenceWindow.h
-    src/app/CompliancePreflight.cpp
-    src/app/CompliancePreflight.h
-    src/app/PageRenderer.cpp
-    src/app/PageRenderer.h
-    src/app/StudioTheme.cpp
-    src/app/StudioTheme.h
-    src/app/StudioIcons.cpp
-    src/app/StudioIcons.h
-    src/app/Panel3DManager.cpp
-    src/app/Panel3DManager.h
-    src/app/Stage3DDock.cpp
-    src/app/Stage3DDock.h
-    src/app/LocalAiDock.cpp
-    src/app/LocalAiDock.h
-    src/app/ModelManagerDialog.cpp
-    src/app/ModelManagerDialog.h
-    src/ai/LocalHttpClient.cpp
-    src/ai/LocalHttpClient.h
-    src/ai/ByokKeyStore.cpp
-    src/ai/ByokKeyStore.h
-    src/ai/AssistGateways.cpp
-    src/ai/AssistGateways.h
-    src/ai/KalidoPoseSolver.cpp
-    src/ai/KalidoPoseSolver.h
-    src/ai/OnnxAiEngine.cpp
-    src/ai/OnnxAiEngine.h
-    src/ai/LocalStoryDirector.cpp
-    src/ai/LocalStoryDirector.h
-    src/ai/LocalDiffusionBridge.cpp
-    src/ai/LocalDiffusionBridge.h
-    src/ai/MangaWorldEngine.cpp
-    src/ai/MangaWorldEngine.h
-    src/ai/MangaVisualCritic.cpp
-    src/ai/MangaVisualCritic.h
-    src/ai/MangaPageImporter.cpp
-    src/ai/MangaPageImporter.h
-    src/render3d/VrmTypes.h
-    src/render3d/AnimeCharacterBuilder.cpp
-    src/render3d/AnimeCharacterBuilder.h
-    src/render3d/MeshSculptKernel.cpp
-    src/render3d/MeshSculptKernel.h
-    src/render3d/MeshRaytracerBvh.cpp
-    src/render3d/MeshRaytracerBvh.h
-    src/render3d/VrmExporter.cpp
-    src/render3d/VrmExporter.h
-    src/render3d/StagePropFactory.cpp
-    src/render3d/StagePropFactory.h
-    src/render3d/NormalizedBoneRig.cpp
-    src/render3d/NormalizedBoneRig.h
-    src/render3d/D3D11Context.cpp
-    src/render3d/D3D11Context.h
-    src/render3d/D3D11Internal.h
-    src/render3d/GlbVrmLoader.cpp
-    src/render3d/GlbVrmLoader.h
-    src/render3d/FastGltfBridge.cpp
-    src/render3d/FastGltfBridge.h
-    src/render3d/VrmaLoader.cpp
-    src/render3d/VrmaLoader.h
-    src/render3d/PoseEngine.cpp
-    src/render3d/PoseEngine.h
-    src/render3d/OzzIkSolver.cpp
-    src/render3d/OzzIkSolver.h
-    src/render3d/JoltClothHairSolver.cpp
-    src/render3d/JoltClothHairSolver.h
-    src/render3d/LtMangaRenderer.cpp
-    src/render3d/LtMangaRenderer.h
-    src/render3d/VectorLineArtExtractor.cpp
-    src/render3d/VectorLineArtExtractor.h
-    src/render3d/GizmoController.cpp
-    src/render3d/GizmoController.h
-    src/render3d/Stage3DRhiViewport.cpp
-    src/render3d/Stage3DRhiViewport.h
-    src/render3d/WicImageCodec.cpp
-    src/render3d/WicImageCodec.h
-)
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES ${CROW_STUDIO_SOURCES})
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/library" PREFIX "Library Resources" FILES
     library/panel-templates.built-in.json

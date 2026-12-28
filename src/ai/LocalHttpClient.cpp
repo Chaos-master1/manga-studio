@@ -6,6 +6,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 
@@ -38,6 +40,123 @@ struct WinHttpHandle
     WinHttpHandle(const WinHttpHandle &) = delete;
     WinHttpHandle &operator=(const WinHttpHandle &) = delete;
 };
+
+bool ensureWinsockInitialized()
+{
+    // Intentionally never call WSACleanup() during static teardown so detached
+    // worker threads exiting near process shutdown cannot race with Winsock teardown.
+    static const bool kReady = []() {
+        WSADATA wsa = {};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    return kReady;
+}
+
+bool isLoopbackPortReachable(const QString &host, INTERNET_PORT port, int timeoutMs)
+{
+    if (!ensureWinsockInitialized()) {
+        return true; // Fall back to WinHTTP if Winsock could not initialize.
+    }
+
+    QString cleanHost = host.trimmed();
+    if (cleanHost.startsWith(QLatin1Char('[')) && cleanHost.endsWith(QLatin1Char(']'))) {
+        cleanHost = cleanHost.mid(1, cleanHost.size() - 2);
+    }
+
+    const QByteArray hostUtf8 = cleanHost.toUtf8();
+    const QByteArray portUtf8 = QByteArray::number(static_cast<unsigned int>(port));
+
+    addrinfo hints = {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    addrinfo *result = nullptr;
+    if (getaddrinfo(hostUtf8.constData(), portUtf8.constData(), &hints, &result) != 0 || !result) {
+        return false;
+    }
+
+    std::vector<WSAPOLLFD> pfds;
+    auto closeAll = [&pfds]() {
+        for (WSAPOLLFD &pfd : pfds) {
+            if (pfd.fd != INVALID_SOCKET) {
+                closesocket(pfd.fd);
+                pfd.fd = INVALID_SOCKET;
+            }
+        }
+        pfds.clear();
+    };
+
+    for (addrinfo *ai = result; ai != nullptr; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) {
+            continue;
+        }
+        u_long nonBlocking = 1;
+        if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0) {
+            closesocket(s);
+            continue;
+        }
+        const int rc = ::connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen));
+        if (rc == 0) {
+            closesocket(s);
+            freeaddrinfo(result);
+            closeAll();
+            return true;
+        }
+        const int wsaErr = WSAGetLastError();
+        if (wsaErr == WSAEWOULDBLOCK || wsaErr == WSAEINPROGRESS) {
+            WSAPOLLFD pfd = {};
+            pfd.fd = s;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            pfds.push_back(pfd);
+        } else {
+            closesocket(s);
+        }
+    }
+    freeaddrinfo(result);
+
+    if (pfds.empty()) {
+        return false;
+    }
+
+    const int budgetMs = qBound(50, timeoutMs, 200);
+    QElapsedTimer timer;
+    timer.start();
+    while (!pfds.empty()) {
+        const qint64 rem = static_cast<qint64>(budgetMs) - timer.elapsed();
+        if (rem <= 0) {
+            break;
+        }
+        const int pollRc = WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), static_cast<INT>(rem));
+        if (pollRc <= 0) {
+            break;
+        }
+        for (size_t i = 0; i < pfds.size();) {
+            WSAPOLLFD &pfd = pfds[i];
+            if (pfd.revents == 0) {
+                ++i;
+                continue;
+            }
+            if ((pfd.revents & POLLOUT) && !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                int soErr = 0;
+                int soErrLen = sizeof(soErr);
+                if (getsockopt(pfd.fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&soErr), &soErrLen) == 0
+                    && soErr == 0) {
+                    closeAll();
+                    return true;
+                }
+            }
+            closesocket(pfd.fd);
+            pfd.fd = INVALID_SOCKET;
+            pfds.erase(pfds.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+
+    closeAll();
+    return false;
+}
 
 HttpResponse executeRequest(
     const QString &method,
@@ -74,6 +193,16 @@ HttpResponse executeRequest(
     /* Security & reliability: bypass system/corporate HTTP proxies for loopback hosts
      * (Ollama, llama.cpp, ComfyUI, local test servers). */
     const bool loopback = LocalHttpClient::isLoopbackHost(url.host());
+    if (loopback && timeoutMs > 0 && timeoutMs <= 2000) {
+        const int connectBudgetMs = qBound(50, qMin(timeoutMs, 120), 120);
+        if (!isLoopbackPortReachable(url.host(), port, connectBudgetMs)) {
+            res.error = QStringLiteral("Local loopback service unreachable on %1:%2 (fast probe %3 ms).")
+                .arg(url.host())
+                .arg(port)
+                .arg(connectBudgetMs);
+            return res;
+        }
+    }
     const DWORD accessType = loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
 
     WinHttpHandle hSession(WinHttpOpen(
@@ -88,6 +217,10 @@ HttpResponse executeRequest(
     }
 
     WinHttpSetTimeouts(hSession.h, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    if (loopback) {
+        DWORD connectRetries = 0;
+        WinHttpSetOption(hSession.h, WINHTTP_OPTION_CONNECT_RETRIES, &connectRetries, sizeof(connectRetries));
+    }
 
     const std::wstring wHost = url.host().toStdWString();
     WinHttpHandle hConnect(WinHttpConnect(hSession.h, wHost.c_str(), port, 0));

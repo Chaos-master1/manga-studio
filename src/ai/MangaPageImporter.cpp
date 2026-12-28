@@ -1,4 +1,5 @@
 #include "MangaPageImporter.h"
+#include "MangaOcrEngine.h"
 #include "OnnxAiEngine.h"
 
 #include <QUuid>
@@ -115,6 +116,173 @@ QRect tightenPanelBorder(const QImage &img, const QRect &rc)
     return QRect(QPoint(minX, minY), QPoint(maxX, maxY));
 }
 
+bool detectBalloonOrientationAndStyle(
+    const QImage &src,
+    const QRect &bubbleRectPx,
+    bool defaultVertical,
+    QString *outStyleName)
+{
+    const QRect rc = bubbleRectPx.intersected(src.rect());
+    if (rc.width() < 8 || rc.height() < 8) {
+        if (outStyleName) *outStyleName = QStringLiteral("Oval");
+        return defaultVertical;
+    }
+
+    /* Classify narration rectangle vs oval speech bubble by checking border ink coverage
+     * along all 4 outer edges (corners included on rectangles, empty on ovals). */
+    int edgeSamples = 0;
+    int edgeDark = 0;
+    const int inset = 1;
+    const int topY = std::clamp(rc.top() + inset, 0, src.height() - 1);
+    const int botY = std::clamp(rc.bottom() - inset, 0, src.height() - 1);
+    const int leftX = std::clamp(rc.left() + inset, 0, src.width() - 1);
+    const int rightX = std::clamp(rc.right() - inset, 0, src.width() - 1);
+    auto nearBorderDark = [&](int x, int y) -> bool {
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int xx = std::clamp(x + dx, 0, src.width() - 1);
+                const int yy = std::clamp(y + dy, 0, src.height() - 1);
+                if (isDarkPx(src.pixel(xx, yy))) return true;
+            }
+        }
+        return false;
+    };
+    const int cornerSpanX = std::max(3, rc.width() / 6);
+    const int cornerSpanY = std::max(3, rc.height() / 6);
+    for (int i = 0; i < 4; ++i) {
+        const int x0 = (i % 2 == 0) ? leftX : (rightX - cornerSpanX + 1);
+        const int y0 = (i < 2) ? topY : (botY - cornerSpanY + 1);
+        const int cx = std::clamp(x0 + (i % 2 == 0 ? 1 : cornerSpanX - 2), 0, src.width() - 1);
+        const int cy = std::clamp(y0 + (i < 2 ? 1 : cornerSpanY - 2), 0, src.height() - 1);
+        ++edgeSamples;
+        if (nearBorderDark(cx, cy)) ++edgeDark;
+    }
+    if (outStyleName) {
+        *outStyleName = (edgeDark >= std::max(3, edgeSamples)) ? QStringLiteral("Narration") : QStringLiteral("Oval");
+    }
+
+    const double aspect = static_cast<double>(rc.width()) / std::max(1, rc.height());
+    if (aspect <= 0.78) return true;
+    if (aspect >= 1.45) return false;
+
+    /* Ambiguous near-square bubble: compare column vs row ink projection variance inside inner 70%. */
+    const int padX = std::max(2, static_cast<int>(rc.width() * 0.15));
+    const int padY = std::max(2, static_cast<int>(rc.height() * 0.15));
+    const QRect inner = rc.adjusted(padX, padY, -padX, -padY);
+    if (inner.width() < 6 || inner.height() < 6) {
+        return defaultVertical;
+    }
+    std::vector<double> colProj(static_cast<size_t>(inner.width()), 0.0);
+    std::vector<double> rowProj(static_cast<size_t>(inner.height()), 0.0);
+    double totalDark = 0.0;
+    for (int y = 0; y < inner.height(); ++y) {
+        for (int x = 0; x < inner.width(); ++x) {
+            if (isDarkPx(src.pixel(inner.left() + x, inner.top() + y))) {
+                colProj[static_cast<size_t>(x)] += 1.0;
+                rowProj[static_cast<size_t>(y)] += 1.0;
+                totalDark += 1.0;
+            }
+        }
+    }
+    if (totalDark < 10.0) {
+        return defaultVertical;
+    }
+    auto variance = [](const std::vector<double> &v, double norm) {
+        double mean = 0.0;
+        for (double x : v) mean += x / norm;
+        mean /= std::max<size_t>(1, v.size());
+        double var = 0.0;
+        for (double x : v) {
+            const double d = (x / norm) - mean;
+            var += d * d;
+        }
+        return var / std::max<size_t>(1, v.size());
+    };
+    const double colVar = variance(colProj, static_cast<double>(inner.height()));
+    const double rowVar = variance(rowProj, static_cast<double>(inner.width()));
+    if (std::abs(colVar - rowVar) < 1e-4) {
+        return defaultVertical;
+    }
+    return colVar > rowVar;
+}
+
+bool cleanBalloonInteriorOnInk(QImage &panelInk, const QRect &localBubbleRect, bool isNarrationBox)
+{
+    const QRect rc = localBubbleRect.intersected(panelInk.rect());
+    const int bw = rc.width();
+    const int bh = rc.height();
+    if (bw < 12 || bh < 12) return false;
+
+    const int margin = std::clamp(std::min(bw, bh) / 10, 4, 14);
+    const size_t n = static_cast<size_t>(bw) * static_cast<size_t>(bh);
+    std::vector<uchar> visited(n, 0);
+
+    auto isInkAt = [&](int lx, int ly) -> bool {
+        const uchar *px = panelInk.constScanLine(rc.top() + ly) + (rc.left() + lx) * 4;
+        return px[3] > 20;
+    };
+    auto insideCleanZone = [&](int lx, int ly) -> bool {
+        if (isNarrationBox) {
+            return lx >= margin && lx < (bw - margin) && ly >= margin && ly < (bh - margin);
+        }
+        const double rx = std::max(1.0, (bw * 0.5) - margin);
+        const double ry = std::max(1.0, (bh * 0.5) - margin);
+        const double dx = (lx - bw * 0.5) / rx;
+        const double dy = (ly - bh * 0.5) / ry;
+        return (dx * dx + dy * dy) <= 0.92;
+    };
+
+    bool anyCleared = false;
+    std::vector<int> comp;
+    std::queue<int> q;
+    static constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+    static constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+
+    for (int ly = 0; ly < bh; ++ly) {
+        for (int lx = 0; lx < bw; ++lx) {
+            const size_t idx0 = static_cast<size_t>(ly) * bw + lx;
+            if (visited[idx0] || !isInkAt(lx, ly)) continue;
+            visited[idx0] = 1;
+            comp.clear();
+            q.push(ly * bw + lx);
+            bool touchesOuterBorder = false;
+            bool allInsideCleanZone = true;
+            while (!q.empty()) {
+                const int cur = q.front(); q.pop();
+                const int cx = cur % bw;
+                const int cy = cur / bw;
+                comp.push_back(cur);
+                if (cx <= 3 || cy <= 3 || cx >= bw - 4 || cy >= bh - 4) {
+                    touchesOuterBorder = true;
+                }
+                if (!insideCleanZone(cx, cy)) {
+                    allInsideCleanZone = false;
+                }
+                for (int k = 0; k < 8; ++k) {
+                    const int nx = cx + kDx[k];
+                    const int ny = cy + kDy[k];
+                    if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+                    const size_t ni = static_cast<size_t>(ny) * bw + nx;
+                    if (!visited[ni] && isInkAt(nx, ny)) {
+                        visited[ni] = 1;
+                        q.push(ny * bw + nx);
+                    }
+                }
+            }
+            if (!touchesOuterBorder && allInsideCleanZone) {
+                for (int cur : comp) {
+                    const int cx = cur % bw;
+                    const int cy = cur / bw;
+                    uchar *dst = panelInk.scanLine(rc.top() + cy) + (rc.left() + cx) * 4;
+                    dst[3] = 0;
+                    anyCleared = true;
+                }
+            }
+        }
+    }
+    return anyCleared;
+}
+
 } // namespace
 
 ImportedMangaPage MangaPageImporter::importFromImage(
@@ -122,6 +290,20 @@ ImportedMangaPage MangaPageImporter::importFromImage(
     bool rtlReadingOrder,
     const QString &pageTitle)
 {
+    MangaImportOptions opts;
+    opts.rtlReadingOrder = rtlReadingOrder;
+    opts.cleanBalloonInteriors = true;
+    opts.autoDetectTextOrientation = true;
+    opts.runLocalOcr = false;
+    return importFromImage(pageImg, opts, pageTitle);
+}
+
+ImportedMangaPage MangaPageImporter::importFromImage(
+    const QImage &pageImg,
+    const MangaImportOptions &options,
+    const QString &pageTitle)
+{
+    const bool rtlReadingOrder = options.rtlReadingOrder;
     ImportedMangaPage out;
     if (pageImg.isNull() || pageImg.width() < 32 || pageImg.height() < 32) {
         out.summary = QStringLiteral("Input manga page image is empty or too small.");
@@ -284,34 +466,64 @@ ImportedMangaPage MangaPageImporter::importFromImage(
         }
         out.panelInkLayers.append(ink);
 
-        /* Detect speech balloons: prefer DirectML RT-DETR detections inside this panel, else BFS enclosed-white fallback */
+        /* Detect speech balloons: run DirectML RT-DETR first, then add any non-overlapping
+         * enclosed white balloons / narration boxes caught by BFS so rectangular narration
+         * boxes missed by the neural detector are never dropped. */
+        QList<QImage> ocrCropsForPanel;
+        QList<QRect> bubbleRectsForPanel;
+        QList<bool> bubbleIsBoxForPanel;
+        auto hasOverlapWithExisting = [&](const QRectF &candNorm, double iouThresh) -> bool {
+            for (const SpeechBalloonNode &ex : pn.balloons) {
+                const QRectF inter = ex.normalizedRect.intersected(candNorm);
+                if (inter.isEmpty()) continue;
+                const double ia = inter.width() * inter.height();
+                const double exArea = ex.normalizedRect.width() * ex.normalizedRect.height();
+                const double cArea = candNorm.width() * candNorm.height();
+                const double ua = exArea + cArea - ia;
+                if (ua > 1e-9 && (ia / ua) > iouThresh) return true;
+                // Also skip if already mostly contained inside an existing bubble
+                if (cArea > 1e-9 && (ia / cArea) > 0.55) return true;
+            }
+            return false;
+        };
+
         if (useCtdBubbles) {
             for (const DetectedMangaRegion &reg : ctdBubbles) {
                 if (!pn.normalizedRect.contains(reg.normalizedRect.center())) continue;
-                bool dup = false;
-                for (const SpeechBalloonNode &ex : pn.balloons) {
-                    const QRectF inter = ex.normalizedRect.intersected(reg.normalizedRect);
-                    const double ia = inter.isEmpty() ? 0.0 : (inter.width() * inter.height());
-                    const double ua = ex.normalizedRect.width() * ex.normalizedRect.height()
-                        + reg.normalizedRect.width() * reg.normalizedRect.height() - ia;
-                    if (ua > 1e-9 && (ia / ua) > 0.35) { dup = true; break; }
-                }
-                if (dup) continue;
+                if (hasOverlapWithExisting(reg.normalizedRect, 0.35)) continue;
+                const QRectF normRc = reg.normalizedRect.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
+                const QRect pxRc(
+                    static_cast<int>(std::round(normRc.left() * W)),
+                    static_cast<int>(std::round(normRc.top() * H)),
+                    std::max(1, static_cast<int>(std::round(normRc.width() * W))),
+                    std::max(1, static_cast<int>(std::round(normRc.height() * H))));
+                QString styleName = QStringLiteral("Oval");
+                const bool isVert = options.autoDetectTextOrientation
+                    ? detectBalloonOrientationAndStyle(src, pxRc, rtlReadingOrder, &styleName)
+                    : rtlReadingOrder;
                 SpeechBalloonNode bn;
                 bn.id = QStringLiteral("imp-b-%1-%2-%3").arg(tag).arg(pi + 1).arg(pn.balloons.size() + 1);
                 bn.text = QStringLiteral("…");
-                bn.styleName = QStringLiteral("Oval");
-                bn.verticalText = rtlReadingOrder;
-                bn.normalizedRect = reg.normalizedRect.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
+                bn.styleName = styleName;
+                bn.verticalText = isVert;
+                bn.normalizedRect = normRc;
                 pn.balloons.append(bn);
+                bubbleRectsForPanel.append(pxRc);
+                bubbleIsBoxForPanel.append(styleName == QLatin1String("Narration"));
+                ocrCropsForPanel.append(src.copy(pxRc.intersected(src.rect())));
+                if (isVert) ++out.verticalBalloons; else ++out.horizontalBalloons;
                 ++out.detectedBalloons;
             }
-        } else {
+        }
+
+        {
+            /* BFS enclosed-white pass: primary when RT-DETR is absent, complementary when present. */
             const int pw = pr.width();
             const int ph = pr.height();
             const int pArea = std::max(1, pw * ph);
             std::vector<uchar> vis(static_cast<size_t>(pw) * static_cast<size_t>(ph), 0);
             std::queue<int> q;
+            const double minSolidity = useCtdBubbles ? 0.65 : 0.50;
             for (int sy = 1; sy < ph - 1; ++sy) {
                 for (int sx = 1; sx < pw - 1; ++sx) {
                     const size_t idx0 = static_cast<size_t>(sy) * pw + sx;
@@ -348,19 +560,58 @@ ImportedMangaPage MangaPageImporter::importFromImage(
                     const int bh = maxY - minY + 1;
                     const double solidity = static_cast<double>(cnt) / std::max(1, bw * bh);
                     const double aspect = static_cast<double>(bw) / std::max(1, bh);
-                    if (areaFrac >= 0.012 && areaFrac <= 0.30 && solidity > 0.50 && aspect >= 0.22 && aspect <= 4.5) {
+                    if (areaFrac >= 0.012 && areaFrac <= 0.30 && solidity > minSolidity && aspect >= 0.22 && aspect <= 4.5) {
+                        const QRect pxRc(pr.left() + minX, pr.top() + minY, bw, bh);
+                        const QRectF normRc(
+                            static_cast<qreal>(pxRc.left()) / W,
+                            static_cast<qreal>(pxRc.top()) / H,
+                            static_cast<qreal>(bw) / W,
+                            static_cast<qreal>(bh) / H);
+                        if (useCtdBubbles && hasOverlapWithExisting(normRc, 0.25)) continue;
+                        const QRect outerPxRc = pxRc.adjusted(-4, -4, 4, 4).intersected(src.rect());
+                        QString styleName = QStringLiteral("Oval");
+                        const bool isVert = options.autoDetectTextOrientation
+                            ? detectBalloonOrientationAndStyle(src, outerPxRc, rtlReadingOrder, &styleName)
+                            : rtlReadingOrder;
                         SpeechBalloonNode bn;
                         bn.id = QStringLiteral("imp-b-%1-%2-%3").arg(tag).arg(pi + 1).arg(pn.balloons.size() + 1);
                         bn.text = QStringLiteral("…");
-                        bn.styleName = QStringLiteral("Oval");
-                        bn.verticalText = rtlReadingOrder;
-                        bn.normalizedRect = QRectF(
-                            static_cast<qreal>(pr.left() + minX) / W,
-                            static_cast<qreal>(pr.top() + minY) / H,
-                            static_cast<qreal>(bw) / W,
-                            static_cast<qreal>(bh) / H);
+                        bn.styleName = styleName;
+                        bn.verticalText = isVert;
+                        bn.normalizedRect = normRc;
                         pn.balloons.append(bn);
+                        bubbleRectsForPanel.append(outerPxRc);
+                        bubbleIsBoxForPanel.append(styleName == QLatin1String("Narration"));
+                        ocrCropsForPanel.append(src.copy(outerPxRc));
+                        if (isVert) ++out.verticalBalloons; else ++out.horizontalBalloons;
                         ++out.detectedBalloons;
+                    }
+                }
+            }
+        }
+
+        if (options.cleanBalloonInteriors && !bubbleRectsForPanel.isEmpty()) {
+            QImage &panelInkRef = out.panelInkLayers.last();
+            for (int bi = 0; bi < bubbleRectsForPanel.size(); ++bi) {
+                const QRect localRc = bubbleRectsForPanel[bi].translated(-pr.left(), -pr.top());
+                if (cleanBalloonInteriorOnInk(panelInkRef, localRc, bubbleIsBoxForPanel[bi])) {
+                    ++out.cleanedBalloons;
+                }
+            }
+        }
+
+        if (options.runLocalOcr && !ocrCropsForPanel.isEmpty()) {
+            const BatchOcrResult ocrRes = MangaOcrEngine::recognizeBalloons(
+                ocrCropsForPanel, rtlReadingOrder, options.ocrSidecarScript);
+            if (!ocrRes.backendUsed.isEmpty()) {
+                out.ocrBackendUsed = ocrRes.backendUsed;
+            }
+            if (ocrRes.usedOcr) {
+                for (int bi = 0; bi < ocrRes.texts.size() && bi < pn.balloons.size(); ++bi) {
+                    const QString t = ocrRes.texts[bi].trimmed();
+                    if (!t.isEmpty()) {
+                        pn.balloons[bi].text = t;
+                        ++out.ocrPopulatedBalloons;
                     }
                 }
             }
@@ -372,11 +623,16 @@ ImportedMangaPage MangaPageImporter::importFromImage(
 
     out.page = std::move(pg);
     out.success = (out.detectedPanels > 0);
-    out.summary = QStringLiteral("Imported %1 panel(s), %2 balloon(s), %3 clean ink layer(s) [%4].")
+    out.summary = QStringLiteral("Imported %1 panel(s), %2 balloon(s) (%3 cleaned, %4 OCR, %5V/%6H), %7 ink layer(s) [%8%9].")
         .arg(out.detectedPanels)
         .arg(out.detectedBalloons)
+        .arg(out.cleanedBalloons)
+        .arg(out.ocrPopulatedBalloons)
+        .arg(out.verticalBalloons)
+        .arg(out.horizontalBalloons)
         .arg(out.panelInkLayers.size())
-        .arg(rtlReadingOrder ? QStringLiteral("RTL") : QStringLiteral("LTR"));
+        .arg(rtlReadingOrder ? QStringLiteral("RTL") : QStringLiteral("LTR"))
+        .arg(out.ocrBackendUsed.isEmpty() ? QString() : (QStringLiteral(" · ") + out.ocrBackendUsed));
     return out;
 }
 

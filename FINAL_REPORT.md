@@ -187,3 +187,58 @@ Deep code review, debugging, security/memory hardening, and modular selftest spl
 | Repo Hygiene (`crow_noir_p`, `.vrm`/`.onnx`, `third_party/**/.git`) | **CLEAN (stray `crow_noir_p` removed, relative `outputFileName` leak fixed)** |
 
 Key hardening highlights: RAII `ColorManager` soft-proof contexts, `shared_ptr<SharedState>` async gateways, `LocalHttpClient` secret redaction & atomic downloads, `ZipWriter` path-traversal/CRC/size guards, `CrowPackManager` single-pass digest validation, `LtMangaRenderer` DQS/AO/FXAA/HLSL-chunk fixes, `MangaWorldEngine` per-set 180° cutaway tracking & wrapped yaw delta, `ExportPipeline` relative path & multi-page numbering fixes, `CompliancePreflight` hidden-AI & tamper hardening, `OnnxAiEngine::shutdown()` RAII guard + `O(WH)` BFS inpaint + tensor checks, and splitting `main.cpp` selftests into `SelfTestPart1b.cpp` and `SelfTestExtra.cpp` to eliminate MSVC `C1060`/`C1002` heap exhaustion.
+
+---
+
+## 7. Crow Studio v7.0 — Audit Review Fixes, External `.glb` Props, Full 133-pt DWPose, Importer 2.0 OCR & 7/7 ONNX (`2026-12-27`)
+
+Post-`7122194` audit review + **Waves 46–49** (full details in [`CLAUDE.md`](CLAUDE.md) §73):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Headless Suite (`--selftest`) | **PASS (`383/383`, `EXIT 0`, incl. `#368`–`#380`)** |
+| GUI Suite (`--selftest-gui`) | **PASS (`49/49`, `EXIT 0`, incl. `G41`–`G43`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| Live DWPose 133-pt (`#375`) | **PASS (`DirectML GPU (DWPose) face=1`, `overlayDiff=1020`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v7`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v7`) | **PASS (`EXIT 0`, 30 PNGs; `01`, `05`, `09`, `29` visually audited)** |
+
+Highlights: external `.glb`/`.gltf`/`.vrm` `StagePropItem` resolution & `blobs/` portability, fixed Gradio Windows `FileData.path` URL encoding + removed `glbBase64` project bloat, full `MainWindow` Local 3D Prop dialog with image picker/panel capture + auto-stage, `Stage3DDock` external `.glb` import & Staged Props Inspector, unlocked DWPose COCO-WholeBody face landmarks `23..90` + whole-body overlay + `PoseSidecar` UI & safe quoting, Reverse-Studio Importer 2.0 (complementary RT-DETR + BFS narration detection, auto V/H orientation, border-preserving bubble cleaning, `MangaOcrEngine` Ollama VLM / `manga_ocr_sidecar.py`), `anime2sketch.onnx` real DirectML inference (7/7 models implemented; 6/7 installed locally), and ComfyUI ControlNet + `LocalAiDock` SD Finish controls.
+
+
+---
+
+## 8. Crow Studio v7.1 — Modularization, Concurrency Hardening, Non-Blocking AI UI & Studio Polish (`2026-12-28`)
+
+Maintenance & hardening phase across build architecture, threading safety, UI responsiveness, dock layout polish, and placeholder elimination (full details in [`CLAUDE.md`](CLAUDE.md) §74):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Headless Suite (`--selftest`) | **PASS (`384/384`, `EXIT 0`, incl. `#381`)** |
+| GUI Suite (`--selftest-gui`) | **PASS (`51/51`, `EXIT 0`, incl. `G44`–`G45`, 0 `Qt::UniqueConnection` warnings)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v71`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v71`) | **PASS (`EXIT 0`, 30 PNGs; `01_main_window_single.png` visually audited clean)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
+
+Key highlights: split `main.cpp` (8,591 -> 235 lines) into `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestGui.cpp`, `ShowcaseCapture.cpp`, and `CliAuditCommands.cpp`; deduplicated `CMakeLists.txt` via `CROW_STUDIO_SOURCES` (849 -> 655 lines); fixed `runExportVerifySamples()` relative `outDir` double-nesting; fixed `ModelManagerDialog` cross-thread `QPointer` UAF and made both `ModelManagerDialog` and `LocalAiDock` probes/downloads/sidecar/SD-finish/page-import non-blocking with RAII temp-file cleanup and `WicImageCodec` `.webp` loading; eliminated `Stage3DDock` right-edge clipping and unescaped `&` mnemonics; replaced the final two placeholder dialogs (`Edit -> Preferences...` and `Assist -> Parse Story Scene`) with real wired studio UI; and updated `README.md`, `DEVELOPMENT.md`, `CLAUDE.md`, and `FINAL_REPORT.md`.
+
+---
+
+## 9. Crow Studio v7.2 — Gesture Delta-Undo Fix, StudioSession Split, Full Async AI Studio, Fast Loopback Probes & Idle Timer Fix (`2026-12-28`)
+
+Maintenance, correctness, and responsiveness hardening pass (full details in [`CLAUDE.md`](CLAUDE.md) §75):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Headless Suite (`--selftest`) | **PASS (`385/385`, `EXIT 0`, incl. `#382`)** |
+| GUI Suite (`--selftest-gui`) | **PASS (`52/52`, `EXIT 0`, incl. `G46` `probeMs=400`, 0 `[WARN]`, 0 `[ERROR]`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v72`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v72`) | **PASS (`EXIT 0`, 30 PNGs; `16_elite_dialogs_showcase.png` Panel 4 resolved)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
+
+Key highlights: fixed the gesture delta-undo overwrite bug and added `upgradeLastDeltaSnapshotToFull()` plus 24 O(1-page) delta-undo conversions in `StudioSession`; split `StudioSession.cpp` (6,463 lines) into `StudioSession.cpp` (4,607 lines), `StudioSessionCastAssist.cpp` (934 lines), and `StudioSession3DWorld.cpp` (971 lines); moved the remaining 7 blocking DirectML ONNX handlers in `LocalAiDock` onto background workers with button gating; added Winsock `WSAPoll` fast loopback probing (`50–120 ms` + `WINHTTP_OPTION_CONNECT_RETRIES=0`, linked `ws2_32`) in `LocalHttpClient.cpp`, cutting 3-port AI runtime probes from ~6.1 s to `400 ms` and accelerating `#314`/`#315`/`#347`/`#359` by `3.8×`–`16.5×`; made `PageCanvas`'s 120 ms marching-ants timer demand-driven; fixed `16_elite_dialogs_showcase.png` Panel 4 `"Probing..."` capture race; and added `#382` and `G46`.

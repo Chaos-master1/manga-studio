@@ -91,6 +91,9 @@ private Q_SLOTS:
     void handleTwoCharStaging();
     void handleShotReverseShot();
     void handleStageProp();
+    void handleImportGlbProp();
+    void handleRemoveStagedProp();
+    void handleStagedPropTransformChanged();
     void handleLoadStageSet();
     void handleLightingMoodChanged();
     void handlePoseOrExprChanged();
@@ -134,6 +137,15 @@ private:
     QCheckBox *m_ozzLookAtCheck = nullptr;
     QComboBox *m_propCombo = nullptr;
     QPushButton *m_stagePropBtn = nullptr;
+    QPushButton *m_importGlbPropBtn = nullptr;
+    QComboBox *m_stagedPropsCombo = nullptr;
+    QPushButton *m_removePropBtn = nullptr;
+    QComboBox *m_propSocketCombo = nullptr;
+    QDoubleSpinBox *m_propScaleSpin = nullptr;
+    QDoubleSpinBox *m_propPosXSpin = nullptr;
+    QDoubleSpinBox *m_propPosYSpin = nullptr;
+    QDoubleSpinBox *m_propPosZSpin = nullptr;
+    QDoubleSpinBox *m_propYawSpin = nullptr;
     QComboBox *m_stageSetCombo = nullptr;
     QPushButton *m_loadStageSetBtn = nullptr;
 

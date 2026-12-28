@@ -55,6 +55,11 @@ public:
         const QImage &sourceImage,
         const std::array<Keypoint2D, 17> &kp,
         float minConfidence = 0.18f);
+
+    static QImage drawWholeBodyOverlay(
+        const QImage &sourceImage,
+        const WholeBody133Keypoints &wb,
+        float minConfidence = 0.18f);
 };
 
 } // namespace CrowAi

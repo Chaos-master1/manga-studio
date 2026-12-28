@@ -38,6 +38,8 @@ public:
 
     static QString computeSceneHash(const PanelScene3D &scene);
     static bool isBakeStale(const PanelScene3D &scene);
+    static QString resolvePropModelUri(const QString &propKey, const QString &blobsRoot = QString());
+    static double recommendedPropScaleForModel(const Render3D::VrmModel &model, double targetMaxExtentMeters = 0.65);
     static std::vector<Render3D::PosedCharacterInstance> toRenderInstances(
         const PanelScene3D &scene,
         Panel3DManager &mgr);

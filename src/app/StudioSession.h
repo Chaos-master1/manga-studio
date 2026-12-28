@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DocumentModel.h"
+#include "../ai/MangaPageImporter.h"
 #include "../ai/MangaWorldEngine.h"
 #include "../ai/MangaVisualCritic.h"
 
@@ -198,7 +199,8 @@ public:
     void fillActivePanel(const QColor &color);
     void fillSelection(const QColor &color);
     bool smartFillActivePanelAt(const QPointF &pageNormPoint, const QColor &color, Panel3DManager *mgr = nullptr, int gapCloseRadiusPx = 4);
-    bool importMangaPageImage(const QImage &pageImg, Panel3DManager *mgr = nullptr, bool rtlReadingOrder = true, QString *summaryOut = nullptr);
+    bool importMangaPageImage(const QImage &pageImg, Panel3DManager *mgr = nullptr, bool rtlReadingOrder = true, QString *summaryOut = nullptr, bool enableLocalOcr = true);
+    bool commitImportedMangaPage(const CrowAi::ImportedMangaPage &imp, Panel3DManager *mgr = nullptr, QString *summaryOut = nullptr);
     void addGradientToActivePanel(const QPointF &startPanelLocal, const QPointF &endPanelLocal, const QColor &color);
 
     PanelTemplateLibrary *panelTemplateLibrary() { return m_panelTemplateLibrary.data(); }
@@ -347,7 +349,11 @@ public:
     void clearActivePanel3D();
     void applyTwoCharStagingToActivePanel(const QString &primaryVrmPath, const QString &secondaryVrmPath);
     void flipActivePanelShotReverseShot();
-    bool applyActivePanelBoneRotations(const QList<Panel3DBoneRotation> &rotations, const QString &historyNote = QStringLiteral("Applied Photo-to-3D-Pose"));
+    bool applyActivePanelBoneRotations(
+        const QList<Panel3DBoneRotation> &rotations,
+        const QString &historyNote = QStringLiteral("Applied Photo-to-3D-Pose"),
+        const QString &expressionPreset = QString(),
+        double expressionWeight = 0.0);
     bool applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut = nullptr);
 
     PerspectiveRulerConfig activePagePerspectiveRuler() const;
@@ -419,6 +425,7 @@ private:
     SessionSnapshot currentSnapshot() const;
     SessionSnapshot currentPageDeltaSnapshot(int pageIndex) const;
     void restoreSnapshot(const SessionSnapshot &snapshot);
+    void upgradeLastDeltaSnapshotToFull();
     void pushUndoSnapshot();
     void pushPageDeltaUndo(int pageIndex);
     void refillPanelsFromTemplate(const PanelTemplate &templateEntry, bool customized);

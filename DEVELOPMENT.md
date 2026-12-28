@@ -66,9 +66,10 @@ python scripts\verify_exports.py out\export_verify
 
 ## Vendored Third-Party Targets (`third_party/` & `CMakeLists.txt`)
 
-- **Compiled at `/W0` / `/w` (isolated from first-party `/W4`):** `clipper2_bundled`, `sqlite3_bundled`, `sqlitecpp_bundled`, `tinygizmo_bundled`.
-- **Header/Import libs:** `third_party/minipsd/include`, `third_party/onnxruntime` (`onnxruntime.lib` + `bin/*.dll` post-build copy), `ZLIB::ZLIB`, `Qt6::Core/Gui/GuiPrivate/Widgets/PrintSupport`.
-- See [`docs/research/2026-12-25-github-repo-deep-research.md`](docs/research/2026-12-25-github-repo-deep-research.md) for active, queued (Wave 12 `lcms2`/`harfbuzz`/`freetype`), and rejected repos.
+- **Compiled at `/W0` / `/w` (isolated from first-party `/W4 /permissive-`):** `clipper2_bundled`, `sqlite3_bundled`, `sqlitecpp_bundled`, `tinygizmo_bundled`, `meshoptimizer_bundled`, `lcms2_bundled`, `freetype_bundled`, `harfbuzz_bundled`, `Jolt` (`5.7.0`, `/MD`), `blend2d` (`0.21.3` + `asmjit`), `ozz_animation` / `ozz_base`, `simdjson_bundled`, `simdutf_bundled` (`9.3.3`), `fastgltf` (`1.0.1`), and `libmypaint_bundled`.
+- **Header/Import libs:** `third_party/minipsd/include`, `third_party/tinybvh`, `third_party/onnxruntime` (`onnxruntime.lib` + `bin/*.dll` post-build copy with `CONFIGURE_DEPENDS`), `ZLIB::ZLIB`, `Qt6::Core/Gui/GuiPrivate/Widgets/PrintSupport`.
+- **Modular domain, CLI & test translation units (`src/app/`):** `StudioSession.cpp` / `StudioSessionCastAssist.cpp` / `StudioSession3DWorld.cpp`, `main.cpp` (lean entry point), `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestPart1b.cpp`, `SelfTestExtra.cpp`, `SelfTestGui.cpp`, `SelfTestV7.cpp`, `ShowcaseCapture.cpp`, and `CliAuditCommands.cpp`.
+- See [`docs/research/2026-12-25-github-repo-deep-research.md`](docs/research/2026-12-25-github-repo-deep-research.md) and [`docs/research/2026-12-27-starred-full-technical-scan.md`](docs/research/2026-12-27-starred-full-technical-scan.md) for active, queued, and rejected repos.
 
 ---
 
@@ -81,12 +82,12 @@ python scripts\verify_exports.py out\export_verify
   crashdumps\
     .pending-crash
     studio-<stamp>-<pid>.dmp / .log
-  models\                         # DirectML ONNX weights (MoveNet, MangaColorizationV2, Real-ESRGAN)
+  models\                         # 7 DirectML ONNX weights (MoveNet, DWPose, Colorizer, Real-ESRGAN, Depth-Anything-V2, Comic-Text-Detector, Anime2Sketch)
   library\                        # seeded built-in + *.user.json overrides
   projects\
     <project>\
       <project>.crow              # Primary SQLite WAL project file (meta, pages, assist_jobs, manifests)
-      blobs\<sha256>.png          # Content-addressed immutable baked 3D/AI layers
+      blobs\<sha256>.png / .glb   # Content-addressed immutable baked 3D/AI layers & imported .glb props
       studio-session.json         # v2 atomic QSaveFile session (+ *.corrupt-*.bak quarantine on invalid JSON)
       autosave.json .. autosave-4.json
       snapshots\<label>\snapshot.json
@@ -100,4 +101,4 @@ python scripts\verify_exports.py out\export_verify
 2. Wire serialization & deserialization in `src/app/ProjectStore.cpp` preserving backward migration from `v1` without breaking existing `.crow` / JSON files.
 3. Update `Panel3DManager::computeSceneHash()` if the field affects 3D LT rendering.
 4. Keep mutations routed through `StudioSession::mutateWithUndo()` (respecting `beginUndoGesture()`/`endUndoGesture()`).
-5. Add round-trip and undo-equivalence coverage in `src/app/main.cpp` (`runSelfTest`).
+5. Add round-trip and undo-equivalence coverage in `src/app/SelfTestV7.cpp` (or `SelfTestExtra.cpp`).

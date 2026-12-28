@@ -261,6 +261,84 @@ QImage KalidoPoseSolver::drawSkeletonOverlay(
     return out;
 }
 
+QImage KalidoPoseSolver::drawWholeBodyOverlay(
+    const QImage &sourceImage,
+    const WholeBody133Keypoints &wb,
+    float minConfidence)
+{
+    QImage out = drawSkeletonOverlay(sourceImage, wb.body, minConfidence);
+    if (out.isNull()) {
+        return {};
+    }
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const float w = static_cast<float>(out.width());
+    const float h = static_cast<float>(out.height());
+
+    if (wb.hasHands) {
+        static constexpr int kHandEdges[20][2] = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 4},
+            {0, 5}, {5, 6}, {6, 7}, {7, 8},
+            {0, 9}, {9, 10}, {10, 11}, {11, 12},
+            {0, 13}, {13, 14}, {14, 15}, {15, 16},
+            {0, 17}, {17, 18}, {18, 19}, {19, 20}
+        };
+        const float handThick = std::clamp(w / 210.0f, 1.3f, 3.0f);
+        const float handR = std::clamp(w / 180.0f, 1.8f, 3.5f);
+        auto drawHand = [&](const std::array<Keypoint2D, 21> &hand, const QColor &col) {
+            p.setPen(QPen(col, handThick, Qt::SolidLine, Qt::RoundCap));
+            for (const auto &e : kHandEdges) {
+                const Keypoint2D &a = hand[static_cast<size_t>(e[0])];
+                const Keypoint2D &b = hand[static_cast<size_t>(e[1])];
+                if (validKp(a, minConfidence) && validKp(b, minConfidence)) {
+                    p.drawLine(QPointF(a.x * w, a.y * h), QPointF(b.x * w, b.y * h));
+                }
+            }
+            p.setPen(Qt::NoPen);
+            p.setBrush(col);
+            for (int i = 0; i < 21; ++i) {
+                const Keypoint2D &pt = hand[static_cast<size_t>(i)];
+                if (validKp(pt, minConfidence)) {
+                    p.drawEllipse(QPointF(pt.x * w, pt.y * h), handR, handR);
+                }
+            }
+        };
+        drawHand(wb.leftHand, QColor(QStringLiteral("#f97316")));
+        drawHand(wb.rightHand, QColor(QStringLiteral("#22d3ee")));
+    }
+
+    if (wb.hasFace) {
+        const float faceThick = std::clamp(w / 260.0f, 1.1f, 2.2f);
+        const QColor faceCol(QStringLiteral("#facc15"));
+        p.setPen(QPen(faceCol, faceThick, Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        auto drawPolyline = [&](int start, int end, bool closed) {
+            for (int i = start; i < end; ++i) {
+                const Keypoint2D &a = wb.face[static_cast<size_t>(i)];
+                const Keypoint2D &b = wb.face[static_cast<size_t>(i + 1)];
+                if (validKp(a, minConfidence) && validKp(b, minConfidence)) {
+                    p.drawLine(QPointF(a.x * w, a.y * h), QPointF(b.x * w, b.y * h));
+                }
+            }
+            if (closed) {
+                const Keypoint2D &a = wb.face[static_cast<size_t>(end)];
+                const Keypoint2D &b = wb.face[static_cast<size_t>(start)];
+                if (validKp(a, minConfidence) && validKp(b, minConfidence)) {
+                    p.drawLine(QPointF(a.x * w, a.y * h), QPointF(b.x * w, b.y * h));
+                }
+            }
+        };
+        drawPolyline(17, 21, false); // right/left brow
+        drawPolyline(22, 26, false); // other brow
+        drawPolyline(36, 41, true);  // eye loop 1
+        drawPolyline(42, 47, true);  // eye loop 2
+        drawPolyline(48, 59, true);  // outer mouth loop
+    }
+
+    p.end();
+    return out;
+}
+
 WholeBodySolveResult KalidoPoseSolver::solveWholeBody133(
     const WholeBody133Keypoints &wb,
     float minConfidence)

@@ -15,6 +15,10 @@
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QTemporaryFile>
+#include <QThread>
+#include <QUrl>
+#include <QUuid>
 #include <thread>
 
 namespace CrowAi
@@ -59,7 +63,8 @@ CostEstimate estimateAssistCost(
     est.currency = QStringLiteral("USD");
 
     if (pid.isEmpty() || pid == QLatin1String("local") || pid == QLatin1String("ollama")
-        || pid == QLatin1String("comfyui") || pid == QLatin1String("onnx")) {
+        || pid == QLatin1String("comfyui") || pid == QLatin1String("onnx")
+        || pid == QLatin1String("hunyuan3d") || pid == QLatin1String("trellis")) {
         est.isLocalFree = true;
         est.estimatedCents = 0;
         est.modelName = QStringLiteral("Local Hardware (DirectML / Offline)");
@@ -91,6 +96,99 @@ CostEstimate estimateAssistCost(
     return est;
 }
 
+QJsonObject buildGradioQueueJoinPayload(
+    const QString &prompt,
+    const QString &imageDataUri,
+    int fnIndex)
+{
+    QJsonArray data;
+    if (imageDataUri.isEmpty()) {
+        data.append(prompt);
+    } else {
+        // Gradio 6 Image inputs require an ImageData dict whose url is the base64
+        // data URI (verified live against gradio 6.34 + Hunyuan3D-2mini turbo).
+        data.append(QJsonObject{
+            {QStringLiteral("path"), QJsonValue::Null},
+            {QStringLiteral("url"), imageDataUri},
+            {QStringLiteral("meta"), QJsonObject{{QStringLiteral("_type"), QStringLiteral("gradio.FileData")}}}
+        });
+        data.append(prompt);
+    }
+    return QJsonObject{
+        {QStringLiteral("data"), data},
+        {QStringLiteral("fn_index"), fnIndex}
+    };
+}
+
+namespace
+{
+void appendGlbIfMatch(const QJsonValue &value, QStringList &out)
+{
+    if (!value.isString()) return;
+    const QString url = value.toString().trimmed();
+    if (url.toLower().endsWith(QLatin1String(".glb")) && !out.contains(url)) {
+        out.append(url);
+    }
+}
+
+void collectGlbUrls(const QJsonValue &value, QStringList &out)
+{
+    if (value.isObject()) {
+        const QJsonObject obj = value.toObject();
+        /* Prefer the served "url" over a raw server-side "path" (Gradio FileData has both). */
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.key() == QLatin1String("url")) appendGlbIfMatch(it.value(), out);
+        }
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.key() == QLatin1String("path")) appendGlbIfMatch(it.value(), out);
+        }
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            collectGlbUrls(it.value(), out);
+        }
+    } else if (value.isArray()) {
+        for (const QJsonValue &child : value.toArray()) {
+            collectGlbUrls(child, out);
+        }
+    }
+}
+} // namespace
+
+QStringList extractGradioGlbUrls(const QJsonObject &queueJson)
+{
+    QStringList urls;
+    collectGlbUrls(QJsonValue(queueJson), urls);
+    return urls;
+}
+
+QString resolveGradioDownloadUrl(const QString &endpointUrl, const QString &rawUrlOrPath)
+{
+    QString ep = endpointUrl.trimmed();
+    while (ep.endsWith(QLatin1Char('/'))) ep.chop(1);
+    const QString raw = rawUrlOrPath.trimmed();
+    if (raw.isEmpty()) return {};
+    if (raw.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+        || raw.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
+        return raw;
+    }
+    if (raw.startsWith(QLatin1String("/gradio_api/"), Qt::CaseInsensitive)) {
+        return ep + raw;
+    }
+    const bool isWinDrive = raw.size() >= 3
+        && raw[0].isLetter()
+        && raw[1] == QLatin1Char(':')
+        && (raw[2] == QLatin1Char('\\') || raw[2] == QLatin1Char('/'));
+    const bool isUnc = raw.startsWith(QLatin1String("\\\\"));
+    if (isWinDrive || isUnc) {
+        QString norm = raw;
+        norm.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        return ep + QStringLiteral("/gradio_api/file=") + QString::fromUtf8(QUrl::toPercentEncoding(norm, "/:"));
+    }
+    if (raw.startsWith(QLatin1Char('/'))) {
+        return ep + QStringLiteral("/gradio_api/file=") + QString::fromUtf8(QUrl::toPercentEncoding(raw, "/"));
+    }
+    return ep + QLatin1Char('/') + raw;
+}
+
 /* ==================== LocalGatewayClient ==================== */
 
 LocalGatewayClient::LocalGatewayClient(QObject *parent)
@@ -110,13 +208,15 @@ LocalGatewayClient::~LocalGatewayClient()
 void LocalGatewayClient::reserveCredits(const QString &jobId, int /*amountCents*/, const QString & /*currency*/, const QString & /*idempotencyKey*/)
 {
     auto st = m_state;
-    QMetaObject::invokeMethod(this, [st, jobId]() {
+    auto fire = [st, jobId]() {
         QMutexLocker lock(&st->mutex);
         if (st->destroyed || !st->owner) return;
         auto *owner = st->owner;
         lock.unlock();
         Q_EMIT owner->creditsReserved(jobId, true, QString());
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread()) fire();
+    else QMetaObject::invokeMethod(this, fire, Qt::QueuedConnection);
 }
 
 void LocalGatewayClient::dispatchJob(
@@ -138,7 +238,7 @@ void LocalGatewayClient::dispatchJob(
                     st->idempotencyFollowers[idempotencyKey].append(jobId);
                 }
                 if (st->owner) {
-                    QMetaObject::invokeMethod(st->owner, [st, jobId, cached]() {
+                    auto fire = [st, jobId, cached]() {
                         LocalGatewayClient *owner = nullptr;
                         {
                             QMutexLocker lk(&st->mutex);
@@ -152,7 +252,9 @@ void LocalGatewayClient::dispatchJob(
                             }
                             Q_EMIT owner->jobReconciled(jobId, cached.status, cached.error);
                         }
-                    }, Qt::QueuedConnection);
+                    };
+                    if (QThread::currentThread() == thread()) fire();
+                    else QMetaObject::invokeMethod(this, fire, Qt::QueuedConnection);
                 }
                 return;
             }
@@ -163,7 +265,7 @@ void LocalGatewayClient::dispatchJob(
         st->jobs.insert(jobId, JobState{});
     }
 
-    QMetaObject::invokeMethod(this, [st, jobId]() {
+    auto fireDispatched = [st, jobId]() {
         LocalGatewayClient *owner = nullptr;
         {
             QMutexLocker lk(&st->mutex);
@@ -171,7 +273,9 @@ void LocalGatewayClient::dispatchJob(
             owner = st->owner;
         }
         Q_EMIT owner->jobDispatched(jobId, true, QString());
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread()) fireDispatched();
+    else QMetaObject::invokeMethod(this, fireDispatched, Qt::QueuedConnection);
 
     const QString prefModel = m_preferredLlmModel;
     const QString blobsRoot = m_blobsRoot;
@@ -218,6 +322,183 @@ void LocalGatewayClient::dispatchJob(
             } else {
                 done.status = QStringLiteral("Failed");
                 done.error = dir.errorMessage;
+            }
+        } else if (tt.contains(QLatin1String("prop_to_3d")) || tt.contains(QLatin1String("glb"))) {
+            /* Local text/image-to-3D via a Gradio server (Hunyuan3D / TRELLIS).
+             * Protocol: POST /gradio_api/queue/join -> session_hash, then poll
+             * GET /gradio_api/queue/data until a .glb url appears. Gradio
+             * fn_index and data order are deployment-specific; payload keys
+             * gradioData (array) and fnIndex (int) override the defaults. */
+            const QString provider = payload.value(QStringLiteral("providerId"))
+                .toString(QStringLiteral("hunyuan3d")).trimmed().toLower();
+            if (provider != QLatin1String("hunyuan3d") && provider != QLatin1String("trellis")) {
+                done.status = QStringLiteral("Failed");
+                done.error = QStringLiteral("Unsupported local prop provider: %1").arg(provider);
+            } else {
+                QString endpoint = payload.value(QStringLiteral("endpointUrl")).toString().trimmed();
+                if (endpoint.isEmpty()) {
+                    endpoint = (provider == QLatin1String("trellis"))
+                        ? QStringLiteral("http://127.0.0.1:7861")
+                        : QStringLiteral("http://127.0.0.1:7860");
+                }
+                while (endpoint.endsWith(QLatin1Char('/'))) endpoint.chop(1);
+                const int fnIndex = payload.value(QStringLiteral("fnIndex")).toInt(0);
+
+                QJsonArray joinData;
+                const QJsonValue gradioData = payload.value(QStringLiteral("gradioData"));
+                if (gradioData.isArray()) {
+                    joinData = gradioData.toArray();
+                } else {
+                    QString imageDataUri;
+                    const QString inputPath = payload.value(QStringLiteral("inputImagePath")).toString();
+                    if (!inputPath.isEmpty()) {
+                        QFile inFile(inputPath);
+                        if (inFile.open(QIODevice::ReadOnly)) {
+                            const QByteArray bytes = inFile.readAll();
+                            if (!bytes.isEmpty()) {
+                                imageDataUri = QStringLiteral("data:image/png;base64,")
+                                    + QString::fromLatin1(bytes.toBase64());
+                            }
+                        }
+                    }
+                    const QString prompt = payload.value(QStringLiteral("prompt")).toString(summary);
+                    joinData = buildGradioQueueJoinPayload(prompt, imageDataUri, fnIndex)
+                        .value(QStringLiteral("data")).toArray();
+                }
+
+                /* Client-generated session_hash is the Gradio 3/4/5 contract; the
+                 * join response only carries event_id in newer versions. */
+                const QString sessionHash = QUuid::createUuid()
+                    .toString(QUuid::WithoutBraces).remove(QLatin1Char('-')).left(11);
+                const QJsonObject joinObj{
+                    {QStringLiteral("data"), joinData},
+                    {QStringLiteral("fn_index"), fnIndex},
+                    {QStringLiteral("session_hash"), sessionHash}
+                };
+                const HttpResponse joinResp = LocalHttpClient::postJson(
+                    endpoint + QStringLiteral("/gradio_api/queue/join"), joinObj, 120000);
+
+                if (!joinResp.ok || joinResp.statusCode >= 400) {
+                    done.status = QStringLiteral("Failed");
+                    done.error = QStringLiteral("Local 3D server join failed at %1: %2")
+                        .arg(endpoint, joinResp.error.isEmpty()
+                            ? QStringLiteral("HTTP %1").arg(joinResp.statusCode)
+                            : joinResp.error);
+                } else {
+                    QString glbUrl;
+                    QString pollFailure;
+                    const QString pollUrl = endpoint
+                        + QStringLiteral("/gradio_api/queue/data?session_hash=") + sessionHash;
+                    /* /queue/data is a single SSE stream that stays open until the job emits
+                     * process_completed (Hunyuan3D jobs can take minutes), so read it with a long
+                     * timeout instead of many short polls. */
+                    for (int attempt = 0; attempt < 2 && glbUrl.isEmpty(); ++attempt) {
+                        const HttpResponse pollResp = LocalHttpClient::get(pollUrl, 180000);
+                        if (!pollResp.ok) {
+                            pollFailure = pollResp.error;
+                            continue;
+                        }
+                        const QString text = QString::fromUtf8(pollResp.body);
+                        bool completed = false;
+                        const QStringList lines = text.split(QLatin1Char('\n'));
+                        for (const QString &line : lines) {
+                            const QString trimmedLine = line.trimmed();
+                            if (!trimmedLine.startsWith(QLatin1String("data:"))) continue;
+                            const QJsonDocument eventDoc = QJsonDocument::fromJson(
+                                trimmedLine.mid(5).trimmed().toUtf8());
+                            if (!eventDoc.isObject()) continue;
+                            const QJsonObject eventObj = eventDoc.object();
+                            const QStringList urls = extractGradioGlbUrls(eventObj);
+                            if (!urls.isEmpty()) {
+                                glbUrl = urls.first();
+                                break;
+                            }
+                            if (eventObj.value(QStringLiteral("msg")).toString()
+                                == QLatin1String("process_completed")) {
+                                completed = true;
+                                break;
+                            }
+                        }
+                        if (glbUrl.isEmpty() && !completed) {
+                            const QJsonDocument wholeDoc = QJsonDocument::fromJson(text.toUtf8());
+                            if (wholeDoc.isObject()) {
+                                const QStringList urls = extractGradioGlbUrls(wholeDoc.object());
+                                if (!urls.isEmpty()) glbUrl = urls.first();
+                            }
+                        }
+                        if (completed) break;
+                    }
+
+                    if (glbUrl.isEmpty()) {
+                        done.status = QStringLiteral("Failed");
+                        done.error = QStringLiteral(
+                            "Timed out waiting for %1 to produce a .glb at %2.")
+                            .arg(provider, endpoint);
+                        if (!pollFailure.isEmpty()) {
+                            done.error += QStringLiteral(" Last transport error: %1").arg(pollFailure);
+                        }
+                    } else {
+                        const QString resolvedUrl = resolveGradioDownloadUrl(endpoint, glbUrl);
+
+                        /* Destination must not pre-exist: MoveFileExW(REPLACE_EXISTING) fails with
+                         * ACCESS_DENIED on a file previously created by QTemporaryFile. */
+                        const QString tmpPath = QDir::tempPath()
+                            + QStringLiteral("/crow_prop_%1.glb").arg(
+                                QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')).left(12));
+                        QByteArray glbBytes;
+                        QString downloadError;
+                        if (LocalHttpClient::downloadFile(resolvedUrl, tmpPath, &downloadError, 120000)) {
+                            QFile glbFile(tmpPath);
+                            if (glbFile.open(QIODevice::ReadOnly)) {
+                                glbBytes = glbFile.readAll();
+                            }
+                            glbFile.close();
+                            QFile::remove(tmpPath);
+                        }
+
+                        if (glbBytes.isEmpty()) {
+                            done.status = QStringLiteral("Failed");
+                            done.error = downloadError.isEmpty()
+                                ? QStringLiteral("Decoded prop_to_3d GLB payload was empty.")
+                                : QStringLiteral("Failed downloading prop GLB: %1").arg(downloadError);
+                        } else {
+                            const QString sha = QString::fromLatin1(
+                                QCryptographicHash::hash(glbBytes, QCryptographicHash::Sha256).toHex().left(16));
+                            const QString effectiveBlobsRoot = blobsRoot.isEmpty()
+                                ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs"))
+                                : blobsRoot;
+                            QDir().mkpath(effectiveBlobsRoot);
+                            const QString relBlob = QStringLiteral("blobs/ai_prop_") + sha + QStringLiteral(".glb");
+                            const QString savedPath = QDir(effectiveBlobsRoot).filePath(QStringLiteral("ai_prop_") + sha + QStringLiteral(".glb"));
+                            QSaveFile saveFile(savedPath);
+                            bool saved = false;
+                            if (saveFile.open(QIODevice::WriteOnly)) {
+                                saveFile.write(glbBytes);
+                                saved = saveFile.commit();
+                            }
+                            if (!saved) {
+                                done.status = QStringLiteral("Failed");
+                                done.error = QStringLiteral("Failed saving decoded prop_to_3d GLB to blobs/.");
+                            } else {
+                                done.status = QStringLiteral("Succeeded");
+                                done.resultPayload = QJsonObject{
+                                    {QStringLiteral("taskType"), QStringLiteral("prop_to_3d_glb")},
+                                    {QStringLiteral("backend"), provider},
+                                    {QStringLiteral("savedGlbPath"), savedPath},
+                                    {QStringLiteral("relativeBlobPath"), relBlob},
+                                    {QStringLiteral("glbSha256"), sha},
+                                    {QStringLiteral("glbByteSize"), static_cast<qint64>(glbBytes.size())},
+                                    {QStringLiteral("autoStage"), payload.value(QStringLiteral("autoStage")).toBool(true)},
+                                    {QStringLiteral("socketBone"), payload.value(QStringLiteral("socketBone")).toString(QStringLiteral("floor"))},
+                                    {QStringLiteral("prompt"), payload.value(QStringLiteral("prompt")).toString(summary)},
+                                    {QStringLiteral("creditNote"), QStringLiteral("Local free ($0.00)")},
+                                    {QStringLiteral("provenanceKind"), QStringLiteral("art_ai")},
+                                    {QStringLiteral("provenanceTag"), QStringLiteral("local_") + provider}
+                                };
+                            }
+                        }
+                    }
+                }
             }
         } else {
             /* image_finish_conditioned: load conditioned input PNG + verify Edge IoU >= threshold */
@@ -323,7 +604,7 @@ void LocalGatewayClient::reconcileJob(const QString &jobId)
             found = true;
         }
     }
-    QMetaObject::invokeMethod(this, [st, jobId, js, found]() {
+    auto fire = [st, jobId, js, found]() {
         LocalGatewayClient *owner = nullptr;
         {
             QMutexLocker lk(&st->mutex);
@@ -338,7 +619,9 @@ void LocalGatewayClient::reconcileJob(const QString &jobId)
         } else {
             Q_EMIT owner->jobReconciled(jobId, QStringLiteral("Running"), QString());
         }
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread()) fire();
+    else QMetaObject::invokeMethod(this, fire, Qt::QueuedConnection);
 }
 
 void LocalGatewayClient::cancelJob(const QString &jobId)
@@ -349,7 +632,7 @@ void LocalGatewayClient::cancelJob(const QString &jobId)
         st->jobs[jobId].cancelled = true;
         st->jobs[jobId].status = QStringLiteral("Cancelled");
     }
-    QMetaObject::invokeMethod(this, [st, jobId]() {
+    auto fire = [st, jobId]() {
         LocalGatewayClient *owner = nullptr;
         {
             QMutexLocker lk(&st->mutex);
@@ -357,13 +640,15 @@ void LocalGatewayClient::cancelJob(const QString &jobId)
             owner = st->owner;
         }
         Q_EMIT owner->jobCancelled(jobId, true, QString());
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread()) fire();
+    else QMetaObject::invokeMethod(this, fire, Qt::QueuedConnection);
 }
 
 void LocalGatewayClient::refundCredits(const QString &jobId)
 {
     auto st = m_state;
-    QMetaObject::invokeMethod(this, [st, jobId]() {
+    auto fire = [st, jobId]() {
         LocalGatewayClient *owner = nullptr;
         {
             QMutexLocker lk(&st->mutex);
@@ -371,7 +656,9 @@ void LocalGatewayClient::refundCredits(const QString &jobId)
             owner = st->owner;
         }
         Q_EMIT owner->creditsRefunded(jobId, true, QString());
-    }, Qt::QueuedConnection);
+    };
+    if (QThread::currentThread() == thread()) fire();
+    else QMetaObject::invokeMethod(this, fire, Qt::QueuedConnection);
 }
 
 /* ==================== HttpByokGatewayClient ==================== */

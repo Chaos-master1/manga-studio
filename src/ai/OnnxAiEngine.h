@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QList>
 #include <QString>
+#include <QVector>
 #include <array>
 
 namespace CrowAi
@@ -86,6 +87,17 @@ public:
     static int downloadAllMissingModels(QString *errorOut = nullptr);
 
     static PoseEstimationResult estimatePoseFromImage(const QImage &photo);
+    /* Decode a COCO-WholeBody 133-point vector (133*3 floats, x/y/score in image-normalized
+     * coordinates) into WholeBody133Keypoints: body 0..16, leftHand 91..111, rightHand 112..132.
+     * Face points (23..90) are intentionally not exposed to the solver: KalidoPoseSolver expects
+     * dlib-68 ordering, which differs from COCO face ordering, so hasFace stays false here.
+     * Pure function (no IO) so it is unit-testable without model weights. */
+    static bool decodeCocoWholeBody133(const QVector<float> &normalized133, WholeBody133Keypoints &out);
+    /* Run the DWPose whole-body ONNX model (dwpose_wholebody registry entry) on a photo.
+     * The same 133-point contract accepts a future RTMW3D model swapped in via the registry.
+     * Returns false with errorOut set when weights are missing or inference fails. */
+    static bool estimateWholeBodyKeypoints(const QImage &photo, WholeBody133Keypoints &out,
+                                           QString &providerOut, QString &errorOut);
     static WholeBodySolveResult estimateWholeBodyPose(const QImage &photo);
     static NeuralImageResult colorizeMangaPanel(
         const QImage &bwPanel,

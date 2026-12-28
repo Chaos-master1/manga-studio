@@ -21,15 +21,12 @@
 #include <QJsonArray>
 #include <QMimeData>
 #include <QPainterPath>
-#include "Panel3DManager.h"
-#include "../render3d/PoseEngine.h"
 #include "AssistGatewayClient.h"
 #include "MockAssistBroker.h"
 #include "drawing/StrokeEngine.h"
 #include "provider/ProviderTypes.h"
 
 #include <QDateTime>
-#include <QDir>
 #include <QtGlobal>
 #include <QUuid>
 
@@ -583,13 +580,28 @@ void StudioSession::restoreSnapshot(const SessionSnapshot &snapshot)
     }
 }
 
+void StudioSession::upgradeLastDeltaSnapshotToFull()
+{
+    if (m_undoStack.isEmpty() || !m_undoStack.last().isPageDelta) {
+        return;
+    }
+    const SessionSnapshot old = m_undoStack.last();
+    SessionSnapshot full = currentSnapshot();
+    if (old.deltaPageIndex >= 0 && old.deltaPageIndex < full.document.pages.size()) {
+        full.document.pages.detach();
+        full.document.pages[old.deltaPageIndex] = old.deltaPage;
+    }
+    full.activePageIndex = old.activePageIndex;
+    full.activePanelIndex = old.activePanelIndex;
+    full.activeBalloonIndex = old.activeBalloonIndex;
+    full.activeObjectIndex = old.activeObjectIndex;
+    m_undoStack.last() = std::move(full);
+}
+
 void StudioSession::pushUndoSnapshot()
 {
     if (m_undoGestureDepth > 0 && m_gestureSnapshotTaken) {
-        /* Upgrade active page-delta snapshot to full-document snapshot when a gesture touches doc-level state */
-        if (!m_undoStack.isEmpty() && m_undoStack.last().isPageDelta) {
-            m_undoStack.last() = currentSnapshot();
-        }
+        upgradeLastDeltaSnapshotToFull();
         return;
     }
     m_undoStack.append(currentSnapshot());
@@ -605,10 +617,11 @@ void StudioSession::pushUndoSnapshot()
 void StudioSession::pushPageDeltaUndo(int pageIndex)
 {
     if (m_undoGestureDepth > 0 && m_gestureSnapshotTaken) {
-        /* Upgrade active page-delta snapshot to full-document snapshot when a gesture touches doc-level state */
-        if (!m_undoStack.isEmpty() && m_undoStack.last().isPageDelta) {
-            m_undoStack.last() = currentSnapshot();
+        if (!m_undoStack.isEmpty() && m_undoStack.last().isPageDelta
+            && m_undoStack.last().deltaPageIndex == pageIndex) {
+            return;
         }
+        upgradeLastDeltaSnapshotToFull();
         return;
     }
     m_undoStack.append(currentPageDeltaSnapshot(pageIndex));
@@ -1095,8 +1108,8 @@ void StudioSession::setLayerVisibility(int layerIndex, bool visible)
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size() || p->layers[layerIndex].visible == visible) {
         return;
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].visible = visible;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].visible = visible;
     });
     Q_EMIT documentChanged();
 }
@@ -1111,8 +1124,8 @@ void StudioSession::setLayerOpacity(int layerIndex, qreal opacity)
     if (qFuzzyCompare(p->layers[layerIndex].opacity, opacity)) {
         return;
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].opacity = opacity;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].opacity = opacity;
     });
     Q_EMIT documentChanged();
 }
@@ -1123,8 +1136,8 @@ void StudioSession::setLayerBlendMode(int layerIndex, LayerBlendMode mode)
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size() || p->layers[layerIndex].blendMode == mode) {
         return;
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].blendMode = mode;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].blendMode = mode;
     });
     Q_EMIT documentChanged();
 }
@@ -1135,8 +1148,8 @@ void StudioSession::setLayerLocked(int layerIndex, bool locked)
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size() || p->layers[layerIndex].locked == locked) {
         return;
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].locked = locked;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].locked = locked;
     });
     Q_EMIT documentChanged();
 }
@@ -1147,8 +1160,7 @@ void StudioSession::moveLayer(int fromIndex, int toIndex)
     if (!p || fromIndex < 0 || fromIndex >= p->layers.size() || toIndex < 0 || toIndex >= p->layers.size() || fromIndex == toIndex) {
         return;
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PageNode &page = doc.pages[m_activePageIndex];
+    mutateActivePageWithDeltaUndo([&](PageNode &page) {
         LayerNode l = page.layers.takeAt(fromIndex);
         page.layers.insert(toIndex, l);
     });
@@ -1254,8 +1266,8 @@ void StudioSession::setLayerClipped(int layerIndex, bool clipped)
 {
     const PageNode *p = activePage();
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size() || p->layers[layerIndex].clipped == clipped) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].clipped = clipped;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].clipped = clipped;
     });
     Q_EMIT documentChanged();
 }
@@ -1264,8 +1276,8 @@ void StudioSession::setLayerLockTransparency(int layerIndex, bool locked)
 {
     const PageNode *p = activePage();
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size() || p->layers[layerIndex].lockTransparency == locked) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].lockTransparency = locked;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].lockTransparency = locked;
     });
     Q_EMIT documentChanged();
 }
@@ -1288,8 +1300,8 @@ void StudioSession::assignLayerToGroup(int layerIndex, const QString &groupId)
     const PageNode *p = activePage();
     if (!p || layerIndex < 0 || layerIndex >= p->layers.size()) return;
     if (p->layers[layerIndex].layerGroupId == groupId) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].layerGroupId = groupId;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].layerGroupId = groupId;
     });
     Q_EMIT documentChanged();
 }
@@ -1298,8 +1310,8 @@ void StudioSession::setLayerGroupVisibility(const QString &groupId, bool visible
 {
     const PageNode *p = activePage();
     if (!p || groupId.isEmpty()) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        for (LayerGroup &g : doc.pages[m_activePageIndex].layerGroups) {
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        for (LayerGroup &g : pgRef.layerGroups) {
             if (g.id == groupId) {
                 g.visible = visible;
                 break;
@@ -1314,8 +1326,8 @@ void StudioSession::setLayerGroupOpacity(const QString &groupId, qreal opacity)
     const PageNode *p = activePage();
     if (!p || groupId.isEmpty()) return;
     const qreal clamped = qBound(0.0, opacity, 1.0);
-    mutateWithUndo([&](ProjectDocument &doc) {
-        for (LayerGroup &g : doc.pages[m_activePageIndex].layerGroups) {
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        for (LayerGroup &g : pgRef.layerGroups) {
             if (g.id == groupId) {
                 g.opacity = clamped;
                 break;
@@ -1371,8 +1383,8 @@ bool StudioSession::paintLayerMaskStroke(
             return false;
         }
     }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].layers[layerIndex].maskBlobId = blobName;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.layers[layerIndex].maskBlobId = blobName;
     });
     Q_EMIT documentChanged();
     return true;
@@ -2213,8 +2225,8 @@ void StudioSession::resizeSelectedPanelTo(const QRectF &normalizedRect)
     if (!p || m_activePanelIndex < 0 || m_activePanelIndex >= p->panels.size()) return;
     const QRectF resized = clampRectToBounds(normalizedRect, QRectF(0.02, 0.02, 0.96, 0.96), 0.05, 0.05);
     if (p->panels[m_activePanelIndex].normalizedRect == resized) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].panels[m_activePanelIndex].normalizedRect = resized;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.panels[m_activePanelIndex].normalizedRect = resized;
     });
     Q_EMIT documentChanged();
 }
@@ -2236,8 +2248,8 @@ void StudioSession::resizeSelectedBalloonTo(const QRectF &normalizedRect)
     const qreal tailY = qBound(pn.normalizedRect.top(), oldTail.y(), pn.normalizedRect.bottom());
     const QPointF newTail(tailX, tailY);
     if (pn.balloons[m_activeBalloonIndex].normalizedRect == resized && oldTail == newTail) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        SpeechBalloonNode &b = doc.pages[m_activePageIndex].panels[m_activePanelIndex].balloons[m_activeBalloonIndex];
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        SpeechBalloonNode &b = pgRef.panels[m_activePanelIndex].balloons[m_activeBalloonIndex];
         b.normalizedRect = resized;
         b.tailAnchor = newTail;
     });
@@ -2257,8 +2269,8 @@ void StudioSession::resizeSelectedObjectTo(const QRectF &normalizedRect)
     if (m_activeObjectIndex < 0 || m_activeObjectIndex >= pn.objects.size()) return;
     const QRectF resized = clampRectToBounds(normalizedRect, pn.normalizedRect, 0.04, 0.03, 0.01);
     if (pn.objects[m_activeObjectIndex].normalizedRect == resized) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].panels[m_activePanelIndex].objects[m_activeObjectIndex].normalizedRect = resized;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.panels[m_activePanelIndex].objects[m_activeObjectIndex].normalizedRect = resized;
     });
     Q_EMIT documentChanged();
 }
@@ -2284,8 +2296,8 @@ void StudioSession::moveSelectedBalloonTailTo(const QPointF &normalizedPoint)
         qBound(pn.normalizedRect.left(), normalizedPoint.x(), pn.normalizedRect.right()),
         qBound(pn.normalizedRect.top(), normalizedPoint.y(), pn.normalizedRect.bottom()));
     if (pn.balloons[m_activeBalloonIndex].tailAnchor == movedTail) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].panels[m_activePanelIndex].balloons[m_activeBalloonIndex].tailAnchor = movedTail;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.panels[m_activePanelIndex].balloons[m_activeBalloonIndex].tailAnchor = movedTail;
     });
     Q_EMIT documentChanged();
 }
@@ -2347,8 +2359,8 @@ void StudioSession::moveSelectedObjectBy(const QPointF &delta)
     moved.moveLeft(qBound(minX, moved.left(), maxX));
     moved.moveTop(qBound(minY, moved.top(), maxY));
     if (moved == pn.objects[m_activeObjectIndex].normalizedRect) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[m_activePageIndex].panels[m_activePanelIndex].objects[m_activeObjectIndex].normalizedRect = moved;
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        pgRef.panels[m_activePanelIndex].objects[m_activeObjectIndex].normalizedRect = moved;
     });
     Q_EMIT documentChanged();
 }
@@ -2378,8 +2390,8 @@ void StudioSession::moveSelectedBalloonBy(const QPointF &delta)
     const QPointF clampedTail(
         qBound(pn.normalizedRect.left(), movedTail.x(), pn.normalizedRect.right()),
         qBound(pn.normalizedRect.top(), movedTail.y(), pn.normalizedRect.bottom()));
-    mutateWithUndo([&](ProjectDocument &doc) {
-        SpeechBalloonNode &b = doc.pages[m_activePageIndex].panels[m_activePanelIndex].balloons[m_activeBalloonIndex];
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        SpeechBalloonNode &b = pgRef.panels[m_activePanelIndex].balloons[m_activeBalloonIndex];
         b.normalizedRect = moved;
         b.tailAnchor = clampedTail;
     });
@@ -2770,9 +2782,15 @@ int StudioSession::simplifyStroke(int pageIndex, int panelIndex, int strokeIndex
     const StrokeNode reduced = StrokeEngine::simplifyStroke(original, tolerance);
     const int removed = original.points.size() - reduced.points.size();
     if (removed <= 0) return 0;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pageIndex].panels[panelIndex].strokes[strokeIndex] = reduced;
-    });
+    if (pageIndex == m_activePageIndex) {
+        mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+            pgRef.panels[panelIndex].strokes[strokeIndex] = reduced;
+        });
+    } else {
+        mutateWithUndo([&](ProjectDocument &doc) {
+            doc.pages[pageIndex].panels[panelIndex].strokes[strokeIndex] = reduced;
+        });
+    }
     Q_EMIT documentChanged();
     return removed;
 }
@@ -3471,8 +3489,8 @@ bool StudioSession::adjustStrokeWidth(int panelIndex, int strokeIndex, qreal new
     if (strokeIndex < 0 || strokeIndex >= pn.strokes.size()) return false;
     if (isLayerLockedForItem(*pg, pn.strokes[strokeIndex].layerId, pn.strokes[strokeIndex].layerName)) return false;
     const qreal clampedMm = qBound(0.05, newWidthMm, 25.0);
-    mutateWithUndo([&](ProjectDocument &doc) {
-        StrokeNode &st = doc.pages[m_activePageIndex].panels[panelIndex].strokes[strokeIndex];
+    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
+        StrokeNode &st = pgRef.panels[panelIndex].strokes[strokeIndex];
         st.widthMm = clampedMm;
         st.baseWidth = qMax(0.5, clampedMm * 5.0);
     });
@@ -4586,1851 +4604,4 @@ TextStyle StudioSession::saveCurrentTextStyleAsCustom(const QString &name, const
         }
     }
     return saved;
-}
-
-void StudioSession::attachCastLibrary(CastLibrary *library)
-{
-    m_castLibrary = library;
-}
-
-int StudioSession::activeCharacterIndex() const
-{
-    return m_activeCharacterIndex;
-}
-
-const CharacterCard *StudioSession::activeCharacter() const
-{
-    if (m_activeCharacterIndex < 0 || m_activeCharacterIndex >= m_document.cast.size())
-        return nullptr;
-    return &m_document.cast[m_activeCharacterIndex];
-}
-
-CharacterCard *StudioSession::activeCharacter()
-{
-    if (m_activeCharacterIndex < 0 || m_activeCharacterIndex >= m_document.cast.size())
-        return nullptr;
-    return &m_document.cast[m_activeCharacterIndex];
-}
-
-void StudioSession::selectCharacter(int index)
-{
-    if (index < -1 || index >= m_document.cast.size()) {
-        m_activeCharacterIndex = -1;
-    } else {
-        m_activeCharacterIndex = index;
-    }
-    Q_EMIT documentChanged();
-}
-
-int StudioSession::addBlankCharacter(const QString &name, const QString &role)
-{
-    pushUndoSnapshot();
-    CharacterCard c;
-    c.id = QString("char-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_document.cast.size() + 1);
-    c.name = name;
-    c.role = role;
-    c.approvalState = CharacterApprovalState::Concept;
-    c.currentVersion = 1;
-    c.createdAt = QDateTime::currentDateTime();
-    c.updatedAt = c.createdAt;
-    c.source = QStringLiteral("User");
-    m_document.cast.append(c);
-    m_activeCharacterIndex = m_document.cast.size() - 1;
-    Q_EMIT documentChanged();
-    return m_activeCharacterIndex;
-}
-
-int StudioSession::addCharacterFromLibrary(const QString &libraryId)
-{
-    if (!m_castLibrary) {
-        Q_EMIT characterApprovalRejected(CharacterApprovalState::Concept,
-            QStringLiteral("Cast library not attached."));
-        return -1;
-    }
-    const CastLibraryEntry *entry = m_castLibrary->byId(libraryId);
-    if (!entry) {
-        Q_EMIT characterApprovalRejected(CharacterApprovalState::Concept,
-            QStringLiteral("Library entry not found: %1").arg(libraryId));
-        return -1;
-    }
-    pushUndoSnapshot();
-    CharacterCard c;
-    c.id = QString("char-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_document.cast.size() + 1);
-    c.name = entry->name;
-    c.role = entry->role;
-    c.conceptText = entry->conceptText;
-    c.structuredPromptText = entry->structuredPromptText;
-    c.negativePromptText = entry->negativePromptText;
-    c.approvalState = CharacterApprovalState::Concept;
-    c.currentVersion = 1;
-    c.referenceImageRefs = entry->defaultReferenceImageHints;
-    c.styleAnchors = entry->defaultStyleAnchors;
-    c.createdAt = QDateTime::currentDateTime();
-    c.updatedAt = c.createdAt;
-    c.source = QStringLiteral("Library");
-    c.tags = entry->tags.join(", ");
-    m_document.cast.append(c);
-    m_activeCharacterIndex = m_document.cast.size() - 1;
-    Q_EMIT documentChanged();
-    return m_activeCharacterIndex;
-}
-
-bool StudioSession::removeCharacter(int index)
-{
-    if (index < 0 || index >= m_document.cast.size()) return false;
-    pushUndoSnapshot();
-    m_document.cast.removeAt(index);
-    if (m_activeCharacterIndex == index) m_activeCharacterIndex = -1;
-    else if (m_activeCharacterIndex > index) --m_activeCharacterIndex;
-    Q_EMIT documentChanged();
-    return true;
-}
-
-void StudioSession::setActiveCharacterName(const QString &name)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->name == name) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].name = name;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterRole(const QString &role)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->role == role) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].role = role;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterConceptText(const QString &text)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->conceptText == text) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].conceptText = text;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterStructuredPrompt(const QString &text)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->structuredPromptText == text) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].structuredPromptText = text;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterNegativePrompt(const QString &text)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->negativePromptText == text) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].negativePromptText = text;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterReferenceImageRefs(const QStringList &refs)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->referenceImageRefs == refs) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].referenceImageRefs = refs;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveCharacterStyleAnchors(const QStringList &anchors)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || cur->styleAnchors == anchors) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].styleAnchors = anchors;
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::addActiveCharacterReferenceImageRef(const QString &ref)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || ref.isEmpty()) return;
-    if (cur->referenceImageRefs.contains(ref)) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].referenceImageRefs.append(ref);
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::removeActiveCharacterReferenceImageRef(const QString &ref)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || ref.isEmpty()) return;
-    if (!cur->referenceImageRefs.contains(ref)) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].referenceImageRefs.removeAll(ref);
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::addActiveCharacterStyleAnchor(const QString &anchor)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || anchor.isEmpty()) return;
-    if (cur->styleAnchors.contains(anchor)) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].styleAnchors.append(anchor);
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::removeActiveCharacterStyleAnchor(const QString &anchor)
-{
-    const CharacterCard *cur = activeCharacter();
-    if (!cur || anchor.isEmpty()) return;
-    if (!cur->styleAnchors.contains(anchor)) return;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.cast[idx].styleAnchors.removeAll(anchor);
-        doc.cast[idx].updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-}
-
-bool StudioSession::transitionActiveCharacterTo(CharacterApprovalState target, const QString &lockNotes, const QString &approvedBy)
-{
-    const CharacterCard *c0 = activeCharacter();
-    if (!c0) {
-        Q_EMIT characterApprovalRejected(target, QStringLiteral("No active character."));
-        return false;
-    }
-    const CharacterApprovalState current = c0->approvalState;
-    if (current == target) return true;
-
-    auto reject = [this, target](const QString &reason) {
-        Q_EMIT characterApprovalRejected(target, reason);
-        return false;
-    };
-
-    if (current == CharacterApprovalState::Concept && target == CharacterApprovalState::Draft) {
-    } else if (current == CharacterApprovalState::Draft && target == CharacterApprovalState::Approved) {
-        if (c0->structuredPromptText.trimmed().isEmpty()) return reject(QStringLiteral("Approval requires non-empty structured prompt."));
-    } else if (current == CharacterApprovalState::Approved && target == CharacterApprovalState::Locked) {
-        if (lockNotes.trimmed().isEmpty()) return reject(QStringLiteral("Lock requires non-empty lock notes."));
-    } else if (current == CharacterApprovalState::Approved && target == CharacterApprovalState::Draft) {
-    } else if (current == CharacterApprovalState::Locked && target == CharacterApprovalState::Approved) {
-    } else {
-        return reject(QStringLiteral("Invalid transition: %1 -> %2").arg(characterApprovalStateName(current)).arg(characterApprovalStateName(target)));
-    }
-
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CharacterCard &c = doc.cast[idx];
-        if (current == CharacterApprovalState::Locked && target == CharacterApprovalState::Approved) {
-            CharacterVersion snapshot;
-            snapshot.id = QString("%1-v%2").arg(c.id).arg(c.currentVersion);
-            snapshot.version = c.currentVersion;
-            snapshot.conceptText = c.conceptText;
-            snapshot.structuredPromptText = c.structuredPromptText;
-            snapshot.negativePromptText = c.negativePromptText;
-            snapshot.approvalState = c.approvalState;
-            snapshot.providerArtifactId = c.history.isEmpty() ? QString() : c.history.last().providerArtifactId;
-            snapshot.createdAt = c.updatedAt.isValid() ? c.updatedAt : QDateTime::currentDateTime();
-            snapshot.notes = QStringLiteral("Auto-snapshot before re-approval");
-            c.history.append(snapshot);
-            c.currentVersion += 1;
-            c.lockRecord = CharacterLockRecord{};
-        }
-        c.approvalState = target;
-        if (target == CharacterApprovalState::Approved) {
-            c.lockRecord.approvedBy = approvedBy.isEmpty() ? QStringLiteral("user") : approvedBy;
-            c.lockRecord.approvedAt = QDateTime::currentDateTime();
-        }
-        if (target == CharacterApprovalState::Locked) {
-            c.lockRecord.lockNotes = lockNotes;
-            c.lockRecord.version = c.currentVersion;
-            c.lockRecord.approvedAt = QDateTime::currentDateTime();
-        }
-        c.updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::generatePoseBank()
-{
-    const CharacterCard *c0 = activeCharacter();
-    if (!c0) {
-        Q_EMIT characterApprovalRejected(CharacterApprovalState::Concept, QStringLiteral("No active character."));
-        return false;
-    }
-    if (c0->approvalState != CharacterApprovalState::Approved && c0->approvalState != CharacterApprovalState::Locked) {
-        Q_EMIT characterApprovalRejected(c0->approvalState, QStringLiteral("Pose bank generation requires Approved or Locked state."));
-        return false;
-    }
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CharacterCard &c = doc.cast[idx];
-        provider::ProviderArtifactRef ref;
-        ref.id = QString("pose-bank-%1-%2").arg(c.id).arg(QDateTime::currentMSecsSinceEpoch());
-        ref.providerFamily = QStringLiteral("stub-local-mock");
-        ref.artifactKind = QStringLiteral("pose-bank");
-        ref.schemaId = QStringLiteral("pose-bank-v1");
-        ref.blobId = QString("blob-%1").arg(ref.id);
-        ref.providerVersion = QStringLiteral("local-1");
-        ref.createdAt = QDateTime::currentDateTime();
-        CharacterVersion version;
-        version.id = QString("%1-pose-%2").arg(c.id).arg(c.currentVersion);
-        version.version = c.currentVersion;
-        version.conceptText = c.conceptText;
-        version.structuredPromptText = c.structuredPromptText;
-        version.negativePromptText = c.negativePromptText;
-        version.approvalState = c.approvalState;
-        version.providerArtifactId = ref.id;
-        version.createdAt = QDateTime::currentDateTime();
-        version.notes = QStringLiteral("Stub pose bank (no cloud call)");
-        c.history.append(version);
-        if (!c.lockRecord.linkedProviderArtifactIds.contains(ref.id)) c.lockRecord.linkedProviderArtifactIds.append(ref.id);
-        c.updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::naturalizePoseForActive()
-{
-    const CharacterCard *c0 = activeCharacter();
-    if (!c0 || (c0->approvalState != CharacterApprovalState::Approved && c0->approvalState != CharacterApprovalState::Locked)) {
-        return false;
-    }
-    const PanelNode *panel0 = activePanel();
-    if (!panel0 || panel0->strokes.isEmpty()) return false;
-    const QString charId = c0->id;
-    const int charIdx = m_activeCharacterIndex;
-    const int pIdx = m_activePageIndex, pnIdx = m_activePanelIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CharacterCard &c = doc.cast[charIdx];
-        PanelNode &panel = doc.pages[pIdx].panels[pnIdx];
-        const size_t charHash = static_cast<size_t>(qHash(charId));
-        qreal styleFactor = 0.86 + (charHash % 30 + 1) / 100.0;
-        if (qFuzzyCompare(styleFactor, 1.0)) styleFactor = 1.03;
-        int pressureSpikesClamped = 0;
-        for (StrokeNode &stroke : panel.strokes) {
-            if (stroke.points.size() < 3) {
-                stroke.baseWidth *= styleFactor;
-                continue;
-            }
-            for (int i = 1; i < stroke.points.size() - 1; ++i) {
-                const qreal prev = stroke.points[i - 1].pressure;
-                const qreal cur = stroke.points[i].pressure;
-                const qreal next = stroke.points[i + 1].pressure;
-                const qreal median = qMax(qMin(prev, cur), qMin(qMax(prev, cur), next));
-                if (qAbs(cur - median) > 0.4) {
-                    stroke.points[i].pressure = median;
-                    ++pressureSpikesClamped;
-                }
-            }
-            stroke.baseWidth *= styleFactor;
-        }
-        CharacterVersion version;
-        version.id = QString("%1-nat-%2").arg(c.id).arg(QDateTime::currentMSecsSinceEpoch());
-        version.version = c.currentVersion;
-        version.conceptText = c.conceptText;
-        version.structuredPromptText = c.structuredPromptText;
-        version.negativePromptText = c.negativePromptText;
-        version.approvalState = c.approvalState;
-        version.createdAt = QDateTime::currentDateTime();
-        version.notes = QStringLiteral("Local naturalization pass on active panel (style factor %1, %2 pressure spike(s) clamped)")
-            .arg(styleFactor, 0, 'f', 3).arg(pressureSpikesClamped);
-        c.history.append(version);
-        c.updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::revertActiveCharacterToVersion(int version)
-{
-    const CharacterCard *c0 = activeCharacter();
-    if (!c0) return false;
-    CharacterVersion found;
-    bool ok = false;
-    for (const CharacterVersion &v : c0->history) {
-        if (v.version == version) { found = v; ok = true; break; }
-    }
-    if (!ok) return false;
-    const int idx = m_activeCharacterIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CharacterCard &c = doc.cast[idx];
-        c.conceptText = found.conceptText;
-        c.structuredPromptText = found.structuredPromptText;
-        c.negativePromptText = found.negativePromptText;
-        c.approvalState = found.approvalState;
-        c.currentVersion = found.version;
-        c.updatedAt = QDateTime::currentDateTime();
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-CastLibraryEntry StudioSession::saveCurrentCharacterAsCustom(const QString &name, const QStringList &tags)
-{
-    CastLibraryEntry empty;
-    CharacterCard *c = activeCharacter();
-    if (!c || !m_castLibrary) return empty;
-    if (c->approvalState != CharacterApprovalState::Approved && c->approvalState != CharacterApprovalState::Locked) {
-        Q_EMIT characterApprovalRejected(c->approvalState,
-            QStringLiteral("Save as custom requires Approved or Locked state."));
-        return empty;
-    }
-    CastLibraryEntry src;
-    src.name = name.isEmpty() ? c->name : name;
-    src.role = c->role;
-    src.category = c->role;
-    src.conceptText = c->conceptText;
-    src.structuredPromptText = c->structuredPromptText;
-    src.negativePromptText = c->negativePromptText;
-    src.defaultReferenceImageHints = c->referenceImageRefs;
-    src.defaultStyleAnchors = c->styleAnchors;
-    src.tags = tags;
-    return m_castLibrary->saveAsCustom(src, src.name, tags);
-}
-
-void StudioSession::addAssistJob(const AssistJob &job)
-{
-    m_document.assistJobs.append(job);
-    Q_EMIT assistJobAdded(job.id);
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::removeAssistJob(const QString &jobId)
-{
-    for (int i = 0; i < m_document.assistJobs.size(); ++i) {
-        if (m_document.assistJobs[i].id == jobId) {
-            m_document.assistJobs.removeAt(i);
-            Q_EMIT assistJobRemoved(jobId);
-            Q_EMIT documentChanged();
-            return;
-        }
-    }
-}
-
-AssistJob *StudioSession::assistJobById(const QString &jobId)
-{
-    for (int i = 0; i < m_document.assistJobs.size(); ++i) {
-        if (m_document.assistJobs[i].id == jobId) {
-            return &m_document.assistJobs[i];
-        }
-    }
-    return nullptr;
-}
-
-QList<AssistJob> StudioSession::assistJobs() const
-{
-    return m_document.assistJobs;
-}
-
-void StudioSession::persistAssistJobDurably(const QString &jobId) const
-{
-    if (m_projectDbPath.trimmed().isEmpty()) {
-        return;
-    }
-    for (const AssistJob &j : m_document.assistJobs) {
-        if (j.id == jobId) {
-            CrowProjectDb::upsertAssistJob(m_projectDbPath, j);
-            break;
-        }
-    }
-}
-
-void StudioSession::setProjectDbPath(const QString &crowDbPath)
-{
-    m_projectDbPath = crowDbPath;
-}
-
-void StudioSession::transitionAssistJobTo(const QString &jobId, AssistJobState newState)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job) return;
-
-    const AssistJobState oldState = job->state;
-
-    /* Named-enum 18-state Assist transition table (§36):
-     * - Every state is named explicitly (no magic ints).
-     * - Rejected NEVER transitions to RefundPending/Refunded (inference already consumed).
-     * - CancelRequested can settle either to Cancelled or Offered (cancel race after completion). */
-    auto isValidTransition = [](AssistJobState from, AssistJobState to) -> bool {
-        using S = AssistJobState;
-        switch (from) {
-        case S::Draft:
-            return to == S::CreditReservePending || to == S::Cancelled;
-        case S::CreditReservePending:
-            return to == S::CreditReserved || to == S::FailedRetryable
-                || to == S::FailedTerminal || to == S::Cancelled;
-        case S::CreditReserved:
-            return to == S::DispatchPending || to == S::Cancelled || to == S::RefundPending;
-        case S::DispatchPending:
-            return to == S::Dispatched || to == S::FailedRetryable
-                || to == S::FailedTerminal || to == S::Cancelled || to == S::ReconcilePending;
-        case S::Dispatched:
-            return to == S::Running || to == S::ReconcilePending
-                || to == S::CancelRequested || to == S::FailedRetryable || to == S::FailedTerminal;
-        case S::Running:
-            return to == S::ReconcilePending || to == S::Succeeded
-                || to == S::CancelRequested || to == S::FailedRetryable || to == S::FailedTerminal;
-        case S::ReconcilePending:
-            return to == S::Succeeded || to == S::FailedRetryable
-                || to == S::FailedTerminal || to == S::RefundPending || to == S::Cancelled;
-        case S::Succeeded:
-            return to == S::Offered;
-        case S::Offered:
-            return to == S::Accepted || to == S::Rejected;
-        case S::Accepted:
-            return to == S::Reverted;
-        case S::Rejected:
-            return false; // §36: terminal, NEVER refundable
-        case S::Reverted:
-            return false;
-        case S::CancelRequested:
-            return to == S::Cancelled || to == S::Succeeded || to == S::Offered;
-        case S::Cancelled:
-            return to == S::RefundPending;
-        case S::FailedRetryable:
-            return to == S::Draft || to == S::RefundPending || to == S::ReconcilePending;
-        case S::FailedTerminal:
-            return to == S::RefundPending;
-        case S::RefundPending:
-            return to == S::Refunded || to == S::FailedRetryable;
-        case S::Refunded:
-            return to == S::FailedRetryable;
-        }
-        return false;
-    };
-
-    if (!isValidTransition(oldState, newState)) {
-        Q_EMIT assistJobTransitionRejected(jobId,
-            QStringLiteral("Invalid assist state transition from %1 to %2")
-                .arg(assistJobStateName(oldState), assistJobStateName(newState)));
-        return;
-    }
-
-    job->state = newState;
-    job->updatedAt = QDateTime::currentDateTimeUtc();
-    persistAssistJobDurably(jobId);
-    Q_EMIT assistJobStateChanged(jobId, oldState, newState);
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::requestCreditsForJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::Draft) return;
-    if (job->idempotencyKey.trimmed().isEmpty()) {
-        job->idempotencyKey = QStringLiteral("idem-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(16);
-    }
-
-    CreditReservation res;
-    res.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    res.jobId = jobId;
-    res.amountCents = job->creditCostCents;
-    res.currency = job->currency;
-    res.reservedAt = QDateTime::currentDateTimeUtc();
-    job->reservation = res;
-
-    /* Durably persist CreditReservePending + idempotencyKey BEFORE calling gateway! */
-    transitionAssistJobTo(jobId, AssistJobState::CreditReservePending);
-
-    if (m_gatewayClient) {
-        m_gatewayClient->reserveCredits(jobId, job->creditCostCents, job->currency, job->idempotencyKey);
-    } else {
-        onGatewayCreditsReserved(jobId, true, QString());
-    }
-}
-
-void StudioSession::dispatchAssistJob(const QString &jobId, const QJsonObject &payload)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::CreditReserved) return;
-    if (job->idempotencyKey.trimmed().isEmpty()) {
-        job->idempotencyKey = QStringLiteral("idem-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(16);
-    }
-
-    transitionAssistJobTo(jobId, AssistJobState::DispatchPending);
-
-    if (m_gatewayClient) {
-        m_gatewayClient->dispatchJob(jobId, job->taskType, job->summary, job->idempotencyKey, payload);
-    } else {
-        onGatewayJobDispatched(jobId, true, QString());
-    }
-}
-
-void StudioSession::reconcileAssistJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job) return;
-    if (job->state != AssistJobState::Running
-        && job->state != AssistJobState::Dispatched
-        && job->state != AssistJobState::DispatchPending
-        && job->state != AssistJobState::FailedRetryable
-        && job->state != AssistJobState::ReconcilePending) {
-        return;
-    }
-
-    if (job->state != AssistJobState::ReconcilePending) {
-        transitionAssistJobTo(jobId, AssistJobState::ReconcilePending);
-    }
-
-    if (m_gatewayClient) {
-        m_gatewayClient->reconcileJob(jobId);
-    } else {
-        onGatewayJobReconciled(jobId, QStringLiteral("Succeeded"), QString());
-    }
-}
-
-void StudioSession::cancelAssistJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job) return;
-
-    if (job->state == AssistJobState::CreditReserved) {
-        transitionAssistJobTo(jobId, AssistJobState::Cancelled);
-        refundAssistJob(jobId);
-    } else if (job->state == AssistJobState::Running || job->state == AssistJobState::Dispatched) {
-        transitionAssistJobTo(jobId, AssistJobState::CancelRequested);
-        if (m_gatewayClient) {
-            m_gatewayClient->cancelJob(jobId);
-        } else {
-            onGatewayJobCancelled(jobId, true, QString());
-        }
-    } else if (job->state == AssistJobState::DispatchPending || job->state == AssistJobState::CreditReservePending) {
-        transitionAssistJobTo(jobId, AssistJobState::Cancelled);
-        if (job->reservation.confirmed && !job->reservation.refunded) {
-            refundAssistJob(jobId);
-        }
-    }
-}
-
-void StudioSession::refundAssistJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job) return;
-
-    /* §36 Hard Guard: Rejected / Accepted / Reverted jobs NEVER refund consumed inference! */
-    if (job->state == AssistJobState::Rejected
-        || job->state == AssistJobState::Accepted
-        || job->state == AssistJobState::Reverted) {
-        Q_EMIT assistJobTransitionRejected(jobId,
-            QStringLiteral("§36 Policy: %1 job cannot be refunded (inference already delivered).")
-                .arg(assistJobStateName(job->state)));
-        return;
-    }
-
-    if (job->state == AssistJobState::Cancelled
-        || job->state == AssistJobState::FailedTerminal
-        || job->state == AssistJobState::FailedRetryable
-        || job->state == AssistJobState::CreditReserved) {
-        transitionAssistJobTo(jobId, AssistJobState::RefundPending);
-    }
-    if (job->state != AssistJobState::RefundPending) return;
-
-    if (m_gatewayClient) {
-        m_gatewayClient->refundCredits(jobId);
-    } else {
-        onGatewayCreditsRefunded(jobId, true, QString());
-    }
-}
-
-void StudioSession::acceptAssistRevision(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::Offered) return;
-
-    job->offeredRevision.accepted = true;
-    job->revisionHistory.append(job->offeredRevision);
-    transitionAssistJobTo(jobId, AssistJobState::Accepted);
-}
-
-void StudioSession::rejectAssistRevision(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::Offered) return;
-
-    /* §36: Reject transitions to terminal Rejected and NEVER refunds credits. */
-    transitionAssistJobTo(jobId, AssistJobState::Rejected);
-}
-
-void StudioSession::revertAssistJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::Accepted) return;
-
-    transitionAssistJobTo(jobId, AssistJobState::Reverted);
-}
-
-void StudioSession::retryAssistJob(const QString &jobId)
-{
-    AssistJob *job = assistJobById(jobId);
-    if (!job || job->state != AssistJobState::FailedRetryable) return;
-
-    job->retryCount++;
-    /* Preserve idempotencyKey across retries so duplicate compute never occurs! */
-    transitionAssistJobTo(jobId, AssistJobState::Draft);
-}
-
-void StudioSession::cleanupTerminalJobs()
-{
-    QList<QString> terminalIds;
-    for (const AssistJob &job : m_document.assistJobs) {
-        if (job.state == AssistJobState::Accepted || job.state == AssistJobState::Rejected ||
-            job.state == AssistJobState::Reverted || job.state == AssistJobState::Refunded ||
-            job.state == AssistJobState::Cancelled) {
-            terminalIds.append(job.id);
-        }
-    }
-    for (const QString &id : terminalIds) {
-        removeAssistJob(id);
-    }
-}
-
-int StudioSession::totalCreditsSpent() const
-{
-    int total = 0;
-    for (const AssistJob &job : m_document.assistJobs) {
-        if (job.state == AssistJobState::Accepted) {
-            total += job.creditCostCents;
-        }
-    }
-    return total;
-}
-
-int StudioSession::totalNonRefundedInferenceCents() const
-{
-    int total = 0;
-    for (const AssistJob &job : m_document.assistJobs) {
-        if ((job.state == AssistJobState::Accepted
-             || job.state == AssistJobState::Rejected
-             || job.state == AssistJobState::Reverted
-             || job.state == AssistJobState::Offered)
-            && !job.reservation.refunded) {
-            total += job.creditCostCents;
-        }
-    }
-    return total;
-}
-
-void StudioSession::setGatewayClient(AssistGatewayClient *client)
-{
-    if (m_gatewayClient == client) {
-        return;
-    }
-    if (m_gatewayClient) {
-        disconnect(m_gatewayClient, nullptr, this, nullptr);
-    }
-    m_gatewayClient = client;
-    if (m_gatewayClient) {
-        connect(m_gatewayClient, &AssistGatewayClient::creditsReserved,
-                this, &StudioSession::onGatewayCreditsReserved);
-        connect(m_gatewayClient, &AssistGatewayClient::jobDispatched,
-                this, &StudioSession::onGatewayJobDispatched);
-        connect(m_gatewayClient, &AssistGatewayClient::jobResultReady,
-                this, &StudioSession::onGatewayJobResultReady);
-        connect(m_gatewayClient, &AssistGatewayClient::jobReconciled,
-                this, &StudioSession::onGatewayJobReconciled);
-        connect(m_gatewayClient, &AssistGatewayClient::jobCancelled,
-                this, &StudioSession::onGatewayJobCancelled);
-        connect(m_gatewayClient, &AssistGatewayClient::creditsRefunded,
-                this, &StudioSession::onGatewayCreditsRefunded);
-    }
-}
-
-int StudioSession::reconcilePendingJobsOnStartup()
-{
-    int triggered = 0;
-    QStringList toReconcile;
-    QStringList toRefund;
-    for (const AssistJob &job : m_document.assistJobs) {
-        if (job.state == AssistJobState::DispatchPending
-            || job.state == AssistJobState::Dispatched
-            || job.state == AssistJobState::Running
-            || job.state == AssistJobState::ReconcilePending) {
-            toReconcile.append(job.id);
-        } else if (job.state == AssistJobState::RefundPending) {
-            toRefund.append(job.id);
-        } else if (job.state == AssistJobState::CancelRequested) {
-            if (m_gatewayClient) {
-                m_gatewayClient->cancelJob(job.id);
-                ++triggered;
-            }
-        }
-    }
-    for (const QString &jid : toReconcile) {
-        reconcileAssistJob(jid);
-        ++triggered;
-    }
-    for (const QString &jid : toRefund) {
-        refundAssistJob(jid);
-        ++triggered;
-    }
-    return triggered;
-}
-
-void StudioSession::onGatewayCreditsReserved(const QString &jobId, bool success, const QString &error)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j || j->state != AssistJobState::CreditReservePending) return;
-    if (success) {
-        j->reservation.confirmed = true;
-        transitionAssistJobTo(jobId, AssistJobState::CreditReserved);
-    } else {
-        j->lastError = error;
-        transitionAssistJobTo(jobId, AssistJobState::FailedTerminal);
-    }
-    Q_EMIT assistJobCreditsReserved(jobId, success, error);
-}
-
-void StudioSession::onGatewayJobDispatched(const QString &jobId, bool success, const QString &error)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j || j->state != AssistJobState::DispatchPending) return;
-    if (success) {
-        transitionAssistJobTo(jobId, AssistJobState::Dispatched);
-        transitionAssistJobTo(jobId, AssistJobState::Running);
-    } else {
-        j->lastError = error;
-        const bool isTimeout = error.contains(QLatin1String("timeout"), Qt::CaseInsensitive);
-        if (isTimeout) {
-            transitionAssistJobTo(jobId, AssistJobState::ReconcilePending);
-        } else {
-            transitionAssistJobTo(jobId, AssistJobState::FailedRetryable);
-        }
-    }
-    Q_EMIT assistJobDispatched(jobId, success, error);
-}
-
-void StudioSession::onGatewayJobResultReady(const QString &jobId, const QJsonObject &resultPayload)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j) return;
-    j->offeredRevision.id = QStringLiteral("rev-") + jobId;
-    j->offeredRevision.jobId = jobId;
-    j->offeredRevision.summary = QString::fromUtf8(QJsonDocument(resultPayload).toJson(QJsonDocument::Compact));
-    j->offeredRevision.createdAt = QDateTime::currentDateTimeUtc();
-    /* Durably persist result payload BEFORE state transitions to Succeeded/Offered! */
-    persistAssistJobDurably(jobId);
-}
-
-void StudioSession::onGatewayJobReconciled(const QString &jobId, const QString &state, const QString &error)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j) return;
-    if (j->state == AssistJobState::Running || j->state == AssistJobState::Dispatched) {
-        transitionAssistJobTo(jobId, AssistJobState::ReconcilePending);
-    }
-    if (j->state != AssistJobState::ReconcilePending && j->state != AssistJobState::CancelRequested) {
-        return;
-    }
-
-    if (state == QLatin1String("Succeeded")) {
-        transitionAssistJobTo(jobId, AssistJobState::Succeeded);
-        transitionAssistJobTo(jobId, AssistJobState::Offered);
-        Q_EMIT assistJobRevisionOffered(jobId);
-    } else if (state == QLatin1String("FailedRetryable")) {
-        j->lastError = error;
-        transitionAssistJobTo(jobId, AssistJobState::FailedRetryable);
-    } else if (state == QLatin1String("Failed")) {
-        j->lastError = error;
-        if (j->state == AssistJobState::CancelRequested) {
-            transitionAssistJobTo(jobId, AssistJobState::Cancelled);
-        }
-        transitionAssistJobTo(jobId, AssistJobState::RefundPending);
-        if (j->state == AssistJobState::RefundPending) {
-            if (m_gatewayClient) {
-                m_gatewayClient->refundCredits(jobId);
-            } else {
-                onGatewayCreditsRefunded(jobId, true, QString());
-            }
-        }
-    } else if (!error.isEmpty()) {
-        j->lastError = error;
-    }
-    Q_EMIT assistJobReconciled(jobId, state);
-}
-
-void StudioSession::onGatewayJobCancelled(const QString &jobId, bool success, const QString &error)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j || j->state != AssistJobState::CancelRequested) return;
-    if (success) {
-        transitionAssistJobTo(jobId, AssistJobState::Cancelled);
-        if (j->reservation.confirmed && !j->reservation.refunded) {
-            refundAssistJob(jobId);
-        }
-    } else {
-        /* Cancel race: provider already finished -> transition to Offered so user receives paid output! */
-        j->lastError = error;
-        transitionAssistJobTo(jobId, AssistJobState::Offered);
-        Q_EMIT assistJobRevisionOffered(jobId);
-    }
-    Q_EMIT assistJobCancelled(jobId, success);
-}
-
-void StudioSession::onGatewayCreditsRefunded(const QString &jobId, bool success, const QString &error)
-{
-    AssistJob *j = assistJobById(jobId);
-    if (!j || j->state != AssistJobState::RefundPending) return;
-    if (success) {
-        j->reservation.refunded = true;
-        transitionAssistJobTo(jobId, AssistJobState::Refunded);
-    } else {
-        j->lastError = error;
-    }
-    Q_EMIT assistJobRefunded(jobId, success);
-}
-
-ReadingDirection StudioSession::readingDirection() const
-{
-    return m_document.readingDirection;
-}
-
-void StudioSession::setReadingDirection(ReadingDirection dir)
-{
-    if (m_document.readingDirection == dir) {
-        return;
-    }
-    pushUndoSnapshot();
-    m_document.readingDirection = dir;
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::loadCrowStudioStarterChapter()
-{
-    pushUndoSnapshot();
-    m_document = makeCrowStudioStarterDocument();
-    m_activePageIndex = 0;
-    m_activePanelIndex = m_document.pages.isEmpty() || m_document.pages[0].panels.isEmpty() ? -1 : 0;
-    m_activeBalloonIndex = -1;
-    m_activeObjectIndex = -1;
-    Q_EMIT documentChanged();
-    Q_EMIT selectionChanged();
-}
-
-void StudioSession::captureUndoPoint(const QString &actionLabel)
-{
-    pushUndoSnapshot();
-    if (!actionLabel.trimmed().isEmpty()) {
-        m_document.history.prepend(actionLabel);
-        if (m_document.history.size() > 64) {
-            m_document.history.removeLast();
-        }
-    }
-}
-
-PanelScene3D StudioSession::activePanel3DScene() const
-{
-    const PanelNode *panel = activePanel();
-    return panel ? panel->scene3d : PanelScene3D();
-}
-
-void StudioSession::enable3DOnActivePanel(const QString &vrmFilePath)
-{
-    if (!activePanel()) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d.enabled = true;
-        panel.scene3d.renderState = PanelRenderState::Live;
-        if (doc.styleFormPack.locked) {
-            const StyleFormPack &sp = doc.styleFormPack;
-            panel.scene3d.lt.styleMode = sp.ltStyleMode;
-            panel.scene3d.lt.lineThickness = sp.lineThickness;
-            panel.scene3d.lt.screentoneDensity = sp.screentoneDensity;
-            panel.scene3d.lt.screentonePitchPx = sp.screentonePitchPx;
-            panel.scene3d.lt.screentoneAngleDeg = sp.screentoneAngleDeg;
-            panel.scene3d.lt.toneBands = sp.toneBands;
-            panel.scene3d.lt.enableFaceSdf = sp.enableFaceSdf;
-            panel.scene3d.lt.enableHairAngelRing = sp.enableHairAngelRing;
-            panel.scene3d.lt.crosshatchStrength = sp.crosshatchStrength;
-        }
-        if (panel.scene3d.characters.isEmpty()) {
-            Panel3DCharacter ch;
-            ch.id = QStringLiteral("char_primary");
-            ch.displayName = QStringLiteral("Lead Character");
-            ch.vrmFilePath = vrmFilePath.trimmed().isEmpty() ? QStringLiteral("builtin://mannequin") : vrmFilePath;
-            ch.posePreset = QStringLiteral("Hero Confident");
-            panel.scene3d.characters.append(ch);
-        } else if (!vrmFilePath.trimmed().isEmpty()) {
-            panel.scene3d.characters[0].vrmFilePath = vrmFilePath;
-        }
-        doc.history.prepend(QStringLiteral("Enabled 3D Stage on %1").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::updateActivePanel3DScene(const PanelScene3D &scene, bool pushUndo)
-{
-    if (!activePanel()) return;
-    const PanelScene3D copy = scene;
-    mutateActivePageWithDeltaUndo([&](PageNode &pgRef) {
-        pgRef.panels[m_activePanelIndex].scene3d = copy;
-    }, pushUndo);
-    Q_EMIT documentChanged();
-}
-
-bool StudioSession::bakeActivePanel3D(Panel3DManager *manager, QString *errorOut)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled || !manager) {
-        if (errorOut) *errorOut = QStringLiteral("Active panel has no 3D stage enabled.");
-        return false;
-    }
-    PanelScene3D workScene = p0->scene3d;
-    const double ar = (p0->normalizedRect.height() > 0.01) ? (p0->normalizedRect.width() / p0->normalizedRect.height()) : 1.0;
-    const int longEdge = 1200;
-    const int bw = (ar >= 1.0) ? longEdge : qBound(512, qRound(longEdge * ar), 1800);
-    const int bh = (ar >= 1.0) ? qBound(512, qRound(longEdge / ar), 1800) : longEdge;
-    if (!manager->bakePanelToBlobs(workScene, bw, bh, errorOut)) {
-        return false;
-    }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d = workScene;
-        doc.history.prepend(QStringLiteral("Froze 3D LT Stage to Raster on %1").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-void StudioSession::returnActivePanel3DToLive(Panel3DManager *manager)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled) return;
-    PanelScene3D workScene = p0->scene3d;
-    if (manager) {
-        manager->returnPanelToLive(workScene);
-    } else {
-        workScene.renderState = PanelRenderState::Live;
-    }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d = workScene;
-        doc.history.prepend(QStringLiteral("Returned %1 3D Stage to Live").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::clearActivePanel3D()
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d = PanelScene3D();
-        doc.history.prepend(QStringLiteral("Cleared 3D Stage from %1").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::applyTwoCharStagingToActivePanel(const QString &primaryVrmPath, const QString &secondaryVrmPath)
-{
-    if (!activePanel()) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d.enabled = true;
-        panel.scene3d.renderState = PanelRenderState::Live;
-        if (doc.styleFormPack.locked) {
-            const StyleFormPack &sp = doc.styleFormPack;
-            panel.scene3d.lt.styleMode = sp.ltStyleMode;
-            panel.scene3d.lt.lineThickness = sp.lineThickness;
-            panel.scene3d.lt.screentoneDensity = sp.screentoneDensity;
-            panel.scene3d.lt.screentonePitchPx = sp.screentonePitchPx;
-            panel.scene3d.lt.screentoneAngleDeg = sp.screentoneAngleDeg;
-            panel.scene3d.lt.toneBands = sp.toneBands;
-            panel.scene3d.lt.enableFaceSdf = sp.enableFaceSdf;
-            panel.scene3d.lt.enableHairAngelRing = sp.enableHairAngelRing;
-            panel.scene3d.lt.crosshatchStrength = sp.crosshatchStrength;
-        }
-        panel.scene3d.characters.clear();
-        Panel3DCharacter c1;
-        c1.id = QStringLiteral("char_a");
-        c1.displayName = QStringLiteral("Character A");
-        c1.vrmFilePath = primaryVrmPath.trimmed().isEmpty() ? QStringLiteral("builtin://mannequin") : primaryVrmPath;
-        c1.posX = -0.42; c1.posZ = 0.08; c1.yawDeg = 32.0;
-        c1.posePreset = QStringLiteral("Hero Confident");
-        Panel3DCharacter c2;
-        c2.id = QStringLiteral("char_b");
-        c2.displayName = QStringLiteral("Character B");
-        c2.vrmFilePath = secondaryVrmPath.trimmed().isEmpty() ? c1.vrmFilePath : secondaryVrmPath;
-        c2.posX = 0.42; c2.posZ = -0.10; c2.yawDeg = -36.0;
-        c2.posePreset = QStringLiteral("Over Shoulder");
-        panel.scene3d.characters.append(c1);
-        panel.scene3d.characters.append(c2);
-        panel.scene3d.camera.preset = QStringLiteral("Three-Quarter");
-        panel.scene3d.camera.distance = 2.10;
-        panel.scene3d.camera.yawDeg = 14.0;
-        doc.history.prepend(QStringLiteral("Applied 2-Character Staging to %1").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::flipActivePanelShotReverseShot()
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled) return;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        /* True reverse-angle reflection: orbit CAMERA 180° around the scene axis, keeping actors fixed. */
-        double y = std::fmod(panel.scene3d.camera.yawDeg + 180.0 + 540.0, 360.0) - 180.0;
-        panel.scene3d.camera.yawDeg = y;
-        doc.history.prepend(QStringLiteral("Flipped Shot-Reverse-Shot camera on %1").arg(panel.label));
-    });
-    Q_EMIT documentChanged();
-}
-
-QString StudioSession::captureLookSnapshotFromPanel(int castIndex, int sceneCharIndex, const QString &notes)
-{
-    const PanelNode *pn = activePanel();
-    if (!pn || castIndex < 0 || castIndex >= m_document.cast.size()
-        || sceneCharIndex < 0 || sceneCharIndex >= pn->scene3d.characters.size()) {
-        return QString();
-    }
-    const QString cardId = m_document.cast[castIndex].id;
-    const QString versionTag = QStringLiteral("%1-v%2").arg(cardId).arg(m_document.cast[castIndex].lookHistory.size() + 1);
-
-    Panel3DCharacter snap = pn->scene3d.characters[sceneCharIndex];
-    snap.lookCharacterId = cardId;
-    snap.characterVersionTag = versionTag;
-    const QJsonObject lookJson = CrowCharProfile::characterToSnapshotJson(snap);
-
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CharacterCard &card = doc.cast[castIndex];
-        card.lookHistory.append(CharacterLookSnapshot{versionTag, lookJson, QDateTime::currentDateTime(), notes});
-        card.vrmFilePath = snap.vrmFilePath;
-        card.updatedAt = QDateTime::currentDateTime();
-        Panel3DCharacter &sceneCh = doc.pages[m_activePageIndex].panels[m_activePanelIndex].scene3d.characters[sceneCharIndex];
-        sceneCh.characterVersionTag = versionTag;
-        sceneCh.lookCharacterId = cardId;
-        doc.history.prepend(QStringLiteral("Captured Look snapshot %1 on %2").arg(versionTag, doc.cast[castIndex].name));
-    });
-    Q_EMIT documentChanged();
-    return versionTag;
-}
-
-bool StudioSession::migratePanelCharacterLook(int sceneCharIndex, const QString &targetVersionTag)
-{
-    const PanelNode *pn = activePanel();
-    if (!pn || sceneCharIndex < 0 || sceneCharIndex >= pn->scene3d.characters.size()) return false;
-    const CharacterCard *card = CrowCharProfile::findLookCard(m_document, pn->scene3d.characters[sceneCharIndex]);
-    if (!card || card->lookHistory.isEmpty()) return false;
-
-    const CharacterLookSnapshot *target = nullptr;
-    if (targetVersionTag.isEmpty()) {
-        target = &card->lookHistory.last();
-    } else {
-        for (const CharacterLookSnapshot &ls : card->lookHistory) {
-            if (ls.versionTag == targetVersionTag) { target = &ls; break; }
-        }
-    }
-    if (!target) return false;
-
-    const Panel3DCharacter snap = CrowCharProfile::characterFromSnapshotJson(target->lookJson);
-    const QString resolvedTag = target->versionTag;
-    const QString resolvedCardId = card->id;
-
-    mutateWithUndo([&](ProjectDocument &doc) {
-        Panel3DCharacter &dst = doc.pages[m_activePageIndex].panels[m_activePanelIndex].scene3d.characters[sceneCharIndex];
-        /* Preserve stage placement AND custom posing/IK/VRMA/look-at; update only Look fields & pinned tag. */
-        if (!snap.vrmFilePath.isEmpty()) dst.vrmFilePath = snap.vrmFilePath;
-        if (!snap.crowCharPath.isEmpty()) dst.crowCharPath = snap.crowCharPath;
-        if (!snap.displayName.isEmpty()) dst.displayName = snap.displayName;
-        dst.hairTintHex = snap.hairTintHex;
-        dst.hairTintStrength = snap.hairTintStrength;
-        dst.clothTintHex = snap.clothTintHex;
-        dst.clothTintStrength = snap.clothTintStrength;
-        dst.skinTintHex = snap.skinTintHex;
-        dst.skinTintStrength = snap.skinTintStrength;
-        dst.outlineWidthScale = snap.outlineWidthScale;
-        dst.lookCharacterId = resolvedCardId;
-        dst.characterVersionTag = resolvedTag;
-        doc.history.prepend(QStringLiteral("Migrated Look to %1 on %2")
-            .arg(resolvedTag, doc.pages[m_activePageIndex].panels[m_activePanelIndex].label));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-QList<StageSetPreset> StudioSession::availableStageSets()
-{
-    QList<StageSetPreset> sets;
-
-    StageSetPreset rooftop;
-    rooftop.id = QStringLiteral("rooftop-showdown");
-    rooftop.name = QStringLiteral("Rooftop Showdown Set");
-    rooftop.lightYawDeg = 42.0;
-    rooftop.lightPitchDeg = 28.0;
-    rooftop.backdropMode = 1;
-    StagePropItem fence;
-    fence.id = QStringLiteral("ss_fence"); fence.propKey = QStringLiteral("rooftop_fence");
-    fence.socketBone = QStringLiteral("floor"); fence.worldPos = QVector3D(0.0f, 0.0f, -1.35f);
-    StagePropItem lamp1;
-    lamp1.id = QStringLiteral("ss_lamp1"); lamp1.propKey = QStringLiteral("street_lamp");
-    lamp1.socketBone = QStringLiteral("floor"); lamp1.worldPos = QVector3D(-1.5f, 0.0f, -0.9f);
-    StagePropItem lamp2 = lamp1;
-    lamp2.id = QStringLiteral("ss_lamp2"); lamp2.worldPos = QVector3D(1.5f, 0.0f, -0.9f);
-    StagePropItem blade;
-    blade.id = QStringLiteral("ss_katana"); blade.propKey = QStringLiteral("katana");
-    blade.socketBone = QStringLiteral("rightHand"); blade.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
-    rooftop.props = {fence, lamp1, lamp2, blade};
-    sets.append(rooftop);
-
-    StageSetPreset dojo;
-    dojo.id = QStringLiteral("dojo-arena");
-    dojo.name = QStringLiteral("Dojo Arena Set");
-    dojo.lightYawDeg = 25.0;
-    dojo.lightPitchDeg = 48.0;
-    dojo.backdropMode = 0;
-    StagePropItem t1, t2, t3;
-    t1.id = QStringLiteral("ss_torii1"); t1.propKey = QStringLiteral("torii_gate"); t1.socketBone = QStringLiteral("floor"); t1.worldPos = QVector3D(-1.6f, 0.0f, -1.5f);
-    t2 = t1; t2.id = QStringLiteral("ss_torii2"); t2.worldPos = QVector3D(1.6f, 0.0f, -1.5f);
-    t3.id = QStringLiteral("ss_ped"); t3.propKey = QStringLiteral("manga_pedestal"); t3.socketBone = QStringLiteral("floor"); t3.worldPos = QVector3D(0.0f, 0.0f, -1.8f);
-    dojo.props = {t1, t2, t3};
-    sets.append(dojo);
-
-    StageSetPreset cafe;
-    cafe.id = QStringLiteral("cafe-interior");
-    cafe.name = QStringLiteral("Manga Cafe Interior Set");
-    cafe.lightYawDeg = -35.0;
-    cafe.lightPitchDeg = 40.0;
-    cafe.backdropMode = 2;
-    StagePropItem d1, d2, ct;
-    d1.id = QStringLiteral("ss_desk1"); d1.propKey = QStringLiteral("classroom_desk"); d1.socketBone = QStringLiteral("floor"); d1.worldPos = QVector3D(-0.75f, 0.0f, -0.35f);
-    d2 = d1; d2.id = QStringLiteral("ss_desk2"); d2.worldPos = QVector3D(0.75f, 0.0f, -0.35f);
-    ct.id = QStringLiteral("ss_cafe_t"); ct.propKey = QStringLiteral("cafe_table"); ct.socketBone = QStringLiteral("floor"); ct.worldPos = QVector3D(0.0f, 0.0f, 0.6f);
-    cafe.props = {d1, d2, ct};
-    sets.append(cafe);
-
-    StageSetPreset shrine;
-    shrine.id = QStringLiteral("shrine-dusk");
-    shrine.name = QStringLiteral("Shrine Dusk Set");
-    shrine.lightYawDeg = 60.0;
-    shrine.lightPitchDeg = 20.0;
-    shrine.backdropMode = 3;
-    StagePropItem sg, lA, lB, arch;
-    sg.id = QStringLiteral("ss_torii_big"); sg.propKey = QStringLiteral("torii_gate"); sg.socketBone = QStringLiteral("floor"); sg.worldPos = QVector3D(0.0f, 0.0f, -2.0f);
-    lA.id = QStringLiteral("ss_slantern1"); lA.propKey = QStringLiteral("shrine_lantern"); lA.socketBone = QStringLiteral("floor"); lA.worldPos = QVector3D(-0.9f, 0.0f, -0.8f);
-    lB = lA; lB.id = QStringLiteral("ss_slantern2"); lB.worldPos = QVector3D(0.9f, 0.0f, -0.8f);
-    arch.id = QStringLiteral("ss_arch"); arch.propKey = QStringLiteral("cyber_arch"); arch.socketBone = QStringLiteral("floor"); arch.worldPos = QVector3D(0.0f, 0.0f, -3.5f);
-    shrine.props = {sg, lA, lB, arch};
-    sets.append(shrine);
-
-    return sets;
-}
-
-bool StudioSession::applyStageSetToActivePanel(const QString &stageSetId)
-{
-    const QList<StageSetPreset> sets = availableStageSets();
-    StageSetPreset found;
-    bool hasFound = false;
-    for (const StageSetPreset &s : sets) {
-        if (s.id == stageSetId) { found = s; hasFound = true; break; }
-    }
-    if (!hasFound || !activePanel() || !activePanel()->scene3d.enabled) return false;
-
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &panel = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        panel.scene3d.props = found.props;
-        /* Attach unassigned hand-socket props to lead character automatically */
-        for (StagePropItem &p : panel.scene3d.props) {
-            if (p.characterId.isEmpty() && p.socketBone.compare(QLatin1String("floor"), Qt::CaseInsensitive) != 0
-                && !panel.scene3d.characters.isEmpty()) {
-                p.characterId = panel.scene3d.characters.first().id;
-            }
-        }
-        panel.scene3d.lt.lightYawDeg = found.lightYawDeg;
-        panel.scene3d.lt.lightPitchDeg = found.lightPitchDeg;
-        panel.scene3d.lt.backdropMode = found.backdropMode;
-        doc.history.prepend(QStringLiteral("Applied StageSet '%1' to %2").arg(found.name, panel.label));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-void StudioSession::setWorldState(const WorldStateGraph &ws, bool pushUndo)
-{
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.worldState = ws;
-    }, pushUndo);
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setOptInFeedbackEnabled(bool enabled)
-{
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.worldState.optInFeedbackEnabled = enabled;
-        doc.history.prepend(enabled
-            ? QStringLiteral("Enabled opt-in local creative feedback log.")
-            : QStringLiteral("Disabled opt-in local creative feedback log (private mode)."));
-    }, false);
-    Q_EMIT documentChanged();
-}
-
-bool StudioSession::applySurgicalDirectiveToActivePanel(const QString &directiveText, QString *summaryOut)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled) {
-        if (summaryOut) *summaryOut = QStringLiteral("Select an active 3D panel first.");
-        return false;
-    }
-    CrowAi::SurgicalEditResult res;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        CrowAi::MangaWorldEngine::syncWorldStateFromDocument(doc);
-        PanelNode &cur = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        res = CrowAi::MangaWorldEngine::applySurgicalDirective(cur.scene3d, &doc.worldState, directiveText, 0);
-        if (res.applied) {
-            doc.history.prepend(QStringLiteral("Surgical directive on %1: %2").arg(cur.label, res.changedFields.join(QStringLiteral(", "))));
-        }
-    }, true);
-    if (summaryOut) *summaryOut = res.summary;
-    if (res.applied) {
-        Q_EMIT documentChanged();
-    }
-    return res.applied;
-}
-
-CrowAi::ContinuityReport StudioSession::auditChapterContinuity() const
-{
-    return CrowAi::MangaWorldEngine::auditContinuity(m_document);
-}
-
-int StudioSession::autoFixChapterContinuity()
-{
-    int fixed = 0;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        fixed = CrowAi::MangaWorldEngine::autoFixContinuity(doc);
-        if (fixed > 0) {
-            doc.history.prepend(QStringLiteral("Auto-fixed %1 World State continuity issue(s).").arg(fixed));
-        }
-    }, true);
-    if (fixed > 0) {
-        Q_EMIT documentChanged();
-    }
-    return fixed;
-}
-
-void StudioSession::loadAutonomousChapter(const CrowAi::ChapterGenerationSpec &spec)
-{
-    pushUndoSnapshot();
-    m_document = CrowAi::MangaWorldEngine::generateAutonomousChapter(spec);
-    m_activePageIndex = 0;
-    m_activePanelIndex = m_document.pages.isEmpty() || m_document.pages[0].panels.isEmpty() ? -1 : 0;
-    m_activeBalloonIndex = -1;
-    m_activeObjectIndex = -1;
-    m_document.history.prepend(QStringLiteral("Generated autonomous chapter '%1' (%2 pages, 0 continuity errors).")
-        .arg(m_document.title).arg(m_document.pages.size()));
-    Q_EMIT documentChanged();
-    Q_EMIT selectionChanged();
-}
-
-int StudioSession::extractActivePanel3DToVectorInk(Panel3DManager *mgr, QString *summaryOut)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled || !mgr) {
-        if (summaryOut) *summaryOut = QStringLiteral("Select an active 3D panel first.");
-        return 0;
-    }
-    const auto instances = Panel3DManager::toRenderInstances(p0->scene3d, *mgr);
-    const Render3D::Camera3DParams camParams = Panel3DManager::toRenderCamera(p0->scene3d.camera);
-    const double aspect = std::max(0.25, p0->normalizedRect.width() / std::max(0.05, p0->normalizedRect.height()));
-    const Render3D::CameraMatrices cam = Render3D::PoseEngine::computeCameraMatrices(instances, camParams, static_cast<float>(aspect));
-    const float lyR = static_cast<float>(p0->scene3d.lt.lightYawDeg * 3.1415926535 / 180.0);
-    const float lpR = static_cast<float>(p0->scene3d.lt.lightPitchDeg * 3.1415926535 / 180.0);
-    const QVector3D lightDir(std::cos(lpR) * std::sin(lyR), std::sin(lpR), std::cos(lpR) * std::cos(lyR));
-    const Render3D::LtRenderOutput cond = mgr->renderPanelConditioning(p0->scene3d, 512, 512);
-    const auto res = Render3D::VectorLineArtExtractor::extractFromScene(
-        instances, cam, lightDir, 512, 512, cond.depthMap);
-    if (summaryOut) *summaryOut = res.summary;
-    if (!res.success || res.strokes.isEmpty()) return 0;
-
-    mutateActivePageWithDeltaUndo([&](PageNode &pg) {
-        if (m_activePanelIndex >= 0 && m_activePanelIndex < pg.panels.size()) {
-            pg.panels[m_activePanelIndex].strokes.append(res.strokes);
-        }
-    }, true);
-    Q_EMIT documentChanged();
-    return static_cast<int>(res.strokes.size());
-}
-
-CrowAi::VisualRefineResult StudioSession::runVisualSelfCriticOnActivePage(Panel3DManager *mgr)
-{
-    CrowAi::VisualRefineResult vr;
-    if (m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {
-        return vr;
-    }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        vr = CrowAi::MangaVisualCritic::critiqueAndRefinePage(
-            doc.pages[m_activePageIndex], &doc.worldState, mgr, 2);
-        doc.history.prepend(QStringLiteral("Visual Critic refined %1: %2 -> %3 (%4 fixes)")
-            .arg(doc.pages[m_activePageIndex].title)
-            .arg(vr.scoreBefore).arg(vr.scoreAfter).arg(vr.fixesApplied));
-    }, true);
-    Q_EMIT documentChanged();
-    return vr;
-}
-
-bool StudioSession::applyActivePanelBoneRotations(const QList<Panel3DBoneRotation> &rotations, const QString &historyNote)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled || p0->scene3d.characters.isEmpty()) {
-        return false;
-    }
-    const QList<Panel3DBoneRotation> rotsCopy = rotations;
-    const QString noteCopy = historyNote;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PanelNode &cur = doc.pages[m_activePageIndex].panels[m_activePanelIndex];
-        /* Never silently unbake a Baked panel; keep renderState so stale-bake badge alerts the artist. */
-        cur.scene3d.characters[0].posePreset = QStringLiteral("T-Pose");
-        cur.scene3d.characters[0].vrmaFilePath.clear();
-        cur.scene3d.characters[0].boneRotations = rotsCopy;
-        doc.history.prepend(QStringLiteral("%1 on %2").arg(noteCopy, cur.label));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut)
-{
-    const PanelNode *p0 = activePanel();
-    if (!p0 || !p0->scene3d.enabled || manager == nullptr || aiImage.isNull()) {
-        if (errorOut) *errorOut = QStringLiteral("No active 3D panel, manager, or valid AI image available.");
-        return false;
-    }
-    const QString blobsDir = manager->projectBlobsRoot().isEmpty()
-        ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs"))
-        : manager->projectBlobsRoot();
-    const QString aiBlobName = Panel3DManager::writeContentAddressedPng(blobsDir, aiImage, errorOut);
-    if (aiBlobName.isEmpty()) {
-        return false;
-    }
-    const QString targetPanelId = p0->id;
-    const QString targetPanelLabel = p0->label;
-    const QString layerId = QStringLiteral("ai-finish-%1").arg(targetPanelId);
-    const QString layerName = QStringLiteral("AI Finish - %1").arg(targetPanelLabel);
-    const QString tagCopy = aiTag.trimmed().isEmpty() ? QStringLiteral("local_ai_finish") : aiTag.trimmed();
-
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PageNode &pg = doc.pages[m_activePageIndex];
-        PanelNode &panel = pg.panels[m_activePanelIndex];
-        /* Preserve panel.scene3d.bakedInkBlobPath / bakedToneBlobPath untouched; record AI finish on its own provenance-tagged layer */
-        panel.scene3d.aiProvenanceTag = tagCopy;
-        int existingIdx = -1;
-        for (int i = 0; i < pg.layers.size(); ++i) {
-            if (pg.layers[i].id == layerId) { existingIdx = i; break; }
-        }
-        LayerNode aiLayer;
-        aiLayer.id = layerId;
-        aiLayer.name = layerName;
-        aiLayer.visible = true;
-        aiLayer.opacity = 1.0;
-        aiLayer.blendMode = LayerBlendMode::Normal;
-        aiLayer.rasterImagePath = aiBlobName;
-        aiLayer.aiProvenanceTag = tagCopy;
-        aiLayer.rasterPanelId = targetPanelId;
-        if (existingIdx >= 0) {
-            pg.layers[existingIdx] = aiLayer;
-        } else {
-            pg.layers.append(aiLayer);
-        }
-        doc.history.prepend(QStringLiteral("Accepted Local AI Finish (%1) on %2").arg(tagCopy, panel.label));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::smartFillActivePanelAt(const QPointF &pageNormPoint, const QColor &color, Panel3DManager *mgr, int gapCloseRadiusPx)
-{
-    if (!color.isValid() || m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {
-        return false;
-    }
-    const PageNode &pc = m_document.pages[m_activePageIndex];
-    if (m_activePanelIndex < 0 || m_activePanelIndex >= pc.panels.size()) {
-        return false;
-    }
-    const PanelNode &panel = pc.panels[m_activePanelIndex];
-    const QRectF pr = panel.normalizedRect;
-    const qreal pw = std::max(1.0e-4, pr.width());
-    const qreal ph = std::max(1.0e-4, pr.height());
-    const qreal lx = std::clamp((pageNormPoint.x() - pr.left()) / pw, 0.0, 1.0);
-    const qreal ly = std::clamp((pageNormPoint.y() - pr.top()) / ph, 0.0, 1.0);
-
-    const int maxDim = 512;
-    const int rw = (pw >= ph) ? maxDim : std::max(32, qRound(maxDim * (pw / ph)));
-    const int rh = (ph > pw) ? maxDim : std::max(32, qRound(maxDim * (ph / pw)));
-    QImage lineart(rw, rh, QImage::Format_RGBA8888);
-    lineart.fill(Qt::white);
-    QPainter lp(&lineart);
-    if (panel.scene3d.enabled && mgr) {
-        const auto r3d = mgr->renderPanelScene(panel.scene3d, rw, rh, false);
-        if (r3d.success && !r3d.inkLayer.isNull()) {
-            lp.drawImage(QRect(0, 0, rw, rh), r3d.inkLayer);
-        }
-    }
-    for (const StrokeNode &sn : panel.strokes) {
-        if (sn.tool == QLatin1String("Ink") || sn.tool == QLatin1String("Pencil")) {
-            StrokeEngine::paintTo(lp, sn, QRectF(0, 0, rw, rh), 0.0);
-        }
-    }
-    lp.end();
-
-    const QPoint seedPx(std::clamp(qRound(lx * (rw - 1)), 0, rw - 1),
-                        std::clamp(qRound(ly * (rh - 1)), 0, rh - 1));
-    const QImage fillMask = StrokeEngine::smartGapClosingFill(lineart, seedPx, color, std::clamp(gapCloseRadiusPx, 1, 16), 1);
-
-    qint64 filledPx = 0;
-    const qint64 totalPx = static_cast<qint64>(rw) * static_cast<qint64>(rh);
-    for (int y = 0; y < rh; ++y) {
-        const uchar *row = fillMask.constScanLine(y);
-        for (int x = 0; x < rw; ++x) {
-            if (row[x * 4 + 3] > 20) ++filledPx;
-        }
-    }
-    if (filledPx <= 16 || filledPx >= static_cast<qint64>(totalPx * 0.98)) {
-        fillActivePanel(color);
-        return false;
-    }
-
-    const QString blobsDir = (mgr && !mgr->projectBlobsRoot().isEmpty())
-        ? mgr->projectBlobsRoot()
-        : QDir::temp().filePath(QStringLiteral("crow_studio_blobs"));
-    QString err;
-    const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, fillMask, &err);
-    if (blobName.isEmpty()) {
-        fillActivePanel(color);
-        return false;
-    }
-
-    const QString targetPanelId = panel.id;
-    const QString targetPanelLabel = panel.label;
-    const QString shortTag = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PageNode &pg = doc.pages[m_activePageIndex];
-        LayerNode fillLayer;
-        fillLayer.id = QStringLiteral("smart-fill-%1").arg(shortTag);
-        fillLayer.name = QStringLiteral("Smart Fill - %1").arg(targetPanelLabel);
-        fillLayer.visible = true;
-        fillLayer.opacity = 1.0;
-        fillLayer.blendMode = LayerBlendMode::Normal;
-        fillLayer.rasterImagePath = blobName;
-        fillLayer.rasterPanelId = targetPanelId;
-
-        int insertIdx = static_cast<int>(pg.layers.size());
-        for (int i = 0; i < pg.layers.size(); ++i) {
-            if (pg.layers[i].name.compare(QLatin1String("Drawing"), Qt::CaseInsensitive) == 0) {
-                insertIdx = i;
-                break;
-            }
-        }
-        pg.layers.insert(insertIdx, fillLayer);
-        doc.history.prepend(QStringLiteral("Gap-Closing Smart Fill on %1 (%2 px)").arg(targetPanelLabel).arg(filledPx));
-    });
-    Q_EMIT documentChanged();
-    return true;
-}
-
-bool StudioSession::importMangaPageImage(const QImage &pageImg, Panel3DManager *mgr, bool rtlReadingOrder, QString *summaryOut)
-{
-    const CrowAi::ImportedMangaPage imp = CrowAi::MangaPageImporter::importFromImage(pageImg, rtlReadingOrder);
-    if (!imp.success) {
-        if (summaryOut) *summaryOut = imp.summary;
-        return false;
-    }
-    const QString blobsDir = (mgr && !mgr->projectBlobsRoot().isEmpty())
-        ? mgr->projectBlobsRoot()
-        : QDir::temp().filePath(QStringLiteral("crow_studio_blobs"));
-    PageNode newPage = imp.page;
-    for (int i = 0; i < imp.panelInkLayers.size() && i < newPage.panels.size(); ++i) {
-        QString err;
-        const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, imp.panelInkLayers[i], &err);
-        if (!blobName.isEmpty()) {
-            LayerNode inkLayer;
-            inkLayer.id = QStringLiteral("imp-ink-%1").arg(newPage.panels[i].id);
-            inkLayer.name = QStringLiteral("Imported Ink - %1").arg(newPage.panels[i].label);
-            inkLayer.visible = true;
-            inkLayer.opacity = 1.0;
-            inkLayer.blendMode = LayerBlendMode::Normal;
-            inkLayer.rasterImagePath = blobName;
-            inkLayer.rasterPanelId = newPage.panels[i].id;
-            newPage.layers.append(inkLayer);
-        }
-    }
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages.append(newPage);
-        m_activePageIndex = static_cast<int>(doc.pages.size()) - 1;
-        m_activePanelIndex = newPage.panels.isEmpty() ? -1 : 0;
-        m_activeBalloonIndex = -1;
-        m_activeObjectIndex = -1;
-        doc.history.prepend(imp.summary);
-    });
-    if (summaryOut) *summaryOut = imp.summary;
-    Q_EMIT documentChanged();
-    Q_EMIT selectionChanged();
-    return true;
-}
-
-
-void StudioSession::setActiveObjectDepth(int depth)
-{
-    const SceneObjectNode *o = activeObject();
-    if (!o || o->depth == depth) return;
-    const int pg = m_activePageIndex, pn = m_activePanelIndex, oi = m_activeObjectIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pg].panels[pn].objects[oi].depth = depth;
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveObjectRotation(qreal degrees)
-{
-    const SceneObjectNode *o = activeObject();
-    if (!o || qFuzzyCompare(o->rotation, degrees)) return;
-    const int pg = m_activePageIndex, pn = m_activePanelIndex, oi = m_activeObjectIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pg].panels[pn].objects[oi].rotation = degrees;
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveObjectScale(qreal scale)
-{
-    const SceneObjectNode *o = activeObject();
-    if (!o || qFuzzyCompare(o->scale, scale)) return;
-    const int pg = m_activePageIndex, pn = m_activePanelIndex, oi = m_activeObjectIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pg].panels[pn].objects[oi].scale = scale;
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActiveObjectOpacity(qreal opacity)
-{
-    const SceneObjectNode *o = activeObject();
-    const qreal clamped = qBound(0.0, opacity, 1.0);
-    if (!o || qFuzzyCompare(o->opacity, clamped)) return;
-    const int pg = m_activePageIndex, pn = m_activePanelIndex, oi = m_activeObjectIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pg].panels[pn].objects[oi].opacity = clamped;
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::setActivePanelCompositionHint(const QString &hint)
-{
-    const PanelNode *p = activePanel();
-    if (!p || p->compositionHint == hint) return;
-    const int pg = m_activePageIndex, pn = m_activePanelIndex;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.pages[pg].panels[pn].compositionHint = hint;
-    });
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::addMaterialToLibrary(const MaterialAsset &asset, const MaterialCard &card)
-{
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.materialAssets.append(asset);
-        doc.materials.append(card);
-    });
-    Q_EMIT documentChanged();
-}
-
-PerspectiveRulerConfig StudioSession::activePagePerspectiveRuler() const
-{
-    const PageNode *p = activePage();
-    return p ? p->perspectiveRuler : PerspectiveRulerConfig{};
-}
-
-void StudioSession::setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo)
-{
-    if (m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {
-        return;
-    }
-    if (pushUndo) {
-        pushPageDeltaUndo(m_activePageIndex);
-    }
-    m_document.pages.detach();
-    PerspectiveRulerConfig clean = cfg;
-    clean.pointCount = std::clamp(clean.pointCount, 1, 3);
-    clean.gridDensity = std::clamp(clean.gridDensity, 4, 24);
-    m_document.pages[m_activePageIndex].perspectiveRuler = clean;
-    Q_EMIT documentChanged();
-}
-
-void StudioSession::togglePerspectiveRuler(int pointCount)
-{
-    PerspectiveRulerConfig cur = activePagePerspectiveRuler();
-    const int pc = std::clamp(pointCount, 1, 3);
-    if (cur.enabled && cur.pointCount == pc) {
-        cur.enabled = false;
-    } else {
-        cur.enabled = true;
-        cur.pointCount = pc;
-        if (pc == 1) {
-            cur.vp1 = QPointF(0.50, cur.horizonY);
-        } else if (cur.vp1 == cur.vp2) {
-            cur.vp1 = QPointF(0.08, cur.horizonY);
-            cur.vp2 = QPointF(0.92, cur.horizonY);
-        }
-    }
-    setActivePagePerspectiveRuler(cur, true);
-}
-
-bool StudioSession::syncPerspectiveRulerTo3DCamera(Panel3DManager *mgr)
-{
-    const PanelNode *panel = activePanel();
-    const PageNode *page = activePage();
-    if (!panel || !page || !panel->scene3d.enabled || !mgr) {
-        return false;
-    }
-    const auto instances = Panel3DManager::toRenderInstances(panel->scene3d, *mgr);
-    const Render3D::Camera3DParams camParams = Panel3DManager::toRenderCamera(panel->scene3d.camera);
-    const QRectF pRect = panel->normalizedRect;
-    const double pageAspect = (m_document.pageSpec.trimHeightMm > 1.0)
-        ? (m_document.pageSpec.trimWidthMm / m_document.pageSpec.trimHeightMm) : (182.0 / 257.0);
-    const float panelAspect = static_cast<float>(std::max(0.15, (pRect.width() * pageAspect) / std::max(0.01, pRect.height())));
-    const Render3D::CameraMatrices camMat = Render3D::PoseEngine::computeCameraMatrices(instances, camParams, panelAspect);
-    const Render3D::ProjectedPerspectiveRuler proj = Render3D::PoseEngine::projectCameraToPerspectiveRuler(camMat, pRect);
-    if (!proj.valid) {
-        return false;
-    }
-    PerspectiveRulerConfig cfg = activePagePerspectiveRuler();
-    cfg.enabled = true;
-    cfg.pointCount = std::clamp(proj.mode, 1, 3);
-    cfg.horizonY = proj.horizonY;
-    cfg.vp1 = proj.vp1;
-    cfg.vp2 = proj.vp2;
-    cfg.vp3 = proj.vp3;
-    cfg.snapStrokes = true;
-    setActivePagePerspectiveRuler(cfg, true);
-    return true;
-}
-
-QList<StyleFormPack> StudioSession::availableStyleFormPacks()
-{
-    StyleFormPack shonen;
-    shonen.id = QStringLiteral("shonen-ink");
-    shonen.name = QStringLiteral("Shonen Ink Classic");
-    shonen.ltStyleMode = 0;
-    shonen.lineThickness = 1.45;
-    shonen.screentoneDensity = 0.55;
-    shonen.screentonePitchPx = 5.0;
-    shonen.screentoneAngleDeg = 45.0;
-    shonen.toneBands = 3;
-    shonen.enableFaceSdf = true;
-    shonen.enableHairAngelRing = true;
-    shonen.crosshatchStrength = 0.35;
-
-    StyleFormPack seinen;
-    seinen.id = QStringLiteral("seinen-noir");
-    seinen.name = QStringLiteral("Seinen Noir Crosshatch");
-    seinen.ltStyleMode = 0;
-    seinen.lineThickness = 1.65;
-    seinen.screentoneDensity = 0.72;
-    seinen.screentonePitchPx = 4.5;
-    seinen.screentoneAngleDeg = 30.0;
-    seinen.toneBands = 4;
-    seinen.enableFaceSdf = false;
-    seinen.enableHairAngelRing = false;
-    seinen.crosshatchStrength = 0.68;
-
-    StyleFormPack shojo;
-    shojo.id = QStringLiteral("shojo-pastel");
-    shojo.name = QStringLiteral("Shojo Pastel Screentone");
-    shojo.ltStyleMode = 0;
-    shojo.lineThickness = 0.95;
-    shojo.screentoneDensity = 0.36;
-    shojo.screentonePitchPx = 4.0;
-    shojo.screentoneAngleDeg = 60.0;
-    shojo.toneBands = 2;
-    shojo.enableFaceSdf = true;
-    shojo.enableHairAngelRing = true;
-    shojo.crosshatchStrength = 0.12;
-
-    StyleFormPack webtoon;
-    webtoon.id = QStringLiteral("webtoon-color");
-    webtoon.name = QStringLiteral("Webtoon Full Color");
-    webtoon.ltStyleMode = 2;
-    webtoon.lineThickness = 1.10;
-    webtoon.screentoneDensity = 0.25;
-    webtoon.screentonePitchPx = 6.0;
-    webtoon.screentoneAngleDeg = 45.0;
-    webtoon.toneBands = 3;
-    webtoon.enableFaceSdf = true;
-    webtoon.enableHairAngelRing = true;
-    webtoon.crosshatchStrength = 0.08;
-
-    StyleFormPack wash;
-    wash.id = QStringLiteral("editorial-wash");
-    wash.name = QStringLiteral("Editorial Greyscale Wash");
-    wash.ltStyleMode = 1;
-    wash.lineThickness = 1.30;
-    wash.screentoneDensity = 0.48;
-    wash.screentonePitchPx = 5.5;
-    wash.screentoneAngleDeg = 45.0;
-    wash.toneBands = 5;
-    wash.enableFaceSdf = true;
-    wash.enableHairAngelRing = true;
-    wash.crosshatchStrength = 0.22;
-
-    return {shonen, seinen, shojo, webtoon, wash};
-}
-
-void StudioSession::applyStyleFormPack(const StyleFormPack &pack, bool applyToAllExistingPanels)
-{
-    const StyleFormPack packCopy = pack;
-    mutateWithUndo([&](ProjectDocument &doc) {
-        doc.styleFormPack = packCopy;
-        if (applyToAllExistingPanels) {
-            for (PageNode &pg : doc.pages) {
-                for (PanelNode &pn : pg.panels) {
-                    if (pn.scene3d.enabled && !pn.scene3d.overrideStylePack) {
-                        pn.scene3d.lt.styleMode = packCopy.ltStyleMode;
-                        pn.scene3d.lt.lineThickness = packCopy.lineThickness;
-                        pn.scene3d.lt.screentoneDensity = packCopy.screentoneDensity;
-                        pn.scene3d.lt.screentonePitchPx = packCopy.screentonePitchPx;
-                        pn.scene3d.lt.screentoneAngleDeg = packCopy.screentoneAngleDeg;
-                        pn.scene3d.lt.toneBands = packCopy.toneBands;
-                        pn.scene3d.lt.enableFaceSdf = packCopy.enableFaceSdf;
-                        pn.scene3d.lt.enableHairAngelRing = packCopy.enableHairAngelRing;
-                        pn.scene3d.lt.crosshatchStrength = packCopy.crosshatchStrength;
-                        /* Preserve PanelRenderState::Baked so frozen panels flag stale instead of silently unbaking. */
-                    }
-                }
-            }
-        }
-        doc.history.prepend(QStringLiteral("%1 StyleFormPack '%2'")
-            .arg(packCopy.locked ? QStringLiteral("Locked") : QStringLiteral("Applied"), packCopy.name));
-    });
-    Q_EMIT documentChanged();
 }

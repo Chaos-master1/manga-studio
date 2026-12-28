@@ -9,7 +9,6 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMetaObject>
-#include <QPointer>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -19,7 +18,9 @@
 
 ModelManagerDialog::ModelManagerDialog(QWidget *parent)
     : QDialog(parent)
+    , m_shared(std::make_shared<SharedState>())
 {
+    m_shared->owner = this;
     setObjectName(QStringLiteral("modelManagerDialog"));
     setWindowTitle(QStringLiteral("Crow Studio — Local AI & ONNX Model Manager Hub"));
     resize(780, 520);
@@ -88,33 +89,54 @@ ModelManagerDialog::ModelManagerDialog(QWidget *parent)
     refreshStatus();
 }
 
-void ModelManagerDialog::refreshStatus()
+ModelManagerDialog::~ModelManagerDialog()
 {
-    const CrowAi::OnnxRuntimeStatus onnx = CrowAi::OnnxAiEngine::inspectStatus();
-    const CrowAi::HttpResponse ollamaResp = CrowAi::LocalHttpClient::get(QStringLiteral("http://127.0.0.1:11434/api/tags"), 200);
-    const CrowAi::DiffusionProbeStatus diff = CrowAi::LocalDiffusionBridge::probeRuntime();
+    if (m_shared) {
+        std::lock_guard<std::mutex> lock(m_shared->mu);
+        m_shared->alive = false;
+        m_shared->owner = nullptr;
+    }
+}
 
-    const QString onnxStr = onnx.onnxRuntimeAvailable
-        ? QStringLiteral("<span style='color:#4ade80;'>%1</span>").arg(onnx.executionProviderName)
-        : QStringLiteral("<span style='color:#f87171;'>Unavailable</span>");
-    const QString ollamaStr = ollamaResp.ok
-        ? QStringLiteral("<span style='color:#4ade80;'>Online (127.0.0.1:11434)</span>")
-        : QStringLiteral("<span style='color:#fbbf24;'>Offline (Optional VLM/LLM)</span>");
-    const QString diffStr = (diff.comfyUiReachable || diff.sdCppCliFound)
-        ? QStringLiteral("<span style='color:#4ade80;'>Ready (%1)</span>").arg(diff.comfyUiReachable ? QStringLiteral("ComfyUI") : QStringLiteral("sd.cpp"))
-        : QStringLiteral("<span style='color:#93c5fd;'>Built-In Mangaka Finish</span>");
-
+void ModelManagerDialog::updateRuntimeSummary(
+    const QString &onnxHtml,
+    const QString &ollamaHtml,
+    const QString &diffHtml,
+    const QString &modelsDir,
+    int readyCount,
+    int totalCount)
+{
+    if (!m_runtimeSummary) return;
     m_runtimeSummary->setText(QStringLiteral(
         "<b>ONNX Runtime:</b> %1 &nbsp;&nbsp;|&nbsp;&nbsp; "
         "<b>Ollama:</b> %2 &nbsp;&nbsp;|&nbsp;&nbsp; "
         "<b>Diffusion:</b> %3<br>"
         "<b>Models Directory:</b> %4 (%5 / %6 ready)")
-        .arg(onnxStr, ollamaStr, diffStr, CrowAi::OnnxAiEngine::modelsDirectory())
-        .arg(onnx.readyModels())
-        .arg(onnx.models.size()));
+        .arg(onnxHtml, ollamaHtml, diffHtml, modelsDir)
+        .arg(readyCount)
+        .arg(totalCount));
+}
 
-    m_modelTable->setRowCount(static_cast<int>(onnx.models.size()));
-    for (int i = 0; i < onnx.models.size(); ++i) {
+void ModelManagerDialog::refreshStatus()
+{
+    const CrowAi::OnnxRuntimeStatus onnx = CrowAi::OnnxAiEngine::inspectStatus();
+    const QString modelsDir = CrowAi::OnnxAiEngine::modelsDirectory();
+    const int readyCount = onnx.readyModels();
+    const int totalCount = static_cast<int>(onnx.models.size());
+
+    const QString onnxStr = onnx.onnxRuntimeAvailable
+        ? QStringLiteral("<span style='color:#4ade80;'>%1</span>").arg(onnx.executionProviderName.toHtmlEscaped())
+        : QStringLiteral("<span style='color:#f87171;'>Unavailable</span>");
+    updateRuntimeSummary(
+        onnxStr,
+        QStringLiteral("<span style='color:#93c5fd;'>Probing...</span>"),
+        QStringLiteral("<span style='color:#93c5fd;'>Probing...</span>"),
+        modelsDir.toHtmlEscaped(),
+        readyCount,
+        totalCount);
+
+    m_modelTable->setRowCount(totalCount);
+    for (int i = 0; i < totalCount; ++i) {
         const CrowAi::OnnxModelInfo &mi = onnx.models[i];
         const bool isValid = mi.present && mi.fileSizeBytes > 1000000;
         m_modelTable->setItem(i, 0, new QTableWidgetItem(mi.key));
@@ -126,6 +148,29 @@ void ModelManagerDialog::refreshStatus()
         m_modelTable->setItem(i, 3, new QTableWidgetItem(mb));
         m_modelTable->setItem(i, 4, new QTableWidgetItem(mi.fileName));
     }
+
+    const std::shared_ptr<SharedState> st = m_shared;
+    const uint64_t seq = st->probeSeq.fetch_add(1) + 1;
+    std::thread([st, seq, onnxStr, modelsDir, readyCount, totalCount]() {
+        const CrowAi::HttpResponse ollamaResp = CrowAi::LocalHttpClient::get(QStringLiteral("http://127.0.0.1:11434/api/tags"), 250);
+        const CrowAi::DiffusionProbeStatus diff = CrowAi::LocalDiffusionBridge::probeRuntime();
+        const QString ollamaStr = ollamaResp.ok
+            ? QStringLiteral("<span style='color:#4ade80;'>Online (127.0.0.1:11434)</span>")
+            : QStringLiteral("<span style='color:#fbbf24;'>Offline (Optional VLM/LLM)</span>");
+        const QString diffStr = (diff.comfyUiReachable || diff.sdCppCliFound)
+            ? QStringLiteral("<span style='color:#4ade80;'>Ready (%1)</span>").arg(diff.comfyUiReachable ? QStringLiteral("ComfyUI") : QStringLiteral("sd.cpp"))
+            : QStringLiteral("<span style='color:#93c5fd;'>Built-In Mangaka Finish</span>");
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner || st->probeSeq.load() != seq) {
+            return;
+        }
+        QMetaObject::invokeMethod(st->owner, [st, seq, onnxStr, ollamaStr, diffStr, modelsDir, readyCount, totalCount]() {
+            if (!st->alive || !st->owner || st->probeSeq.load() != seq) {
+                return;
+            }
+            st->owner->updateRuntimeSummary(onnxStr, ollamaStr, diffStr, modelsDir.toHtmlEscaped(), readyCount, totalCount);
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 int ModelManagerDialog::modelRowCount() const
@@ -138,23 +183,25 @@ void ModelManagerDialog::handleDownloadAll()
     if (m_downloadAllBtn) m_downloadAllBtn->setEnabled(false);
     if (m_refreshBtn) m_refreshBtn->setEnabled(false);
     if (m_statusLabel) m_statusLabel->setText(QStringLiteral("Downloading missing models in background..."));
-    QPointer<ModelManagerDialog> self(this);
-    std::thread([self]() {
+    const std::shared_ptr<SharedState> st = m_shared;
+    std::thread([st]() {
         QString err;
         const int downloaded = CrowAi::OnnxAiEngine::downloadAllMissingModels(&err);
-        if (!self) return;
-        QMetaObject::invokeMethod(self.data(), [self, downloaded, err]() {
-            if (!self) return;
-            if (self->m_downloadAllBtn) self->m_downloadAllBtn->setEnabled(true);
-            if (self->m_refreshBtn) self->m_refreshBtn->setEnabled(true);
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, downloaded, err]() {
+            if (!st->alive || !st->owner) return;
+            ModelManagerDialog *dlg = st->owner;
+            if (dlg->m_downloadAllBtn) dlg->m_downloadAllBtn->setEnabled(true);
+            if (dlg->m_refreshBtn) dlg->m_refreshBtn->setEnabled(true);
             if (downloaded > 0) {
-                self->m_statusLabel->setText(QStringLiteral("Downloaded %1 model(s) successfully.").arg(downloaded));
+                dlg->m_statusLabel->setText(QStringLiteral("Downloaded %1 model(s) successfully.").arg(downloaded));
             } else if (!err.isEmpty()) {
-                self->m_statusLabel->setText(QStringLiteral("Download note: %1").arg(err));
+                dlg->m_statusLabel->setText(QStringLiteral("Download note: %1").arg(err));
             } else {
-                self->m_statusLabel->setText(QStringLiteral("All registered models are already present."));
+                dlg->m_statusLabel->setText(QStringLiteral("All registered models are already present."));
             }
-            self->refreshStatus();
+            dlg->refreshStatus();
         }, Qt::QueuedConnection);
     }).detach();
 }

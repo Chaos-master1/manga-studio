@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QPainter>
+#include <QUrl>
 #include <algorithm>
 
 namespace
@@ -405,6 +406,64 @@ Render3D::LtRenderParams Panel3DManager::toRenderLt(const PanelLtSettings &lt, i
     return p;
 }
 
+QString Panel3DManager::resolvePropModelUri(const QString &propKey, const QString &blobsRoot)
+{
+    const QString trimmed = propKey.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    const QString lower = trimmed.toLower();
+    if (lower.startsWith(QLatin1String("builtin://prop/"))) {
+        return QStringLiteral("builtin://prop/") + lower.mid(QStringLiteral("builtin://prop/").length());
+    }
+    if (lower.startsWith(QLatin1String("builtin://set/"))) {
+        return QStringLiteral("builtin://set/") + lower.mid(QStringLiteral("builtin://set/").length());
+    }
+    if (lower.startsWith(QLatin1String("builtin://anime/"))
+        || lower == QLatin1String("builtin://mannequin")) {
+        return trimmed;
+    }
+    if (lower.startsWith(QLatin1String("set/"))) {
+        return QStringLiteral("builtin://set/") + lower.mid(4);
+    }
+    if (lower.startsWith(QLatin1String("file://"))) {
+        const QString local = QUrl(trimmed).toLocalFile();
+        return local.isEmpty() ? trimmed : QFileInfo(local).absoluteFilePath();
+    }
+    if ((lower.startsWith(QLatin1String("blobs/")) || lower.startsWith(QLatin1String("blobs\\")))
+        && !blobsRoot.isEmpty()) {
+        const QString relTail = trimmed.mid(6);
+        const QString cand1 = QDir(blobsRoot).filePath(relTail);
+        if (QFileInfo::exists(cand1)) {
+            return QFileInfo(cand1).absoluteFilePath();
+        }
+        const QString cand2 = QDir(blobsRoot).filePath(trimmed);
+        if (QFileInfo::exists(cand2)) {
+            return QFileInfo(cand2).absoluteFilePath();
+        }
+        return QFileInfo(cand1).absoluteFilePath();
+    }
+    const bool hasModelExt = lower.endsWith(QLatin1String(".glb"))
+        || lower.endsWith(QLatin1String(".gltf"))
+        || lower.endsWith(QLatin1String(".vrm"));
+    const QFileInfo fi(trimmed);
+    if (hasModelExt || fi.isAbsolute() || fi.exists()) {
+        return fi.absoluteFilePath();
+    }
+    return QStringLiteral("builtin://prop/") + lower;
+}
+
+double Panel3DManager::recommendedPropScaleForModel(const Render3D::VrmModel &model, double targetMaxExtentMeters)
+{
+    const QVector3D ext = model.boundsMax - model.boundsMin;
+    const double maxExtent = static_cast<double>(std::max({ext.x(), ext.y(), ext.z()}));
+    if (!std::isfinite(maxExtent) || maxExtent <= 1.0e-4) {
+        return 1.0;
+    }
+    const double target = std::max(0.05, targetMaxExtentMeters);
+    return std::clamp(target / maxExtent, 0.05, 10.0);
+}
+
 std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
     const PanelScene3D &scene,
     Panel3DManager &mgr)
@@ -522,19 +581,16 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
         };
 
         for (const StagePropItem &p : scene.props) {
-            const QString key = p.propKey.trimmed().toLower();
-            if (key.isEmpty()) continue;
-            Render3D::PosedCharacterInstance inst;
-            QString uri;
-            if (key.startsWith(QLatin1String("builtin://set/"))) {
-                uri = key;
-            } else if (key.startsWith(QLatin1String("set/"))) {
-                uri = QStringLiteral("builtin://set/") + key.mid(4);
-            } else if (key.startsWith(QLatin1String("builtin://prop/"))) {
-                uri = key;
-            } else {
-                uri = QStringLiteral("builtin://prop/") + key;
+            const QString rawKey = p.propKey.trimmed();
+            if (rawKey.isEmpty()) continue;
+            const QString keyLower = rawKey.toLower();
+            const QString uri = Panel3DManager::resolvePropModelUri(rawKey, mgr.projectBlobsRoot());
+            if (uri.isEmpty()) continue;
+            const bool isBuiltinUri = uri.startsWith(QLatin1String("builtin://"), Qt::CaseInsensitive);
+            if (!isBuiltinUri && !QFileInfo::exists(uri)) {
+                continue;
             }
+            Render3D::PosedCharacterInstance inst;
             inst.modelOwner = mgr.loadOrGetModelShared(uri);
             inst.model = inst.modelOwner.get();
             if (!inst.model || !inst.model->valid) continue;
@@ -543,7 +599,8 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
 
             const QString socket = p.socketBone.trimmed().toLower();
             if (socket.isEmpty() || socket == QLatin1String("floor")) {
-                const bool isArchSet = key.startsWith(QLatin1String("set/")) || key.startsWith(QLatin1String("builtin://set/"));
+                const bool isArchSet = keyLower.startsWith(QLatin1String("set/"))
+                    || keyLower.startsWith(QLatin1String("builtin://set/"));
                 const float baseY = static_cast<float>(p.worldPos.y());
                 /* Architectural stage sets author their walking deck at y=0 (sub-deck slabs & distant towers dip below y=0). */
                 const float yPos = (p.floorSnap && !isArchSet) ? (baseY - inst.model->boundsMin.y() * sc) : baseY;

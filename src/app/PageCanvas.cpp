@@ -125,16 +125,35 @@ PageCanvas::PageCanvas(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
     setAcceptDrops(true);
 
-    /* Wave 15A: Lightweight marching-ants animation timer (active only when a selection exists) */
-    auto *antsTimer = new QTimer(this);
-    antsTimer->setInterval(120);
-    connect(antsTimer, &QTimer::timeout, this, [this]() {
+    /* Wave 15A: Demand-driven marching-ants timer (zero idle wakeups without selection) */
+    m_antsTimer = new QTimer(this);
+    m_antsTimer->setInterval(120);
+    connect(m_antsTimer, &QTimer::timeout, this, [this]() {
         if (m_session && m_session->hasSelection()) {
             m_marchingAntsOffset = std::fmod(m_marchingAntsOffset + 1.5, 12.0);
             update();
+        } else {
+            m_antsTimer->stop();
         }
     });
-    antsTimer->start();
+}
+
+bool PageCanvas::isMarchingAntsTimerActive() const
+{
+    return m_antsTimer && m_antsTimer->isActive();
+}
+
+void PageCanvas::syncMarchingAntsTimer()
+{
+    if (!m_antsTimer) {
+        return;
+    }
+    const bool wantActive = (m_session != nullptr && m_session->hasSelection());
+    if (wantActive && !m_antsTimer->isActive()) {
+        m_antsTimer->start();
+    } else if (!wantActive && m_antsTimer->isActive()) {
+        m_antsTimer->stop();
+    }
 }
 
 void PageCanvas::setSession(StudioSession *session)
@@ -177,12 +196,17 @@ void PageCanvas::setSession(StudioSession *session)
                 m_hoveredStrokePanel = -1;
                 m_hoveredStrokeIndex = -1;
             }
+            syncMarchingAntsTimer();
             update();
         });
-        connect(m_session, &StudioSession::selectionChanged, this, qOverload<>(&PageCanvas::update));
+        connect(m_session, &StudioSession::selectionChanged, this, [this]() {
+            syncMarchingAntsTimer();
+            update();
+        });
         connect(m_session, &StudioSession::toolChanged, this, &PageCanvas::updateCursor);
     }
 
+    syncMarchingAntsTimer();
     invalidateStrokeCache();
     update();
 }
