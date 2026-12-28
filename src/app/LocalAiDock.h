@@ -103,6 +103,7 @@ private:
     void handleUpscalePanel();
     void handleSdFinishPanel();
     void handleRenderElitePage();
+    void handleRenderOneShot();
     void handleLaunchSidecar();
     void handleEstimateDepth();
     void handleSmartCutout();
@@ -176,6 +177,7 @@ private:
     QPushButton *m_upscaleBtn = nullptr;
     QPushButton *m_sdFinishBtn = nullptr;
     QPushButton *m_renderElitePageBtn = nullptr;
+    QPushButton *m_renderOneShotBtn = nullptr;
     QPushButton *m_launchSidecarBtn = nullptr;
     QLineEdit *m_sdPromptEdit = nullptr;
     QComboBox *m_sdStyleCombo = nullptr;

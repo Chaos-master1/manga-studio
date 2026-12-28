@@ -824,6 +824,7 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
             return 2;
         }
         CrowAi::DiffusionFinishRequest req;
+        const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
         req.compositeImage = cond.compositePreview;
         req.inkLayer = cond.inkLayer;
         req.depthMap = cond.depthMap;
@@ -835,10 +836,14 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
         req.protectCharacterMask = false;
         req.targetWidth = pw;
         req.targetHeight = ph;
+        req.depthScale = tune.depthScale;
+        req.cannyScale = tune.cannyScale;
+        req.depthEnd = tune.depthEnd;
+        req.cannyEnd = tune.cannyEnd;
         req.seed = 1100 + i;
 
-        std::fprintf(stderr, "render-elite-page: panel %d (%dx%d -> bucket %dx%d) prompt='%s'\n",
-            i, pw, ph, bucket.width(), bucket.height(), req.prompt.toUtf8().constData());
+        std::fprintf(stderr, "render-elite-page: panel %d [%s] (%dx%d -> bucket %dx%d) prompt='%s'\n",
+            i, tune.shotClass.toUtf8().constData(), pw, ph, bucket.width(), bucket.height(), req.prompt.toUtf8().constData());
 
         QElapsedTimer et;
         et.start();
@@ -865,7 +870,7 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
         aiLayer.rasterImagePath = blobName;
         aiLayer.aiProvenanceTag = QStringLiteral("elite_neural_%1").arg(stylePreset);
         aiLayer.rasterPanelId = panel.id;
-        pg.layers.append(aiLayer);
+        StudioSession::insertOrReplaceAiFinishLayer(pg, aiLayer);
         panel.scene3d.aiProvenanceTag = aiLayer.aiProvenanceTag;
     }
 
@@ -891,4 +896,361 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
 
     std::fprintf(stderr, "render-elite-page written to %s\n", outDir.toUtf8().constData());
     return 0;
+}
+
+int runRenderOneShot(
+    const QString &outDir,
+    const QString &stylePreset,
+    int targetPages,
+    const QString &storyOrScriptPath)
+{
+    QElapsedTimer totalTimer;
+    totalTimer.start();
+    QDir().mkpath(outDir);
+    const QString projectRoot = QDir(outDir).filePath(QStringLiteral("project"));
+    const QString blobsDir = QDir(projectRoot).filePath(QStringLiteral("blobs"));
+    QDir().mkpath(blobsDir);
+
+    CrowAi::OneShotSpec spec;
+    spec.targetPages = qBound(4, targetPages, 6);
+    spec.enableJapaneseVerticalText = false;
+    spec.enableSsaa2x = true;
+
+    const QFileInfo storyFi(storyOrScriptPath);
+    if (storyFi.exists() && storyFi.isFile()) {
+        QFile sf(storyFi.absoluteFilePath());
+        if (sf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            spec.storyPreset = QStringLiteral("custom");
+            spec.customScript = QString::fromUtf8(sf.readAll());
+            spec.title = storyFi.completeBaseName().replace(QLatin1Char('_'), QLatin1Char(' ')).toUpper();
+            sf.close();
+        }
+    } else if (!storyOrScriptPath.trimmed().isEmpty()
+               && storyOrScriptPath.compare(QLatin1String("vermilion_watch"), Qt::CaseInsensitive) != 0) {
+        spec.storyPreset = QStringLiteral("custom");
+        spec.customScript = storyOrScriptPath.trimmed();
+    } else {
+        spec.storyPreset = QStringLiteral("vermilion_watch");
+    }
+
+    const QByteArray envVrm = qgetenv("CROW_ELITE_VRM");
+    if (!envVrm.isEmpty()) {
+        const QString vp = QString::fromUtf8(envVrm).trimmed();
+        if (QFileInfo::exists(vp)) spec.castVrmOverrides = {vp};
+    }
+
+    ProjectDocument doc = CrowAi::MangaWorldEngine::generateOneShotManga(spec);
+    CrowAi::ContinuityReport preAudit = CrowAi::MangaWorldEngine::auditContinuity(doc);
+    int autoFixed = 0;
+    if (!preAudit.passed) {
+        autoFixed = CrowAi::MangaWorldEngine::autoFixContinuity(doc);
+        preAudit = CrowAi::MangaWorldEngine::auditContinuity(doc);
+    }
+    std::fprintf(stderr, "render-oneshot: title='%s' pages=%d preset='%s' continuity=%s (issues=%d autofixed=%d)\n",
+        doc.title.toUtf8().constData(), static_cast<int>(doc.pages.size()),
+        stylePreset.toUtf8().constData(), preAudit.passed ? "PASS" : "FAIL",
+        static_cast<int>(preAudit.issues.size()), autoFixed);
+
+    Panel3DManager mgr;
+    mgr.setProjectBlobsRoot(blobsDir);
+
+    const int pageW = 1200;
+    const int pageH = 1697;
+    const QRectF pageRect(0.0, 0.0, pageW, pageH);
+
+    auto renderPageImg = [&](const PageNode &pg, int pageNum) -> QImage {
+        QImage img(pageW, pageH, QImage::Format_RGBA8888);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        PageRenderOptions opts;
+        opts.panel3DManager = &mgr;
+        opts.blobsRootPath = blobsDir;
+        opts.forExport = true;
+        opts.showGuidesAndMeta = false;
+        opts.burnText = true;
+        opts.showPageNumbers = true;
+        opts.pageNumber = pageNum;
+        opts.runningHeader = doc.title;
+        PageRenderer::renderPage(p, pg, pageRect, opts);
+        return img;
+    };
+
+    if (!doc.pages.isEmpty()) {
+        Render3D::WicImageCodec::savePng(
+            renderPageImg(doc.pages[0], 1),
+            QDir(outDir).filePath(QStringLiteral("before_page_01.png")));
+    }
+
+    /* Stage A: Collect ALL prompts across ALL pages in ONE batch CLIP encode call */
+    QList<QPair<QString, QString>> allPrepPairs;
+    for (const PageNode &pg : doc.pages) {
+        for (const PanelNode &panel : pg.panels) {
+            if (!panel.scene3d.enabled) continue;
+            allPrepPairs.append({
+                CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
+                stylePreset
+            });
+        }
+    }
+    const CrowAi::DiffusionProbeStatus probe = CrowAi::LocalDiffusionBridge::probeRuntime();
+    std::fprintf(stderr, "render-oneshot: probe='%s' totalPanels=%d\n",
+        probe.summary.toUtf8().constData(), static_cast<int>(allPrepPairs.size()));
+    CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(allPrepPairs);
+
+    /* Stage B: Render every panel across every page with shot-adaptive ControlNet tuning */
+    QJsonArray pagesManifest;
+    QList<QImage> renderedPages;
+    QStringList pageFileNames;
+    int totalPanelsRendered = 0;
+
+    for (int pi = 0; pi < doc.pages.size(); ++pi) {
+        PageNode &pg = doc.pages[pi];
+        QJsonArray panelsManifest;
+        for (int ni = 0; ni < pg.panels.size(); ++ni) {
+            PanelNode &panel = pg.panels[ni];
+            if (!panel.scene3d.enabled) continue;
+            const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+            const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+            const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+            const Render3D::LtRenderOutput cond = mgr.renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+            if (!cond.success) {
+                std::fprintf(stderr, "render-oneshot: P%d.%d conditioning failed: %s\n",
+                    pi + 1, ni + 1, cond.errorMessage.toUtf8().constData());
+                return 2;
+            }
+            const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
+            CrowAi::DiffusionFinishRequest req;
+            req.compositeImage = cond.compositePreview;
+            req.inkLayer = cond.inkLayer;
+            req.depthMap = cond.depthMap;
+            req.normalMap = cond.normalMap;
+            req.instanceIdMap = cond.instanceIdMap;
+            req.openPoseMap = cond.openPoseMap;
+            req.stylePreset = stylePreset;
+            req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            req.protectCharacterMask = false;
+            req.targetWidth = pw;
+            req.targetHeight = ph;
+            req.depthScale = tune.depthScale;
+            req.cannyScale = tune.cannyScale;
+            req.depthEnd = tune.depthEnd;
+            req.cannyEnd = tune.cannyEnd;
+            req.seed = 2200 + pi * 100 + ni;
+
+            std::fprintf(stderr, "render-oneshot: P%d.%d [%s] %dx%d->%dx%d prompt='%s'\n",
+                pi + 1, ni + 1, tune.shotClass.toUtf8().constData(), pw, ph,
+                bucket.width(), bucket.height(), req.prompt.toUtf8().constData());
+
+            QElapsedTimer pt;
+            pt.start();
+            const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+            if (!res.success || res.outputImage.isNull()) {
+                std::fprintf(stderr, "render-oneshot: P%d.%d failed: %s\n",
+                    pi + 1, ni + 1, res.errorMessage.toUtf8().constData());
+                return 3;
+            }
+            const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, res.outputImage);
+            if (blobName.isEmpty()) {
+                std::fprintf(stderr, "render-oneshot: P%d.%d blob write failed\n", pi + 1, ni + 1);
+                return 4;
+            }
+            LayerNode aiLayer;
+            aiLayer.id = QStringLiteral("ai-finish-%1").arg(panel.id);
+            aiLayer.name = QStringLiteral("AI Finish - %1").arg(panel.label);
+            aiLayer.visible = true;
+            aiLayer.opacity = 1.0;
+            aiLayer.blendMode = LayerBlendMode::Normal;
+            aiLayer.rasterImagePath = blobName;
+            aiLayer.aiProvenanceTag = QStringLiteral("oneshot_neural_%1").arg(stylePreset);
+            aiLayer.rasterPanelId = panel.id;
+            StudioSession::insertOrReplaceAiFinishLayer(pg, aiLayer);
+            panel.scene3d.aiProvenanceTag = aiLayer.aiProvenanceTag;
+            ++totalPanelsRendered;
+
+            panelsManifest.append(QJsonObject{
+                {QStringLiteral("panelIndex"), ni},
+                {QStringLiteral("shotClass"), tune.shotClass},
+                {QStringLiteral("bucket"), QStringLiteral("%1x%2").arg(bucket.width()).arg(bucket.height())},
+                {QStringLiteral("seed"), req.seed},
+                {QStringLiteral("prompt"), req.prompt},
+                {QStringLiteral("beat"), panel.beat},
+                {QStringLiteral("backend"), res.backendUsed},
+                {QStringLiteral("edgeIoU"), res.edgeIoU},
+                {QStringLiteral("elapsedMs"), static_cast<qint64>(pt.elapsed())},
+                {QStringLiteral("balloonCount"), static_cast<int>(panel.balloons.size())},
+                {QStringLiteral("sfxCount"), static_cast<int>(panel.objects.size())}
+            });
+            std::fprintf(stderr, "render-oneshot: P%d.%d done in %lldms (IoU=%.2f)\n",
+                pi + 1, ni + 1, static_cast<long long>(pt.elapsed()), res.edgeIoU);
+        }
+
+        const QImage pgImg = renderPageImg(pg, pi + 1);
+        const QString fileName = QStringLiteral("page_%1.png").arg(pi + 1, 2, 10, QLatin1Char('0'));
+        Render3D::WicImageCodec::savePng(pgImg, QDir(outDir).filePath(fileName));
+        const CrowAi::PageCritiqueReport crit = CrowAi::MangaVisualCritic::critiqueRenderedPage(pg, pgImg, &doc.worldState);
+        renderedPages.append(pgImg);
+        pageFileNames.append(fileName);
+
+        pagesManifest.append(QJsonObject{
+            {QStringLiteral("page"), pi + 1},
+            {QStringLiteral("title"), pg.title},
+            {QStringLiteral("layout"), pg.templateLabel},
+            {QStringLiteral("file"), fileName},
+            {QStringLiteral("criticScore"), crit.overallScore},
+            {QStringLiteral("criticIssues"), crit.summary},
+            {QStringLiteral("panels"), panelsManifest}
+        });
+    }
+
+    /* Full-Issue Contact Sheet: oneshot_overview.png (3x2 grid) */
+    if (!renderedPages.isEmpty()) {
+        const int cols = 3;
+        const int rows = (static_cast<int>(renderedPages.size()) + cols - 1) / cols;
+        const int thumbW = 600;
+        const int thumbH = 848;
+        const int gap = 24;
+        const int bannerH = 92;
+        const int capH = 38;
+        QImage sheet(cols * thumbW + (cols + 1) * gap,
+                     bannerH + rows * (thumbH + capH + gap) + gap,
+                     QImage::Format_RGBA8888);
+        sheet.fill(QColor(QStringLiteral("#111319")));
+        QPainter sp(&sheet);
+        sp.setRenderHint(QPainter::Antialiasing, true);
+        sp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        sp.setFont(QFont(QStringLiteral("Segoe UI"), 24, QFont::Bold));
+        sp.setPen(QColor(QStringLiteral("#f1f5f9")));
+        sp.drawText(QRect(gap, 16, sheet.width() - gap * 2, 40), Qt::AlignCenter,
+            QStringLiteral("%1 — FULL %2-PAGE ONE-SHOT (%3)").arg(doc.title).arg(renderedPages.size()).arg(stylePreset));
+        sp.setFont(QFont(QStringLiteral("Segoe UI"), 13));
+        sp.setPen(QColor(QStringLiteral("#94a3b8")));
+        sp.drawText(QRect(gap, 56, sheet.width() - gap * 2, 26), Qt::AlignCenter,
+            QStringLiteral("Crow Studio v12.0 · %1 Panels · Continuity: %2 · 100% Local RTX Neural Pipeline")
+                .arg(totalPanelsRendered).arg(preAudit.passed ? QStringLiteral("PASS (0 issues)") : QStringLiteral("WARN")));
+
+        for (int i = 0; i < renderedPages.size(); ++i) {
+            const int c = i % cols;
+            const int r = i / cols;
+            const int x = gap + c * (thumbW + gap);
+            const int y = bannerH + gap + r * (thumbH + capH + gap);
+            sp.fillRect(QRect(x - 2, y - 2, thumbW + 4, thumbH + 4), QColor(QStringLiteral("#262b38")));
+            sp.drawImage(QRect(x, y, thumbW, thumbH), renderedPages[i]);
+            sp.setFont(QFont(QStringLiteral("Segoe UI"), 12, QFont::Bold));
+            sp.setPen(QColor(QStringLiteral("#cbd5e1")));
+            sp.drawText(QRect(x, y + thumbH + 6, thumbW, capH - 6), Qt::AlignCenter,
+                QStringLiteral("P%1 — %2").arg(i + 1).arg(doc.pages[i].title));
+        }
+        Render3D::WicImageCodec::savePng(sheet, QDir(outDir).filePath(QStringLiteral("oneshot_overview.png")));
+    }
+
+    /* Save editable Crow Studio project */
+    ProjectStore store(projectRoot);
+    QString saveErr;
+    const bool projectSaved = store.saveStudioSession(doc, 0, 0, &saveErr);
+
+    /* Export PDF + CBZ */
+    StudioSession sess;
+    sess.replaceDocument(doc, 0, 0);
+    ExportPipeline exp(&sess);
+    exp.setPanel3DManager(&mgr);
+    exp.setProjectBlobsRoot(blobsDir);
+    ExportProfile pdfProf;
+    pdfProf.dpi = 200;
+    pdfProf.colorMode = ColorMode::Grayscale;
+    const QString pdfPath = QDir(outDir).filePath(QStringLiteral("oneshot.pdf"));
+    QString pdfErr;
+    const bool pdfOk = exp.exportPdfDocument(pdfProf, pdfPath, &pdfErr);
+
+    BookPublishOptions cbzOpts;
+    cbzOpts.dpi = 200;
+    cbzOpts.maxLongEdgePx = 1800;
+    cbzOpts.panel3DManager = &mgr;
+    cbzOpts.blobsRootPath = blobsDir;
+    const QString cbzPath = QDir(outDir).filePath(QStringLiteral("oneshot.cbz"));
+    const BookPublishResult cbzRes = BookPublisher::exportCbz(doc, cbzPath, cbzOpts);
+
+    /* Self-contained interactive HTML reader (Single / Spread / Vertical Strip + arrow keys) */
+    QStringList jsPages;
+    for (int i = 0; i < pageFileNames.size(); ++i) {
+        QString titleEsc = doc.pages[i].title;
+        titleEsc.replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char('"'), QStringLiteral("\\\""));
+        jsPages.append(QStringLiteral("{\"src\":\"%1\",\"title\":\"%2\"}").arg(pageFileNames[i], titleEsc));
+    }
+    const QString docTitleEsc = doc.title.toHtmlEscaped();
+    const QString html = QStringLiteral(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>%1 — Crow Studio Reader</title>"
+        "<style>"
+        "body{margin:0;background:#0e1015;color:#e5e7eb;font-family:'Segoe UI',system-ui,sans-serif;}"
+        "header{position:sticky;top:0;z-index:10;display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 20px;background:#161922;border-bottom:1px solid #262b38;}"
+        "h1{font-size:15px;margin:0;letter-spacing:.04em;}"
+        ".controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}"
+        "button{background:#232836;color:#e5e7eb;border:1px solid #353c4f;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12px;}"
+        "button.active,button:hover{background:#c2410c;border-color:#ea580c;color:#fff;}"
+        "main{display:flex;justify-content:center;align-items:flex-start;padding:24px;min-height:calc(100vh - 60px);}"
+        ".single img{max-height:86vh;max-width:94vw;box-shadow:0 16px 48px rgba(0,0,0,.6);background:#fff;}"
+        ".spread{display:flex;gap:10px;justify-content:center;flex-wrap:nowrap;}"
+        ".spread img{max-height:86vh;max-width:46vw;box-shadow:0 16px 48px rgba(0,0,0,.6);background:#fff;}"
+        ".strip{display:flex;flex-direction:column;gap:18px;align-items:center;}"
+        ".strip img{max-width:860px;width:94vw;box-shadow:0 12px 36px rgba(0,0,0,.5);background:#fff;}"
+        "#info{font-size:12px;color:#94a3b8;min-width:110px;text-align:center;}"
+        "</style></head><body>"
+        "<header><h1>%1</h1>"
+        "<div class=\"controls\">"
+        "<button id=\"btnSingle\" class=\"active\">Single Page</button>"
+        "<button id=\"btnSpread\">Two-Page Spread</button>"
+        "<button id=\"btnStrip\">Vertical Strip</button>"
+        "<button id=\"btnPrev\">◀ Prev</button><span id=\"info\"></span><button id=\"btnNext\">Next ▶</button>"
+        "</div></header>"
+        "<main id=\"stage\" class=\"single\"></main>"
+        "<script>"
+        "const PAGES=[%2];let idx=0,mode='single';"
+        "const stage=document.getElementById('stage'),info=document.getElementById('info');"
+        "function render(){stage.className=mode;stage.innerHTML='';"
+        "if(mode==='strip'){PAGES.forEach(p=>{const im=document.createElement('img');im.src=p.src;im.alt=p.title;stage.appendChild(im);});info.textContent=PAGES.length+' pages';}"
+        "else if(mode==='spread'){const a=PAGES[idx];if(a){const im=document.createElement('img');im.src=a.src;im.alt=a.title;stage.appendChild(im);}const b=PAGES[idx+1];if(b){const im2=document.createElement('img');im2.src=b.src;im2.alt=b.title;stage.appendChild(im2);}info.textContent=(idx+1)+'-'+Math.min(idx+2,PAGES.length)+' / '+PAGES.length;}"
+        "else{const p=PAGES[idx];const im=document.createElement('img');im.src=p.src;im.alt=p.title;stage.appendChild(im);info.textContent='Page '+(idx+1)+' / '+PAGES.length;}"
+        "['Single','Spread','Strip'].forEach(m=>document.getElementById('btn'+m).classList.toggle('active',mode===m.toLowerCase()));}"
+        "function step(d){const s=(mode==='spread')?2:1;idx=Math.max(0,Math.min(PAGES.length-1,idx+d*s));render();}"
+        "document.getElementById('btnSingle').onclick=()=>{mode='single';render();};"
+        "document.getElementById('btnSpread').onclick=()=>{mode='spread';idx=idx-(idx%2);render();};"
+        "document.getElementById('btnStrip').onclick=()=>{mode='strip';render();};"
+        "document.getElementById('btnPrev').onclick=()=>step(-1);"
+        "document.getElementById('btnNext').onclick=()=>step(1);"
+        "window.addEventListener('keydown',e=>{if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1);});"
+        "render();</script></body></html>").arg(docTitleEsc, jsPages.join(QLatin1Char(',')));
+    QFile rf(QDir(outDir).filePath(QStringLiteral("reader.html")));
+    if (rf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        rf.write(html.toUtf8());
+        rf.close();
+    }
+
+    const QJsonObject manifest{
+        {QStringLiteral("title"), doc.title},
+        {QStringLiteral("logline"), doc.storyLogline},
+        {QStringLiteral("stylePreset"), stylePreset},
+        {QStringLiteral("pageCount"), static_cast<int>(doc.pages.size())},
+        {QStringLiteral("totalPanels"), totalPanelsRendered},
+        {QStringLiteral("continuityPassed"), preAudit.passed},
+        {QStringLiteral("continuityIssues"), static_cast<int>(preAudit.issues.size())},
+        {QStringLiteral("autoFixed"), autoFixed},
+        {QStringLiteral("projectSaved"), projectSaved},
+        {QStringLiteral("pdfExported"), pdfOk},
+        {QStringLiteral("pdfError"), pdfErr},
+        {QStringLiteral("cbzExported"), cbzRes.success},
+        {QStringLiteral("cbzError"), cbzRes.errorMessage},
+        {QStringLiteral("totalElapsedMs"), static_cast<qint64>(totalTimer.elapsed())},
+        {QStringLiteral("pages"), pagesManifest}
+    };
+    QFile mf(QDir(outDir).filePath(QStringLiteral("oneshot_manifest.json")));
+    if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
+        mf.close();
+    }
+
+    std::fprintf(stderr, "render-oneshot COMPLETE in %.1fs -> %s (pdf=%d cbz=%d project=%d)\n",
+        totalTimer.elapsed() / 1000.0, outDir.toUtf8().constData(),
+        pdfOk ? 1 : 0, cbzRes.success ? 1 : 0, projectSaved ? 1 : 0);
+    return (pdfOk && cbzRes.success && projectSaved) ? 0 : 5;
 }

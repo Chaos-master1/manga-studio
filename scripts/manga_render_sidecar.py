@@ -30,7 +30,7 @@ import time
 import traceback
 from typing import Dict, List, Optional, Tuple
 
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "garbage_collection_threshold:0.6,max_split_size_mb:128")
 
 import cv2
 import numpy as np
@@ -63,7 +63,8 @@ STYLE_PRESETS: Dict[str, Dict[str, object]] = {
         ),
         "negative_prompt": (
             "color, colorful, silhouette, faceless, dark face, obscured face, 3d, cgi, lowres, "
-            "bad anatomy, bad hands, extra digits, missing fingers, text, speech bubble, watermark, blurry"
+            "bad anatomy, bad hands, extra digits, missing fingers, text, speech bubble, watermark, blurry, "
+            "comic border, panel frame, split screen, multiple views, signature"
         ),
         "monochrome": True,
         "default_steps": 24,
@@ -80,7 +81,8 @@ STYLE_PRESETS: Dict[str, Dict[str, object]] = {
         ),
         "negative_prompt": (
             "color, colorful, 3d, cgi, flat shading, chibi, lowres, bad anatomy, bad hands, "
-            "extra digits, missing fingers, text, speech bubble, watermark, blurry, worst quality"
+            "extra digits, missing fingers, text, speech bubble, watermark, blurry, worst quality, "
+            "comic border, panel frame, split screen, multiple views, signature"
         ),
         "monochrome": True,
         "default_steps": 26,
@@ -97,7 +99,8 @@ STYLE_PRESETS: Dict[str, Dict[str, object]] = {
         ),
         "negative_prompt": (
             "3d, cgi, plastic skin, mannequin, lowres, bad anatomy, bad hands, extra digits, "
-            "missing fingers, text, speech bubble, watermark, blurry, worst quality, low quality"
+            "missing fingers, text, speech bubble, watermark, blurry, worst quality, low quality, "
+            "comic border, panel frame, split screen, multiple views, signature"
         ),
         "monochrome": False,
         "default_steps": 24,
@@ -114,7 +117,8 @@ STYLE_PRESETS: Dict[str, Dict[str, object]] = {
         ),
         "negative_prompt": (
             "3d, cgi, mannequin, lowres, bad anatomy, bad hands, extra digits, "
-            "missing fingers, text, speech bubble, watermark, blurry, worst quality, low quality"
+            "missing fingers, text, speech bubble, watermark, blurry, worst quality, low quality, "
+            "comic border, panel frame, split screen, multiple views, signature"
         ),
         "monochrome": False,
         "default_steps": 26,
@@ -400,8 +404,8 @@ class MangaPipelineEngine:
                 return 0
 
             import gc
+            import math
             import torch
-            from diffusers import EulerAncestralDiscreteScheduler, StableDiffusionXLPipeline
             from transformers import AutoConfig, CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer
 
             use_cuda = torch.cuda.is_available()
@@ -418,7 +422,6 @@ class MangaPipelineEngine:
             base_dir = _resolve_local_snapshot(self.model_id)
             tok1 = CLIPTokenizer.from_pretrained(base_dir, subfolder="tokenizer", local_files_only=True)
             tok2 = CLIPTokenizer.from_pretrained(base_dir, subfolder="tokenizer_2", local_files_only=True)
-            scheduler = EulerAncestralDiscreteScheduler.from_pretrained(base_dir, subfolder="scheduler", local_files_only=True)
 
             def _load_clip(cls, subfolder: str):
                 sub_dir = os.path.join(base_dir, subfolder)
@@ -450,31 +453,60 @@ class MangaPipelineEngine:
 
             te1 = _load_clip(CLIPTextModel, "text_encoder")
             te2 = _load_clip(CLIPTextModelWithProjection, "text_encoder_2")
-            enc_pipe = StableDiffusionXLPipeline(
-                vae=None,
-                text_encoder=te1,
-                text_encoder_2=te2,
-                tokenizer=tok1,
-                tokenizer_2=tok2,
-                unet=None,
-                scheduler=scheduler,
-            )
+
+            def _chunk_ids(tok, text: str, num_chunks: int):
+                raw_ids = tok(
+                    text,
+                    add_special_tokens=False,
+                    truncation=False,
+                ).input_ids
+                bos_id = tok.bos_token_id if tok.bos_token_id is not None else tok.cls_token_id
+                eos_id = tok.eos_token_id if tok.eos_token_id is not None else tok.sep_token_id
+                pad_id = tok.pad_token_id if tok.pad_token_id is not None else eos_id
+                chunks = []
+                for c in range(num_chunks):
+                    piece = raw_ids[c * 75:(c + 1) * 75]
+                    seq = [bos_id] + piece + [eos_id]
+                    if len(seq) < 77:
+                        seq += [pad_id] * (77 - len(seq))
+                    chunks.append(seq[:77])
+                return chunks
+
+            def _encode_single(tok1_, tok2_, te1_, te2_, text: str, num_chunks: int):
+                chunks1 = _chunk_ids(tok1_, text, num_chunks)
+                chunks2 = _chunk_ids(tok2_, text, num_chunks)
+                per_chunk = []
+                pooled = None
+                for c in range(num_chunks):
+                    ids1 = torch.tensor([chunks1[c]], dtype=torch.long, device=target_dev)
+                    ids2 = torch.tensor([chunks2[c]], dtype=torch.long, device=target_dev)
+                    o1 = te1_(ids1, output_hidden_states=True)
+                    h1 = o1.hidden_states[-2]
+                    o2 = te2_(ids2, output_hidden_states=True)
+                    h2 = o2.hidden_states[-2]
+                    if c == 0:
+                        pooled = o2.text_embeds if hasattr(o2, "text_embeds") else o2[0]
+                    per_chunk.append(torch.cat([h1, h2], dim=-1))
+                return torch.cat(per_chunk, dim=1), pooled
+
             with torch.inference_mode():
                 for full_prompt, neg_prompt in missing:
-                    pe, npe, ppe, nppe = enc_pipe.encode_prompt(
-                        prompt=full_prompt,
-                        negative_prompt=neg_prompt,
-                        device=torch.device(target_dev),
-                        num_images_per_prompt=1,
-                        do_classifier_free_guidance=True,
+                    max_len = max(
+                        len(tok1(full_prompt, add_special_tokens=False, truncation=False).input_ids),
+                        len(tok1(neg_prompt, add_special_tokens=False, truncation=False).input_ids),
+                        len(tok2(full_prompt, add_special_tokens=False, truncation=False).input_ids),
+                        len(tok2(neg_prompt, add_special_tokens=False, truncation=False).input_ids),
                     )
+                    num_chunks = min(2, max(1, math.ceil(max_len / 75.0)))
+                    pe, ppe = _encode_single(tok1, tok2, te1, te2, full_prompt, num_chunks)
+                    npe, nppe = _encode_single(tok1, tok2, te1, te2, neg_prompt, num_chunks)
                     self._embed_cache[(full_prompt, neg_prompt)] = (
                         pe.detach().to(device="cpu", dtype=torch.float16),
                         npe.detach().to(device="cpu", dtype=torch.float16),
                         ppe.detach().to(device="cpu", dtype=torch.float16),
                         nppe.detach().to(device="cpu", dtype=torch.float16),
                     )
-            del enc_pipe, te1, te2, tok1, tok2, scheduler
+            del te1, te2, tok1, tok2
             gc.collect()
             if use_cuda:
                 torch.cuda.empty_cache()
@@ -526,7 +558,7 @@ class MangaPipelineEngine:
             vae = _load_model_streaming(
                 AutoencoderKL, vae_dir,
                 self._pick_weights(vae_dir, ["diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.fp16.safetensors"]),
-                device=target_dev, dtype=torch.float16,
+                device="cpu", dtype=torch.float16,
             )
 
             pipe = StableDiffusionXLControlNetPipeline(
@@ -539,12 +571,14 @@ class MangaPipelineEngine:
                 controlnet=[depth_cn, canny_cn],
                 scheduler=scheduler,
             )
-            pipe.enable_attention_slicing()
+            # Keep native PyTorch SDPA (Flash/MemEfficient) instead of legacy SlicedAttnProcessor (which disables SDPA and blows up VRAM via bmm).
             if hasattr(pipe, "vae"):
                 pipe.vae.enable_slicing()
                 pipe.vae.enable_tiling()
+                if hasattr(pipe.vae, "tile_sample_min_size"):
+                    pipe.vae.tile_sample_min_size = 512
 
-            self._offload_mode = "two_stage_zero_mmap+vae_tile"
+            self._offload_mode = "two_stage_zero_mmap+sdpa+vae_tile"
             gc.collect()
             if use_cuda:
                 torch.cuda.empty_cache()
@@ -569,6 +603,8 @@ class MangaPipelineEngine:
         seed: int,
         output_width: int,
         output_height: int,
+        depth_end: Optional[float] = None,
+        canny_end: Optional[float] = None,
     ) -> Dict[str, object]:
         t0 = time.perf_counter()
         preset_name, preset = resolve_preset(style_preset)
@@ -596,6 +632,11 @@ class MangaPipelineEngine:
         c_scale = float(np.clip(canny_scale, 0.0, 1.5))
         monochrome = bool(preset["monochrome"])
 
+        use_depth_end = float(depth_end) if (depth_end is not None and depth_end > 0.0) else float(preset["depth_end"])
+        use_canny_end = float(canny_end) if (canny_end is not None and canny_end > 0.0) else float(preset["canny_end"])
+        use_depth_end = float(np.clip(use_depth_end, 0.1, 1.0))
+        use_canny_end = float(np.clip(use_canny_end, 0.1, 1.0))
+
         if self.mock_mode:
             base = ref_img.resize((bw, bh), Image.Resampling.BILINEAR).convert("RGB")
             edge_arr = np.array(canny_cond.convert("L"))
@@ -622,6 +663,7 @@ class MangaPipelineEngine:
             # Stage A: encode & cache prompt embeds before Stage B UNet loads (keeps peak commit < 6 GB).
             self.encode_prompts_batch([(full_prompt, neg_prompt)])
             self.ensure_denoise_loaded()
+            import gc
             import torch
 
             pe_cpu, npe_cpu, ppe_cpu, nppe_cpu = self._embed_cache[(full_prompt, neg_prompt)]
@@ -629,24 +671,76 @@ class MangaPipelineEngine:
                 use_seed = seed if seed >= 0 else 1100
                 gen_device = "cuda" if torch.cuda.is_available() else "cpu"
                 gen = torch.Generator(device=gen_device).manual_seed(use_seed)
-                pipe_out = self._pipe(
-                    prompt_embeds=pe_cpu.to(device=gen_device, dtype=torch.float16),
-                    negative_prompt_embeds=npe_cpu.to(device=gen_device, dtype=torch.float16),
-                    pooled_prompt_embeds=ppe_cpu.to(device=gen_device, dtype=torch.float16),
-                    negative_pooled_prompt_embeds=nppe_cpu.to(device=gen_device, dtype=torch.float16),
-                    image=[depth_cond, canny_cond],
-                    controlnet_conditioning_scale=[d_scale, c_scale],
-                    control_guidance_end=[float(preset["depth_end"]), float(preset["canny_end"])],
-                    num_inference_steps=use_steps,
-                    guidance_scale=use_cfg,
-                    width=bw,
-                    height=bh,
-                    generator=gen,
-                    output_type="pt",
-                )
-                img_t = pipe_out.images[0].detach().clamp(0.0, 1.0)
-                img_u8 = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
-                del pipe_out, img_t
+                def _step_cb(_pipe, step_idx, _t, cb_kwargs):
+                    if torch.cuda.is_available() and (step_idx + 1) % 6 == 0:
+                        torch.cuda.empty_cache()
+                    return cb_kwargs
+
+                with torch.inference_mode():
+                    pipe_out = None
+                    for attempt in range(2):
+                        try:
+                            gen = torch.Generator(device=gen_device).manual_seed(use_seed)
+                            pipe_out = self._pipe(
+                                prompt_embeds=pe_cpu.to(device=gen_device, dtype=torch.float16),
+                                negative_prompt_embeds=npe_cpu.to(device=gen_device, dtype=torch.float16),
+                                pooled_prompt_embeds=ppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                negative_pooled_prompt_embeds=nppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                image=[depth_cond, canny_cond],
+                                controlnet_conditioning_scale=[d_scale, c_scale],
+                                control_guidance_end=[use_depth_end, use_canny_end],
+                                num_inference_steps=use_steps,
+                                guidance_scale=use_cfg,
+                                width=bw,
+                                height=bh,
+                                generator=gen,
+                                output_type="latent",
+                                callback_on_step_end=_step_cb,
+                            )
+                            break
+                        except RuntimeError:
+                            pipe_out = None
+                            gc.collect()
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                            if attempt == 1:
+                                raise
+                    latents = pipe_out.images
+                    del pipe_out
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+
+                    scaled_latents = latents / self._pipe.vae.config.scaling_factor
+                    decoded = None
+                    if torch.cuda.is_available():
+                        try:
+                            free_b, _ = torch.cuda.mem_get_info()
+                            if free_b > int(1.5 * 1024**3):
+                                self._pipe.vae.to(device=gen_device, dtype=torch.float16)
+                                decoded = self._pipe.vae.decode(scaled_latents, return_dict=False)[0]
+                                img_t = ((decoded[0].detach().float() * 0.5 + 0.5).clamp(0.0, 1.0))
+                                img_u8 = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
+                                del decoded, img_t
+                                decoded = True
+                        except RuntimeError:
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                            decoded = None
+                        finally:
+                            self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                    if decoded is None:
+                        self._pipe.vae.to(device="cpu", dtype=torch.float32)
+                        dec_t = self._pipe.vae.decode(
+                            scaled_latents.to(device="cpu", dtype=torch.float32), return_dict=False
+                        )[0]
+                        img_t = ((dec_t[0].detach() * 0.5 + 0.5).clamp(0.0, 1.0))
+                        img_u8 = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).numpy()
+                        del dec_t, img_t
+                        self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                    del latents, scaled_latents
+                gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 result = Image.fromarray(img_u8, mode="RGB")
@@ -664,6 +758,7 @@ class MangaPipelineEngine:
             "preset": preset_name,
             "bucket": [bw, bh],
             "outputSize": [out_w, out_h],
+            "controlGuidanceEnd": [use_depth_end, use_canny_end],
             "offloadMode": self._offload_mode,
             "elapsedMs": elapsed_ms,
         }
@@ -689,6 +784,8 @@ class RenderPanelRequest(BaseModel):
     openpose_b64: Optional[str] = None
     depth_scale: float = Field(default=0.55, ge=0.0, le=1.5)
     canny_scale: float = Field(default=0.45, ge=0.0, le=1.5)
+    depth_end: Optional[float] = Field(default=None, ge=0.1, le=1.0)
+    canny_end: Optional[float] = Field(default=None, ge=0.1, le=1.0)
     steps: Optional[int] = Field(default=None, ge=1, le=60)
     guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=15.0)
     seed: int = -1
@@ -756,6 +853,8 @@ def create_app(engine: Optional[MangaPipelineEngine] = None) -> FastAPI:
                 seed=req.seed,
                 output_width=req.output_width,
                 output_height=req.output_height,
+                depth_end=req.depth_end,
+                canny_end=req.canny_end,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

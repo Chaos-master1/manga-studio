@@ -323,3 +323,24 @@ Publication-grade visual quality release replacing raw procedural 3D viewport pi
 | `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent; `store/data/` ignored; no `.vrm`/`.onnx`/`.safetensors`/`out/` staged** |
 
 Key highlights: bundled SIL OFL comic fonts (`assets/fonts/ComicNeue-Bold.ttf` `55,716 B`, `Bangers-Regular.ttf` `93,148 B`, `OFL.txt` `4,479 B`) via Qt `font_resources`; `PageRenderer.cpp` `"Dialogue oval"` -> `BalloonShape::Oval` fix, `Comic Neue` uppercase Western lettering, `Bangers` SFX, pure `#111111` ink border, tail clamping, and exact `QTextLayout` line-wrapping auto-fit (fixing ruby + oval clipping); unified Page 1 B&W screentone in `DocumentModel.cpp`; `scripts/manga_render_sidecar.py` (`791` lines, FastAPI `:8788`, **Animagine XL 4.0 + `sdxl-vae-fp16-fix` + Depth/Canny `-small` fp16 ControlNets**, **2-stage zero-mmap `f.readinto()` `safetensors` streaming** with `transformers 5.x` `text_model.` prefix fix, `POST /prepare-prompts`, `output_type="pt"` direct GPU uint8 conversion, `attention_slicing` + `vae_tiling`, 4 tuned style presets incl. anti-silhouette `Shonen Jump B&W` framing); `LocalDiffusionBridge` Path A0, `snapSdxlBucket()`, `buildMangaPromptForPanel()`, `preparePromptsForSidecar()`; `StudioSession::applyPageAiFinishes()` single-undo batch; `LocalAiDock` Elite controls (`aiRenderElitePageBtn`, `aiLaunchSidecarBtn`, `aiProtectCharCheck` default unchecked); CLI `--render-elite-page <outDir> [stylePreset]`; and `SelfTestV11` (`171` lines, `#395`–`#397` & `G56`).
+
+---
+
+## 14. Crow Studio v12.0 — True Manga Intelligence & Full 6-Page One-Shot Generator (`2026-12-28`)
+
+End-to-end multi-page Kishōtenketsu one-shot manga generation proving storytelling, pacing, visual continuity, lettering, SFX compositing, and multi-format publishing across a full 6-page issue on local RTX 4070 hardware (full details in [`CLAUDE.md`](CLAUDE.md) §80):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Neural Sidecar Suite (`python scripts\test_manga_sidecar.py`) | **PASS (`ALL CHECKS PASSED`, 8/8 checks incl. 6-item `/prepare-prompts` & `depth_end`/`canny_end` overrides)** |
+| Live RTX 4070 6-Page One-Shot (`--render-oneshot out\oneshot_v12 "Shonen Jump B&W" 6 vermilion_watch`) | **PASS (`EXIT 0`, `279.1s` total for 23 panels across 6 pages; `10.5s–11.6s`/panel after cold load; `continuity=PASS (0 issues)`; PDF `4.4 MB`, CBZ `7.6 MB`, `reader.html`, `oneshot_overview.png`, editable project w/ 23 blobs)** |
+| Headless Suite (`--selftest`, thread `9808`) | **PASS (`403/403`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#398`–`#400`)** |
+| GUI Suite (`--selftest-gui`, thread `2848`) | **PASS (`63/63`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G57`, `indexed=141`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| 100-Page Live 3D Benchmark (`#316`) | **PASS (`save=104ms`, `load=29ms`, `cold5Pages=37ms`, `cachedVp=3.95ms/f`, `hiRes3D=21ms`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v12`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Full Visual Audit (`out/oneshot_v12/page_01..06.png` & `oneshot_overview.png`) | **PASS (all 6 distinct layouts, readable story, side-margin balloons clear of faces, crisp SFX on top of neural art, silent `ma` beats, wide Shout bursts)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; no `.vrm`/`.onnx`/`.safetensors`/`out/`/`store/data/` staged** |
+
+Key highlights: `scripts/manga_render_sidecar.py` upgraded with anti-border negative prompts across all 4 presets, `depth_end`/`canny_end` request overrides, **zero-truncation 2-chunk 154-token SDXL CLIP encoding**, **native PyTorch Flash/SDPA attention** (fixing legacy `SlicedAttnProcessor` VRAM blowup), `garbage_collection_threshold:0.6,max_split_size_mb:128`, per-6-step `empty_cache`, 2-attempt retry loop, and CPU-offloaded tiled VAE decode; `PageRenderer.cpp` ambient/clean/slash SFX prefix stripping + starburst suppression + width clamping + safer `Cloud`/`Whisper`/`Burst` insets; `StudioSession::insertOrReplaceAiFinishLayer()` placing `ai-finish-*` strictly before `Effects`/`Drawing` + single-undo `applyChapterAiFinishes()`; `LocalDiffusionBridge` Visual Bible `styleAnchors`, `0/1/2`-char left/right prompt ordering, all 6 architectural sets, ~52-word cap, and `recommendControlNetTuning()` (`closeup`/`wide`/`action`/`medium`); `MangaWorldEngine::generateOneShotManga()` with flagship 6-page **`THE VERMILION WATCH`** + custom script mode; CLI `--render-oneshot` + `LocalAiDock` `aiRenderOneShotBtn` & `vermilion_watch_oneshot`; and `SelfTestV12` (`#398`–`#400`, `G57`).

@@ -472,12 +472,19 @@ void drawPanelObjects(
 
         if (isSfx) {
             const QString key = obj.label.toLower() + QLatin1Char(' ') + obj.sourceName.toLower();
+            const bool ambientSfx =
+                key.contains(QLatin1String("ambient:")) || key.contains(QLatin1String("clean:"))
+                || key.contains(QLatin1String("shaaa")) || key.contains(QLatin1String("klick"))
+                || key.contains(QLatin1String("tick")) || key.contains(QLatin1String("gooon"))
+                || key.contains(QLatin1String("fin")) || key.contains(QLatin1String("end"))
+                || key.contains(QLatin1String("one-shot")) || key.contains(QStringLiteral("ゴゴゴ"))
+                || key.contains(QStringLiteral("ザアァァ")) || key.contains(QStringLiteral("完"));
             const QPointF c = objRect.center();
             const qreal rx = objRect.width() * 0.48;
             const qreal ry = objRect.height() * 0.46;
             const qreal inkW = std::max(1.4, pageRect.width() * 0.0028);
 
-            if (key.contains(QLatin1String("slash")) || key.contains(QLatin1String("shing"))) {
+            if (key.contains(QLatin1String("slash")) || key.contains(QLatin1String("shing")) || key.contains(QLatin1String("zash"))) {
                 // Authentic B&W manga sword-slash: crisp white knockout + razor black ink + kinetic streaks
                 QPainterPath swoosh;
                 swoosh.moveTo(objRect.left() + objRect.width() * 0.04, objRect.bottom() - objRect.height() * 0.14);
@@ -506,7 +513,7 @@ void drawPanelObjects(
                 draw4PtStar(c, std::min(rx, ry) * 0.88);
                 draw4PtStar(QPointF(c.x() - rx * 0.65, c.y() - ry * 0.45), std::min(rx, ry) * 0.38);
                 draw4PtStar(QPointF(c.x() + rx * 0.68, c.y() + ry * 0.42), std::min(rx, ry) * 0.34);
-            } else {
+            } else if (!ambientSfx) {
                 QPolygonF burst;
                 const int pts = 20;
                 for (int k = 0; k < pts; ++k) {
@@ -519,7 +526,14 @@ void drawPanelObjects(
                 painter.drawPolygon(burst);
             }
 
-            if (isGuiApp && !obj.label.isEmpty() && objRect.width() > 14.0 && objRect.height() > 10.0) {
+            QString sfxDisplay = obj.label;
+            for (const QString &pfx : {QStringLiteral("ambient:"), QStringLiteral("clean:"), QStringLiteral("slash:")}) {
+                if (sfxDisplay.startsWith(pfx, Qt::CaseInsensitive)) {
+                    sfxDisplay = sfxDisplay.mid(pfx.size()).trimmed();
+                    break;
+                }
+            }
+            if (isGuiApp && !sfxDisplay.isEmpty() && objRect.width() > 14.0 && objRect.height() > 10.0) {
                 /* Render curved vector SFX lettering via HarfBuzz + FreeType outlines along an arc path */
                 QPainterPath sfxArc;
                 sfxArc.moveTo(objRect.left() + objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.14);
@@ -530,10 +544,11 @@ void drawPanelObjects(
                 sfxOpts.fontFamily = mangaSfxFontFamily();
                 sfxOpts.bold = true;
                 sfxOpts.italic = true;
-                sfxOpts.fontSizePx = qMax(8.0, objRect.height() * 0.34);
+                const qreal maxByWidth = objRect.width() / std::max(3.5, static_cast<qreal>(sfxDisplay.size()) * 0.62);
+                sfxOpts.fontSizePx = qMax(8.0, std::min(objRect.height() * 0.36, maxByWidth));
                 const JapaneseTextShaper::ShapedPathText shapedSfx =
-                    JapaneseTextShaper::layoutTextOnPath(obj.label, sfxArc, sfxOpts);
-                const QColor fillInk = obj.label.contains(QLatin1String("DOOM"), Qt::CaseInsensitive)
+                    JapaneseTextShaper::layoutTextOnPath(sfxDisplay, sfxArc, sfxOpts);
+                const QColor fillInk = sfxDisplay.contains(QLatin1String("DOOM"), Qt::CaseInsensitive)
                     ? QColor("#dc3d34") : QColor("#141210");
                 if (shapedSfx.usedHarfBuzz && !shapedSfx.glyphPath.isEmpty()) {
                     painter.save();
@@ -555,7 +570,7 @@ void drawPanelObjects(
                     QFont f(mangaSfxFontFamily());
                     f.setBold(true);
                     f.setItalic(true);
-                    f.setPixelSize(qMax(6, qRound(objRect.height() * 0.34)));
+                    f.setPixelSize(qMax(6, qRound(std::min(objRect.height() * 0.34, maxByWidth))));
                     painter.setFont(f);
                     painter.save();
                     painter.translate(c);
@@ -567,7 +582,7 @@ void drawPanelObjects(
                     for (int dx = -1; dx <= 1; ++dx) {
                         for (int dy = -1; dy <= 1; ++dy) {
                             if (dx != 0 || dy != 0) {
-                                painter.drawText(objRect.translated(dx * dOut, dy * dOut), Qt::AlignCenter, obj.label);
+                                painter.drawText(objRect.translated(dx * dOut, dy * dOut), Qt::AlignCenter, sfxDisplay);
                             }
                         }
                     }
@@ -575,12 +590,12 @@ void drawPanelObjects(
                     for (int dx = -1; dx <= 1; ++dx) {
                         for (int dy = -1; dy <= 1; ++dy) {
                             if (dx != 0 || dy != 0) {
-                                painter.drawText(objRect.translated(dx * dWht, dy * dWht), Qt::AlignCenter, obj.label);
+                                painter.drawText(objRect.translated(dx * dWht, dy * dWht), Qt::AlignCenter, sfxDisplay);
                             }
                         }
                     }
                     painter.setPen(fillInk);
-                    painter.drawText(objRect, Qt::AlignCenter, obj.label);
+                    painter.drawText(objRect, Qt::AlignCenter, sfxDisplay);
                     painter.restore();
                 }
             }
@@ -1624,8 +1639,14 @@ BalloonTextLayoutInfo computeBalloonTextLayout(
 
     const bool isSpikyShape = (shape == BalloonShape::Burst || shape == BalloonShape::Jagged
         || shape == BalloonShape::Spike || shape == BalloonShape::Spiked);
-    const qreal insetX = isSpikyShape ? 0.21 : (shape == BalloonShape::Oval ? 0.14 : 0.10);
-    const qreal insetY = isSpikyShape ? 0.21 : (shape == BalloonShape::Oval ? 0.15 : 0.10);
+    const qreal insetX = isSpikyShape ? 0.27
+        : (shape == BalloonShape::Cloud ? 0.17
+        : (shape == BalloonShape::Oval ? 0.14
+        : (shape == BalloonShape::Whisper ? 0.12 : 0.10)));
+    const qreal insetY = isSpikyShape ? 0.26
+        : (shape == BalloonShape::Cloud ? 0.18
+        : (shape == BalloonShape::Oval ? 0.15
+        : (shape == BalloonShape::Whisper ? 0.13 : 0.10)));
     info.textRect = br.adjusted(
         br.width() * insetX,
         br.height() * insetY,

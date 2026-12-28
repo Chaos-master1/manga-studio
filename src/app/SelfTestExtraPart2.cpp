@@ -4,6 +4,7 @@
 #include "SelfTestV9.h"
 #include "SelfTestV10.h"
 #include "SelfTestV11.h"
+#include "SelfTestV12.h"
 
 #include "MainWindow.h"
 
@@ -2034,6 +2035,9 @@ int runSelfTestPart3(int &verifiedAssertions)
     }
     if (const int v11Rc = runSelfTestV11(verifiedAssertions); v11Rc != 0) {
         return v11Rc;
+    }
+    if (const int v12Rc = runSelfTestV12(verifiedAssertions); v12Rc != 0) {
+        return v12Rc;
     }
 
     StudioLog::writeLine(StudioLog::Level::Info,

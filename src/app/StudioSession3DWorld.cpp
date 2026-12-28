@@ -545,6 +545,32 @@ bool StudioSession::applyActivePanelBoneRotations(
     return true;
 }
 
+void StudioSession::insertOrReplaceAiFinishLayer(PageNode &pg, const LayerNode &aiLayer)
+{
+    int insertIdx = static_cast<int>(pg.layers.size());
+    for (int i = 0; i < pg.layers.size(); ++i) {
+        if (pg.layers[i].name.compare(QLatin1String("Effects"), Qt::CaseInsensitive) == 0
+            || pg.layers[i].name.compare(QLatin1String("Drawing"), Qt::CaseInsensitive) == 0) {
+            insertIdx = i;
+            break;
+        }
+    }
+    int existingIdx = -1;
+    for (int i = 0; i < pg.layers.size(); ++i) {
+        if (pg.layers[i].id == aiLayer.id) { existingIdx = i; break; }
+    }
+    if (existingIdx >= 0) {
+        if (existingIdx > insertIdx) {
+            pg.layers.removeAt(existingIdx);
+            pg.layers.insert(std::min(insertIdx, static_cast<int>(pg.layers.size())), aiLayer);
+        } else {
+            pg.layers[existingIdx] = aiLayer;
+        }
+    } else {
+        pg.layers.insert(insertIdx, aiLayer);
+    }
+}
+
 bool StudioSession::applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut)
 {
     const PanelNode *p0 = activePanel();
@@ -570,10 +596,6 @@ bool StudioSession::applyActivePanelAiFinish(Panel3DManager *manager, const QIma
         PanelNode &panel = pg.panels[m_activePanelIndex];
         /* Preserve panel.scene3d.bakedInkBlobPath / bakedToneBlobPath untouched; record AI finish on its own provenance-tagged layer */
         panel.scene3d.aiProvenanceTag = tagCopy;
-        int existingIdx = -1;
-        for (int i = 0; i < pg.layers.size(); ++i) {
-            if (pg.layers[i].id == layerId) { existingIdx = i; break; }
-        }
         LayerNode aiLayer;
         aiLayer.id = layerId;
         aiLayer.name = layerName;
@@ -583,11 +605,7 @@ bool StudioSession::applyActivePanelAiFinish(Panel3DManager *manager, const QIma
         aiLayer.rasterImagePath = aiBlobName;
         aiLayer.aiProvenanceTag = tagCopy;
         aiLayer.rasterPanelId = targetPanelId;
-        if (existingIdx >= 0) {
-            pg.layers[existingIdx] = aiLayer;
-        } else {
-            pg.layers.append(aiLayer);
-        }
+        insertOrReplaceAiFinishLayer(pg, aiLayer);
         doc.history.prepend(QStringLiteral("Accepted Local AI Finish (%1) on %2").arg(tagCopy, panel.label));
     });
     Q_EMIT documentChanged();
@@ -636,29 +654,86 @@ bool StudioSession::applyPageAiFinishes(
             if (w.panelIndex < 0 || w.panelIndex >= pg.panels.size()) continue;
             PanelNode &panel = pg.panels[w.panelIndex];
             panel.scene3d.aiProvenanceTag = tagCopy;
-            const QString layerId = QStringLiteral("ai-finish-%1").arg(w.panelId);
-            const QString layerName = QStringLiteral("AI Finish - %1").arg(w.panelLabel);
-            int existingIdx = -1;
-            for (int i = 0; i < pg.layers.size(); ++i) {
-                if (pg.layers[i].id == layerId) { existingIdx = i; break; }
-            }
             LayerNode aiLayer;
-            aiLayer.id = layerId;
-            aiLayer.name = layerName;
+            aiLayer.id = QStringLiteral("ai-finish-%1").arg(w.panelId);
+            aiLayer.name = QStringLiteral("AI Finish - %1").arg(w.panelLabel);
             aiLayer.visible = true;
             aiLayer.opacity = 1.0;
             aiLayer.blendMode = LayerBlendMode::Normal;
             aiLayer.rasterImagePath = w.blobName;
             aiLayer.aiProvenanceTag = tagCopy;
             aiLayer.rasterPanelId = w.panelId;
-            if (existingIdx >= 0) {
-                pg.layers[existingIdx] = aiLayer;
-            } else {
-                pg.layers.append(aiLayer);
-            }
+            insertOrReplaceAiFinishLayer(pg, aiLayer);
         }
         doc.history.prepend(QStringLiteral("Rendered Elite Neural Manga Page (%1 panel(s), %2)")
             .arg(writes.size()).arg(tagCopy));
+    });
+    Q_EMIT documentChanged();
+    return true;
+}
+
+bool StudioSession::applyChapterAiFinishes(
+    Panel3DManager *manager,
+    const QList<QPair<int, QList<QPair<int, QImage>>>> &pagePanelImages,
+    const QString &aiTag,
+    QString *errorOut)
+{
+    if (manager == nullptr || pagePanelImages.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("No manager or rendered one-shot images provided.");
+        return false;
+    }
+    const QString blobsDir = manager->projectBlobsRoot().isEmpty()
+        ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs"))
+        : manager->projectBlobsRoot();
+    const QString tagCopy = aiTag.trimmed().isEmpty() ? QStringLiteral("oneshot_neural_manga") : aiTag.trimmed();
+
+    struct PendingWrite {
+        int pageIndex = -1;
+        int panelIndex = -1;
+        QString panelId;
+        QString panelLabel;
+        QString blobName;
+    };
+    QList<PendingWrite> writes;
+    for (const auto &pageEntry : pagePanelImages) {
+        const int pageIdx = pageEntry.first;
+        if (pageIdx < 0 || pageIdx >= m_document.pages.size()) continue;
+        const PageNode &curPage = m_document.pages[pageIdx];
+        for (const auto &panelEntry : pageEntry.second) {
+            const int panelIdx = panelEntry.first;
+            if (panelIdx < 0 || panelIdx >= curPage.panels.size() || panelEntry.second.isNull()) continue;
+            const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, panelEntry.second, errorOut);
+            if (blobName.isEmpty()) return false;
+            writes.append({pageIdx, panelIdx, curPage.panels[panelIdx].id, curPage.panels[panelIdx].label, blobName});
+        }
+    }
+    if (writes.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("No valid panel images matched the document pages.");
+        return false;
+    }
+
+    mutateWithUndo([&](ProjectDocument &doc) {
+        int total = 0;
+        for (const PendingWrite &w : writes) {
+            if (w.pageIndex < 0 || w.pageIndex >= doc.pages.size()) continue;
+            PageNode &pg = doc.pages[w.pageIndex];
+            if (w.panelIndex < 0 || w.panelIndex >= pg.panels.size()) continue;
+            PanelNode &panel = pg.panels[w.panelIndex];
+            panel.scene3d.aiProvenanceTag = tagCopy;
+            LayerNode aiLayer;
+            aiLayer.id = QStringLiteral("ai-finish-%1").arg(w.panelId);
+            aiLayer.name = QStringLiteral("AI Finish - %1").arg(w.panelLabel);
+            aiLayer.visible = true;
+            aiLayer.opacity = 1.0;
+            aiLayer.blendMode = LayerBlendMode::Normal;
+            aiLayer.rasterImagePath = w.blobName;
+            aiLayer.aiProvenanceTag = tagCopy;
+            aiLayer.rasterPanelId = w.panelId;
+            insertOrReplaceAiFinishLayer(pg, aiLayer);
+            ++total;
+        }
+        doc.history.prepend(QStringLiteral("Rendered Full Neural One-Shot (%1 panel(s), %2)")
+            .arg(total).arg(tagCopy));
     });
     Q_EMIT documentChanged();
     return true;

@@ -51,6 +51,18 @@ struct ChapterGenerationSpec
     QStringList castVrmOverrides; // Optional artist-sculpted .vrm paths for [lead, rival, ally]
 };
 
+/* Crow Studio v12.0: Full Kishotenketsu One-Shot Manga specification. */
+struct OneShotSpec
+{
+    QString title;
+    QString storyPreset = QStringLiteral("vermilion_watch"); // "vermilion_watch" | "custom"
+    QString customScript;
+    int targetPages = 6; // 4..6
+    bool enableJapaneseVerticalText = false; // default Western LTR readable English
+    bool enableSsaa2x = true;
+    QStringList castVrmOverrides;
+};
+
 /* MangaMind Intelligence Engine — Persistent World State, Surgical Natural-Language
  * Panel Directives, Long-Range Continuity Audit/Auto-Fix, Autonomous Multi-Page
  * Manga Chapter Synthesis, and Opt-In Private-by-Default Creative Feedback Ledger. */
@@ -69,6 +81,7 @@ public:
     static int autoFixContinuity(ProjectDocument &doc);
 
     static ProjectDocument generateAutonomousChapter(const ChapterGenerationSpec &spec);
+    static ProjectDocument generateOneShotManga(const OneShotSpec &spec);
 
     static bool recordCreativeFeedbackEvent(
         WorldStateGraph &ws,

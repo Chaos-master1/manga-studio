@@ -402,6 +402,10 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_renderElitePageBtn->setProperty("accent", true);
     neuralLay->addWidget(m_renderElitePageBtn);
 
+    m_renderOneShotBtn = new QPushButton(QStringLiteral("Render Full One-Shot (All Pages)"), neuralTab);
+    m_renderOneShotBtn->setObjectName(QStringLiteral("aiRenderOneShotBtn"));
+    neuralLay->addWidget(m_renderOneShotBtn);
+
     m_launchSidecarBtn = new QPushButton(QStringLiteral("Start RTX Manga Renderer (:8788)"), neuralTab);
     m_launchSidecarBtn->setObjectName(QStringLiteral("aiLaunchSidecarBtn"));
     neuralLay->addWidget(m_launchSidecarBtn);
@@ -474,6 +478,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_worldChapterPresetCombo = new QComboBox(genGroup);
     m_worldChapterPresetCombo->setObjectName(QStringLiteral("worldChapterPresetCombo"));
     m_worldChapterPresetCombo->addItem(QStringLiteral("Crow Noir: Rain Over Shinjuku (4 Pages)"), QStringLiteral("crow_noir"));
+    m_worldChapterPresetCombo->addItem(QStringLiteral("The Vermilion Watch — Full One-Shot (6 Pages)"), QStringLiteral("vermilion_watch_oneshot"));
     m_worldChapterPresetCombo->addItem(QStringLiteral("Crow Noir Full Issue (8 Pages · All 6 Sets)"), QStringLiteral("crow_noir_8p"));
     m_worldChapterPresetCombo->addItem(QStringLiteral("Shonen Rooftop Duel (3 Pages)"), QStringLiteral("shonen_rooftop_duel"));
     m_worldChapterPresetCombo->addItem(QStringLiteral("Shrine Mystery (3 Pages)"), QStringLiteral("shrine_mystery"));
@@ -581,6 +586,7 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     connect(m_exportCondBtn, &QPushButton::clicked, this, &LocalAiDock::handleExportConditioningBundle);
     connect(m_photoToBackdropBtn, &QPushButton::clicked, this, &LocalAiDock::handlePhotoToBackdrop);
     connect(m_renderElitePageBtn, &QPushButton::clicked, this, &LocalAiDock::handleRenderElitePage);
+    connect(m_renderOneShotBtn, &QPushButton::clicked, this, &LocalAiDock::handleRenderOneShot);
     connect(m_launchSidecarBtn, &QPushButton::clicked, this, &LocalAiDock::handleLaunchSidecar);
     connect(m_acceptAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleAcceptAiResult);
     connect(m_discardAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleDiscardAiResult);
@@ -1661,6 +1667,26 @@ void LocalAiDock::handleGenerateAutonomousChapter()
 {
     if (!m_session || !m_worldChapterPresetCombo) return;
     const QString preset = m_worldChapterPresetCombo->currentData().toString();
+    if (preset == QLatin1String("vermilion_watch_oneshot")) {
+        CrowAi::OneShotSpec osSpec;
+        osSpec.storyPreset = QStringLiteral("vermilion_watch");
+        osSpec.targetPages = 6;
+        osSpec.enableJapaneseVerticalText = false;
+        osSpec.enableSsaa2x = true;
+        const ProjectDocument osDoc = CrowAi::MangaWorldEngine::generateOneShotManga(osSpec);
+        m_session->replaceDocument(osDoc, 0, 0);
+        if (m_worldDirectiveStatusLabel) {
+            const CrowAi::ContinuityReport rep = CrowAi::MangaWorldEngine::auditContinuity(osDoc);
+            m_worldDirectiveStatusLabel->setText(
+                QStringLiteral("Generated One-Shot '%1' (%2 pages, %3 cast, %4 continuity issues).")
+                    .arg(osDoc.title)
+                    .arg(osDoc.pages.size())
+                    .arg(osDoc.cast.size())
+                    .arg(rep.issues.size()));
+        }
+        refreshWorldStateUi();
+        return;
+    }
     CrowAi::ChapterGenerationSpec spec;
     spec.genrePreset = (preset == QLatin1String("crow_noir_8p") || preset.isEmpty()) ? QStringLiteral("crow_noir") : preset;
     spec.targetPages = (preset == QLatin1String("crow_noir_8p")) ? 8 : ((spec.genrePreset == QLatin1String("crow_noir")) ? 4 : 3);
@@ -1930,6 +1956,155 @@ void LocalAiDock::handleRenderElitePage()
                 .arg(rendered.size())
                 .arg(backendLabel.isEmpty() ? QStringLiteral("Local Engine") : backendLabel)
                 .arg(sumIoU / qMax(1, static_cast<int>(rendered.size())), 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void LocalAiDock::handleRenderOneShot()
+{
+    if (!m_session || !m_panel3DManager) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("No active studio session or 3D manager."));
+        return;
+    }
+    const ProjectDocument doc = m_session->document();
+    if (doc.pages.isEmpty()) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("Document has no pages."));
+        return;
+    }
+    const QString stylePreset = m_sdStyleCombo ? m_sdStyleCombo->currentText() : QStringLiteral("Shonen Jump B&W");
+    const bool keepRawChar = m_protectCharCheck && m_protectCharCheck->isChecked();
+
+    struct OneShotJob {
+        int pageIndex = -1;
+        int panelIndex = -1;
+        CrowAi::DiffusionFinishRequest req;
+    };
+    QList<OneShotJob> jobs;
+    const int pageW = 1024;
+    const int pageH = 1448;
+    for (int pi = 0; pi < doc.pages.size(); ++pi) {
+        const PageNode &pg = doc.pages[pi];
+        for (int ni = 0; ni < pg.panels.size(); ++ni) {
+            const PanelNode &panel = pg.panels[ni];
+            if (!panel.scene3d.enabled) continue;
+            const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+            const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+            const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+            const Render3D::LtRenderOutput cond = m_panel3DManager->renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+            if (!cond.success) continue;
+            const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
+            CrowAi::DiffusionFinishRequest req;
+            req.compositeImage = cond.compositePreview;
+            req.inkLayer = cond.inkLayer;
+            req.depthMap = cond.depthMap;
+            req.normalMap = cond.normalMap;
+            req.instanceIdMap = cond.instanceIdMap;
+            req.openPoseMap = cond.openPoseMap;
+            req.characterMask = cond.maskLayer;
+            req.protectCharacterMask = keepRawChar;
+            req.stylePreset = stylePreset;
+            req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            req.targetWidth = pw;
+            req.targetHeight = ph;
+            req.depthScale = tune.depthScale;
+            req.cannyScale = tune.cannyScale;
+            req.depthEnd = tune.depthEnd;
+            req.cannyEnd = tune.cannyEnd;
+            req.seed = 2200 + pi * 100 + ni;
+            jobs.append({pi, ni, req});
+        }
+    }
+    if (jobs.isEmpty()) {
+        m_edgeIoULabel->setText(QStringLiteral("No live 3D panels found across the chapter."));
+        return;
+    }
+
+    QImage beforePage(pageW, pageH, QImage::Format_RGBA8888);
+    beforePage.fill(Qt::white);
+    {
+        QPainter bp(&beforePage);
+        PageRenderOptions bOpts;
+        bOpts.panel3DManager = m_panel3DManager;
+        bOpts.blobsRootPath = m_panel3DManager->projectBlobsRoot();
+        bOpts.forExport = true;
+        bOpts.showGuidesAndMeta = false;
+        bOpts.burnText = true;
+        PageRenderer::renderPage(bp, doc.pages[0], QRectF(0, 0, pageW, pageH), bOpts);
+    }
+
+    if (m_renderOneShotBtn) m_renderOneShotBtn->setEnabled(false);
+    if (m_renderElitePageBtn) m_renderElitePageBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Preparing %1 panel(s) across %2 page(s)...").arg(jobs.size()).arg(doc.pages.size()));
+
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, jobs, beforePage, stylePreset]() {
+        QList<QPair<QString, QString>> prepPairs;
+        for (const OneShotJob &j : jobs) {
+            prepPairs.append({j.req.prompt, j.req.stylePreset});
+        }
+        CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
+
+        QHash<int, QList<QPair<int, QImage>>> byPage;
+        QString backendLabel;
+        QString firstError;
+        double sumIoU = 0.0;
+        int doneCount = 0;
+        for (const OneShotJob &j : jobs) {
+            const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(j.req);
+            if (res.success && !res.outputImage.isNull()) {
+                byPage[j.pageIndex].append({j.panelIndex, res.outputImage});
+                sumIoU += res.edgeIoU;
+                ++doneCount;
+                if (backendLabel.isEmpty()) backendLabel = res.backendUsed;
+            } else if (firstError.isEmpty()) {
+                firstError = res.errorMessage;
+            }
+        }
+        QList<QPair<int, QList<QPair<int, QImage>>>> grouped;
+        QList<int> pageKeys = byPage.keys();
+        std::sort(pageKeys.begin(), pageKeys.end());
+        for (int pk : pageKeys) {
+            grouped.append({pk, byPage[pk]});
+        }
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, grouped, beforePage, backendLabel, firstError, sumIoU, doneCount, stylePreset]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_renderOneShotBtn) dock->m_renderOneShotBtn->setEnabled(true);
+            if (dock->m_renderElitePageBtn) dock->m_renderElitePageBtn->setEnabled(true);
+            if (grouped.isEmpty() || !dock->m_session || !dock->m_panel3DManager) {
+                dock->m_edgeIoULabel->setText(firstError.isEmpty()
+                    ? QStringLiteral("One-shot render returned no panels.")
+                    : firstError);
+                return;
+            }
+            QString err;
+            const QString tag = QStringLiteral("oneshot_neural_%1").arg(stylePreset);
+            if (!dock->m_session->applyChapterAiFinishes(dock->m_panel3DManager, grouped, tag, &err)) {
+                dock->m_edgeIoULabel->setText(err);
+                return;
+            }
+            const PageNode &afterPg0 = dock->m_session->document().pages[0];
+            QImage afterPage(beforePage.size(), QImage::Format_RGBA8888);
+            afterPage.fill(Qt::white);
+            {
+                QPainter ap(&afterPage);
+                PageRenderOptions aOpts;
+                aOpts.panel3DManager = dock->m_panel3DManager;
+                aOpts.blobsRootPath = dock->m_panel3DManager->projectBlobsRoot();
+                aOpts.forExport = true;
+                aOpts.showGuidesAndMeta = false;
+                aOpts.burnText = true;
+                PageRenderer::renderPage(ap, afterPg0, QRectF(0, 0, afterPage.width(), afterPage.height()), aOpts);
+            }
+            dock->m_splitCompare->setImages(beforePage, afterPage, QStringLiteral("ONE-SHOT P1"));
+            dock->m_edgeIoULabel->setText(QStringLiteral("One-Shot Complete: %1 panel(s) / %2 page(s) via %3 · Avg IoU: %4")
+                .arg(doneCount)
+                .arg(grouped.size())
+                .arg(backendLabel.isEmpty() ? QStringLiteral("Local Engine") : backendLabel)
+                .arg(sumIoU / qMax(1, doneCount), 0, 'f', 2));
         }, Qt::QueuedConnection);
     }).detach();
 }

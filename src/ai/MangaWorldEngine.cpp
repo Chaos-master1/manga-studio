@@ -1452,6 +1452,629 @@ ProjectDocument MangaWorldEngine::generateAutonomousChapter(const ChapterGenerat
     return doc;
 }
 
+ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
+{
+    const bool vertJp = spec.enableJapaneseVerticalText;
+    const bool ssaa = spec.enableSsaa2x;
+    const int pageCount = std::clamp(spec.targetPages, 4, 6);
+    const bool useCustom = (!spec.customScript.trimmed().isEmpty()
+        || spec.storyPreset.trimmed().compare(QLatin1String("custom"), Qt::CaseInsensitive) == 0);
+
+    ProjectDocument doc;
+    doc.schemaVersion = 2;
+    doc.readingDirection = vertJp ? ReadingDirection::Rtl : ReadingDirection::Ltr;
+    doc.pageFormat = QStringLiteral("B5 Tankobon (127×182mm)");
+    doc.lane = QStringLiteral("Crow Studio v12.0 One-Shot");
+    doc.styleFormPack.id = QStringLiteral("crow-oneshot-ink");
+    doc.styleFormPack.name = QStringLiteral("Shonen Jump B&W One-Shot");
+    doc.styleFormPack.locked = true;
+    doc.styleFormPack.ltStyleMode = 0;
+    doc.styleFormPack.lineThickness = 1.35;
+    doc.styleFormPack.screentoneDensity = 0.48;
+    doc.styleFormPack.enableFaceSdf = true;
+    doc.styleFormPack.enableHairAngelRing = true;
+    doc.view.showCastLabels = false;
+    doc.view.showBleed = false;
+    doc.view.showSafe = false;
+    doc.view.showHeading = false;
+    doc.view.showRulers = false;
+    doc.view.showGuides = false;
+
+    /* Locked Cast Visual Bible (styleAnchors drive identical appearance across every panel) */
+    CharacterCard cKaito = makeForgeCastMember(
+        QStringLiteral("cast-kaito"),
+        QStringLiteral("Kaito Kuroda"),
+        QStringLiteral("Protagonist Inspector"),
+        QStringLiteral("seinen_detective"),
+        QStringLiteral("Tired inspector in charcoal trenchcoat and wire-frame glasses."));
+    cKaito.styleAnchors = {
+        QStringLiteral("1boy"), QStringLiteral("messy short black hair"), QStringLiteral("sharp tired eyes"),
+        QStringLiteral("wire-frame glasses"), QStringLiteral("dark charcoal trenchcoat"),
+        QStringLiteral("white shirt"), QStringLiteral("loosened black tie")
+    };
+
+    CharacterCard cReina = makeForgeCastMember(
+        QStringLiteral("cast-reina"),
+        QStringLiteral("Reina Kisaragi"),
+        QStringLiteral("Watchmaker's Daughter"),
+        QStringLiteral("noir_antagonist"),
+        QStringLiteral("Razor-sharp strategist with silver-white bob hair and crimson scarf."));
+    cReina.styleAnchors = {
+        QStringLiteral("1girl"), QStringLiteral("sleek silver-white bob hair"), QStringLiteral("crimson scarf"),
+        QStringLiteral("high-collar black coat"), QStringLiteral("sharp pale eyes")
+    };
+
+    CharacterCard cRenji = makeForgeCastMember(
+        QStringLiteral("cast-renji"),
+        QStringLiteral("Renji Takahashi"),
+        QStringLiteral("Shrine Guardian Ronin"),
+        QStringLiteral("ronin"),
+        QStringLiteral("Loyal swordsman guarding Akane Shrine with a dark haori and katana."));
+    cRenji.styleAnchors = {
+        QStringLiteral("1boy"), QStringLiteral("dark hair high ponytail"), QStringLiteral("scar across nose"),
+        QStringLiteral("dark samurai haori jacket"), QStringLiteral("hakama")
+    };
+
+    if (spec.castVrmOverrides.size() >= 1 && !spec.castVrmOverrides[0].trimmed().isEmpty()) {
+        cKaito.vrmFilePath = spec.castVrmOverrides[0].trimmed();
+    }
+    if (spec.castVrmOverrides.size() >= 2 && !spec.castVrmOverrides[1].trimmed().isEmpty()) {
+        cReina.vrmFilePath = spec.castVrmOverrides[1].trimmed();
+    }
+    if (spec.castVrmOverrides.size() >= 3 && !spec.castVrmOverrides[2].trimmed().isEmpty()) {
+        cRenji.vrmFilePath = spec.castVrmOverrides[2].trimmed();
+    }
+    doc.cast = {cKaito, cReina, cRenji};
+
+    WorldStateGraph &ws = doc.worldState;
+    ws.optInFeedbackEnabled = false;
+    ws.recordedFeedbackCount = 0;
+
+    auto makePage = [&](int idx, const QString &title, const QString &tplLabel, const QList<QRectF> &rects) {
+        PageNode pg;
+        pg.id = QStringLiteral("os-p%1").arg(idx + 1);
+        pg.title = title;
+        pg.templateLabel = tplLabel;
+        pg.layers = defaultMangaLayers();
+        for (int i = 0; i < rects.size(); ++i) {
+            PanelNode pn;
+            pn.id = QStringLiteral("os-p%1-n%2").arg(idx + 1).arg(i + 1);
+            pn.label = QStringLiteral("Panel %1").arg(i + 1);
+            pn.normalizedRect = rects[i];
+            pn.scene3d.enabled = true;
+            pn.scene3d.renderState = PanelRenderState::Live;
+            pg.panels.append(pn);
+        }
+        return pg;
+    };
+
+    auto makeWideBalloon = [&](
+        const QString &id,
+        const QString &text,
+        const QRectF &panelRect,
+        double leftFrac,
+        double topFrac,
+        double widthFrac,
+        double heightFrac,
+        const QPointF &tailTargetPanelNorm,
+        const QString &styleName = QStringLiteral("Dialogue oval")) -> SpeechBalloonNode {
+        SpeechBalloonNode bn;
+        bn.id = id;
+        bn.label = id;
+        bn.text = text;
+        bn.normalizedRect = QRectF(
+            panelRect.left() + panelRect.width() * leftFrac,
+            panelRect.top() + panelRect.height() * topFrac,
+            panelRect.width() * widthFrac,
+            panelRect.height() * heightFrac);
+        bn.tailAnchor = QPointF(
+            panelRect.left() + panelRect.width() * tailTargetPanelNorm.x(),
+            panelRect.top() + panelRect.height() * tailTargetPanelNorm.y());
+        bn.styleName = styleName;
+        bn.verticalText = vertJp;
+        bn.autoFitText = true;
+        bn.textFontSizeOverride = (styleName == QLatin1String("Narration box")) ? 11 : 12;
+        bn.textBoldOverride = (styleName == QLatin1String("Shout burst"));
+        bn.textBoldOverrideSet = true;
+        return bn;
+    };
+
+    /* Custom Script One-Shot synthesis */
+    if (useCustom && !spec.customScript.trimmed().isEmpty()) {
+        doc.title = !spec.title.trimmed().isEmpty() ? spec.title.trimmed() : QStringLiteral("CUSTOM ONE-SHOT");
+        doc.storyLogline = spec.customScript.trimmed().left(220);
+        ws.storyArcTitle = doc.title;
+        ws.activeLocationId = QStringLiteral("loc-detective_office");
+        ws.characters = {
+            {cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("left"), QStringLiteral("determined"), QStringLiteral("Hero Confident"), QString(), {QStringLiteral("glasses"), QStringLiteral("trenchcoat")}},
+            {cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("right"), QStringLiteral("smirk"), QStringLiteral("Arms Crossed"), QString(), {QStringLiteral("crimson_scarf")}},
+            {cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("loc-rainy_alley"), QStringLiteral("right"), QStringLiteral("angry"), QStringLiteral("Katana Draw"), QStringLiteral("katana"), {QStringLiteral("haori")}},
+        };
+
+        const QStringList rawLines = spec.customScript.split(
+            QRegularExpression(QStringLiteral("[\\r\\n]+|(?<=[.!?])\\s+")), Qt::SkipEmptyParts);
+        QStringList beats;
+        for (const QString &ln : rawLines) {
+            const QString t = ln.trimmed();
+            if (!t.isEmpty()) beats.append(t);
+        }
+        if (beats.isEmpty()) beats.append(spec.customScript.trimmed());
+
+        const QStringList setsCycle = {
+            QStringLiteral("detective_office"), QStringLiteral("rainy_alley"),
+            QStringLiteral("tokyo_rooftop"), QStringLiteral("dojo_hall"),
+            QStringLiteral("tokyo_rooftop"), QStringLiteral("shrine_courtyard")
+        };
+        const QStringList moodsCycle = {
+            QStringLiteral("Noir Detective"), QStringLiteral("Rainy Night"),
+            QStringLiteral("Rainy Night"), QStringLiteral("Dramatic Rim"),
+            QStringLiteral("Golden Sunset"), QStringLiteral("Shonen Daylight")
+        };
+        const int weatherCycle[] = {4, 1, 1, 3, 3, 2};
+        const QList<QList<QRectF>> layouts = {
+            {QRectF(0.05, 0.04, 0.90, 0.27), QRectF(0.05, 0.33, 0.52, 0.30), QRectF(0.59, 0.33, 0.36, 0.30), QRectF(0.05, 0.65, 0.90, 0.30)},
+            {QRectF(0.05, 0.04, 0.42, 0.52), QRectF(0.49, 0.04, 0.46, 0.25), QRectF(0.49, 0.31, 0.46, 0.25), QRectF(0.05, 0.58, 0.90, 0.37)},
+            {QRectF(0.05, 0.04, 0.90, 0.23), QRectF(0.05, 0.29, 0.44, 0.29), QRectF(0.51, 0.29, 0.44, 0.29), QRectF(0.05, 0.60, 0.90, 0.35)},
+            {QRectF(0.05, 0.04, 0.50, 0.28), QRectF(0.57, 0.04, 0.38, 0.28), QRectF(0.05, 0.34, 0.90, 0.30), QRectF(0.05, 0.66, 0.90, 0.29)},
+            {QRectF(0.05, 0.04, 0.48, 0.30), QRectF(0.55, 0.04, 0.40, 0.30), QRectF(0.05, 0.36, 0.90, 0.59)},
+            {QRectF(0.05, 0.04, 0.44, 0.36), QRectF(0.51, 0.04, 0.44, 0.36), QRectF(0.05, 0.42, 0.90, 0.53)}
+        };
+
+        for (int sIdx = 0; sIdx < setsCycle.size(); ++sIdx) {
+            const QString sk = setsCycle[sIdx];
+            bool exists = false;
+            for (const auto &l : ws.locations) { if (l.stageSetKey == sk) { exists = true; break; } }
+            if (!exists) {
+                ws.locations.append({QStringLiteral("loc-") + sk, Render3D::StagePropFactory::displayNameForSetKey(sk), sk,
+                                     (sIdx == 5) ? QStringLiteral("Dawn") : QStringLiteral("Night"),
+                                     moodsCycle[sIdx], weatherCycle[sIdx], {QStringLiteral("Act ") + QString::number(sIdx + 1)}});
+            }
+        }
+
+        int beatCursor = 0;
+        for (int pi = 0; pi < pageCount; ++pi) {
+            const QList<QRectF> &rects = layouts[pi % layouts.size()];
+            PageNode pg = makePage(pi, QStringLiteral("Page %1").arg(pi + 1),
+                                   QStringLiteral("One-Shot Layout %1 (%2p)").arg(pi + 1).arg(rects.size()), rects);
+            const QString sk = setsCycle[pi % setsCycle.size()];
+            const QString mood = moodsCycle[pi % moodsCycle.size()];
+            const int wfx = weatherCycle[pi % 6];
+            for (int ni = 0; ni < rects.size(); ++ni) {
+                PanelNode &n = pg.panels[ni];
+                setStageSetOnScene(n.scene3d, sk);
+                applyMoodToPanel(n.scene3d, mood, wfx, 0.14, ssaa);
+                const QString beatLine = beats[beatCursor % beats.size()];
+                ++beatCursor;
+                n.beat = beatLine;
+                const bool isSilent = ((pi == 1 && ni == 3) || (pi == 3 && ni == 1));
+                if (isSilent) {
+                    n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 4.0, 3.20, 38.0, 0.0, 0.0, 0.0, 0.0};
+                    n.objects.append(makeSfxObject(QStringLiteral("os-c-sfx-%1-%2").arg(pi).arg(ni), QStringLiteral("ambient:SHAAA..."), n.normalizedRect, 0.04, 0.72, 0.34, 0.20));
+                    continue;
+                }
+                const bool useTwo = (ni == rects.size() - 1 && (pi == 0 || pi == 2 || pi == 4));
+                if (useTwo) {
+                    n.scene3d.characters = {
+                        makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("determined"), 0.85, -0.50, 22.0),
+                        makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Arms Crossed"), QStringLiteral("smirk"), 0.85, 0.50, -22.0)
+                    };
+                    n.scene3d.camera = {QStringLiteral("Three-Quarter"), 8.0, 4.0, 3.00, 38.0, 0.0, 0.0, 0.0, 0.0};
+                } else if (sk == QLatin1String("rainy_alley") && ni % 2 == 1) {
+                    n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("angry"), 0.90, 0.0, -12.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))};
+                    attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("os-c-kat-%1-%2").arg(pi).arg(ni));
+                    n.scene3d.camera = {QStringLiteral("Hero Low-Angle"), -10.0, -6.0, 2.35, 36.0, 0.0, 0.0, 0.0, -4.0};
+                } else {
+                    const CharacterCard &lead = (ni % 2 == 0) ? cKaito : cReina;
+                    n.scene3d.characters = {makeActor(lead.id, lead.name, lead.vrmFilePath,
+                                                      (ni == 0) ? QStringLiteral("Hero Confident") : QStringLiteral("Over Shoulder"),
+                                                      (pi >= 4) ? QStringLiteral("determined") : QStringLiteral("serious"),
+                                                      0.85, 0.0, (ni % 2 == 0) ? 10.0 : -12.0)};
+                    n.scene3d.camera = {(ni == 1) ? QStringLiteral("Close-Up") : QStringLiteral("Bust"), 8.0, 2.0, (ni == 1) ? 1.25 : 1.85, 35.0, 0.0, 0.0, 0.0, 0.0};
+                }
+                const QString bStyle = (pi == 0 && ni == 0) ? QStringLiteral("Narration box")
+                    : ((pi == 2 && ni == 2) ? QStringLiteral("Thought cloud")
+                    : ((pi == 3 && ni == 0) ? QStringLiteral("Whisper")
+                    : ((pi == 4 && ni == rects.size() - 1) ? QStringLiteral("Shout burst") : QStringLiteral("Dialogue oval"))));
+                n.balloons.append(makeWideBalloon(
+                    QStringLiteral("os-c-b-%1-%2").arg(pi).arg(ni),
+                    beatLine.left(110),
+                    n.normalizedRect,
+                    (ni % 2 == 0) ? 0.03 : 0.56,
+                    0.05,
+                    0.41,
+                    (bStyle == QLatin1String("Narration box")) ? 0.24 : 0.28,
+                    QPointF(0.50, 0.36),
+                    bStyle));
+            }
+            doc.pages.append(pg);
+            ws.timeline.append({QStringLiteral("os-ev-%1").arg(pi + 1), pi, static_cast<int>(rects.size()), QStringLiteral("loc-") + sk,
+                                QStringLiteral("Custom story act page %1").arg(pi + 1), {}});
+        }
+        return doc;
+    }
+
+    /* Flagship 6-page Kishōtenketsu One-Shot: "THE VERMILION WATCH" */
+    doc.title = !spec.title.trimmed().isEmpty() ? spec.title.trimmed() : QStringLiteral("THE VERMILION WATCH");
+    doc.storyLogline = QStringLiteral("Inspector Kaito Kuroda investigates a pocket watch frozen at 2:14 AM—uncovering a precinct cover-up alongside watchmaker's daughter Reina Kisaragi and shrine guardian Renji Takahashi.");
+    ws.storyArcTitle = doc.title;
+    ws.activeLocationId = QStringLiteral("loc-detective_office");
+
+    ws.characters = {
+        {cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("left"),  QStringLiteral("determined"), QStringLiteral("Seated Calm"), QString(), {QStringLiteral("glasses"), QStringLiteral("trenchcoat"), QStringLiteral("pocket_watch")}},
+        {cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("right"), QStringLiteral("smirk"),      QStringLiteral("Over Shoulder"), QString(), {QStringLiteral("crimson_scarf")}},
+        {cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("loc-rainy_alley"),      QStringLiteral("right"), QStringLiteral("angry"),      QStringLiteral("Katana Draw"), QStringLiteral("katana"), {QStringLiteral("haori"), QStringLiteral("scar")}},
+    };
+    ws.locations = {
+        {QStringLiteral("loc-detective_office"), Render3D::StagePropFactory::displayNameForSetKey(QStringLiteral("detective_office")), QStringLiteral("detective_office"), QStringLiteral("2:14 AM"), QStringLiteral("Noir Detective"), 4, {QStringLiteral("Stopped pocket watch found")}},
+        {QStringLiteral("loc-rainy_alley"),      Render3D::StagePropFactory::displayNameForSetKey(QStringLiteral("rainy_alley")),      QStringLiteral("rainy_alley"),      QStringLiteral("Night Rain"), QStringLiteral("Rainy Night"), 1, {QStringLiteral("Akane Shrine steps")}},
+        {QStringLiteral("loc-tokyo_rooftop"),    Render3D::StagePropFactory::displayNameForSetKey(QStringLiteral("tokyo_rooftop")),    QStringLiteral("tokyo_rooftop"),    QStringLiteral("4:52 AM"), QStringLiteral("Golden Sunset"), 3, {QStringLiteral("Above Shinjuku Station")}},
+        {QStringLiteral("loc-shrine_courtyard"), Render3D::StagePropFactory::displayNameForSetKey(QStringLiteral("shrine_courtyard")), QStringLiteral("shrine_courtyard"), QStringLiteral("6:00 AM Dawn"), QStringLiteral("Shonen Daylight"), 2, {QStringLiteral("Truth revealed")}},
+    };
+
+    /* Page 1 — I. The Stopped Watch (4 panels: wide banner + 58/37 mid + wide bottom hook) */
+    {
+        const QList<QRectF> r1 = {
+            QRectF(0.05, 0.04, 0.90, 0.27),
+            QRectF(0.05, 0.33, 0.54, 0.30),
+            QRectF(0.61, 0.33, 0.34, 0.30),
+            QRectF(0.05, 0.65, 0.90, 0.30)
+        };
+        PageNode p1 = makePage(0, QStringLiteral("I. The Stopped Watch"), QStringLiteral("Ki — Establishing Noir (4p)"), r1);
+        {
+            PanelNode &n = p1.panels[0];
+            n.beat = QStringLiteral("Kaito sits by rain-streaked Venetian blinds examining a brass pocket watch on his desk.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Seated Calm"), QStringLiteral("determined"), 0.85, 0.0, 10.0)};
+            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 12.0, 4.0, 3.10, 38.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b1-1"),
+                QStringLiteral("SHINJUKU, 2:14 AM. SIX MONTHS SINCE MASTER WATCHMAKER KISARAGI VANISHED."),
+                n.normalizedRect, 0.025, 0.05, 0.37, 0.29, QPointF(0.45, 0.45), QStringLiteral("Narration box")));
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b1-2"),
+                QStringLiteral("Every cog is intact... so why did it stop at 2:14?"),
+                n.normalizedRect, 0.63, 0.60, 0.34, 0.33, QPointF(0.54, 0.42), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p1.panels[1];
+            n.beat = QStringLiteral("Close-up of Kaito holding the open brass pocket watch etched with a vermilion seal.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Thinking Chin"), QStringLiteral("determined"), 0.90, 0.0, 12.0)};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), 8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b1-3"),
+                QStringLiteral("That vermilion seal etched inside the gear... that's Akane Shrine."),
+                n.normalizedRect, 0.03, 0.05, 0.49, 0.30, QPointF(0.48, 0.36), QStringLiteral("Thought cloud")));
+        }
+        {
+            PanelNode &n = p1.panels[2];
+            n.beat = QStringLiteral("Reina steps silently into the doorway shadow, crimson scarf catching the hall light.");
+            n.polygonCorners = {QPointF(0.625, 0.33), QPointF(0.95, 0.33), QPointF(0.95, 0.63), QPointF(0.595, 0.63)};
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Over Shoulder"), QStringLiteral("smirk"), 0.88, 0.0, -18.0)};
+            n.scene3d.camera = {QStringLiteral("Bust"), -10.0, 2.0, 1.80, 35.0, 0.0, 0.0, 0.0, -3.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-klick"), QStringLiteral("ambient:KLICK!"), n.normalizedRect, 0.04, 0.72, 0.50, 0.22));
+        }
+        {
+            PanelNode &n = p1.panels[3];
+            n.beat = QStringLiteral("Kaito and Reina face each other across the dark office desk before the bell rings.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {
+                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Over Shoulder"), QStringLiteral("disbelief"), 0.85, -0.52, 24.0),
+                makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Pointing Accuse"), QStringLiteral("smirk"), 0.88, 0.52, -26.0, QStringLiteral("Relaxed"), QStringLiteral("Pointing"))
+            };
+            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 10.0, 4.0, 2.95, 38.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b1-4"),
+                QStringLiteral("Put my father's watch down, Inspector... before the bell rings twice."),
+                n.normalizedRect, 0.56, 0.03, 0.41, 0.26, QPointF(0.68, 0.36), QStringLiteral("Dialogue oval")));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-doom"), QStringLiteral("DOOM!!"), n.normalizedRect, 0.03, 0.70, 0.24, 0.24));
+        }
+        doc.pages.append(p1);
+        ws.timeline.append({QStringLiteral("vw-ev-1"), 0, 4, QStringLiteral("loc-detective_office"), QStringLiteral("Reina interrupts Kaito inspecting the stopped 2:14 pocket watch."), {QStringLiteral("Vermilion seal noticed")}});
+    }
+
+    /* Page 2 — II. The Ledger in the Rain (5 panels: tall left + 2 stacked right + silent alley + ambush) */
+    {
+        const QList<QRectF> r2 = {
+            QRectF(0.05, 0.04, 0.42, 0.50),
+            QRectF(0.49, 0.04, 0.46, 0.24),
+            QRectF(0.49, 0.30, 0.46, 0.24),
+            QRectF(0.05, 0.56, 0.55, 0.39),
+            QRectF(0.62, 0.56, 0.33, 0.39)
+        };
+        PageNode p2 = makePage(1, QStringLiteral("II. The Ledger in the Rain"), QStringLiteral("Sho — 5-Panel Tension Build (5p)"), r2);
+        {
+            PanelNode &n = p2.panels[0];
+            n.beat = QStringLiteral("Kaito stares in stunned disbelief at Reina in the doorway.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("disbelief"), 0.92, 0.0, 14.0)};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), 8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b2-1"),
+                QStringLiteral("Reina?! The precinct swore you fled Tokyo the night he vanished!"),
+                n.normalizedRect, 0.04, 0.04, 0.72, 0.21, QPointF(0.50, 0.34), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p2.panels[1];
+            n.beat = QStringLiteral("Reina reveals the hidden ledger in a tense over-the-shoulder glance.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("detective_office"));
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Over Shoulder"), QStringLiteral("determined"), 0.88, 0.0, -14.0)};
+            n.scene3d.camera = {QStringLiteral("Bust"), -10.0, 2.0, 1.78, 35.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Noir Detective"), 4, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b2-2"),
+                QStringLiteral("They lied. Your chief wasn't investigating my father—he was burying his ledger."),
+                n.normalizedRect, 0.02, 0.06, 0.38, 0.62, QPointF(0.48, 0.36), QStringLiteral("Dialogue oval")));
+        }
+        {
+            /* Silent ma Beat #1: atmospheric rainy alley establishing shot (0 chars, 0 dialogue!) */
+            PanelNode &n = p2.panels[2];
+            n.beat = QStringLiteral("Empty rain-drenched Japanese stone alley leading toward the glowing shrine steps.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 4.0, 3.20, 38.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-rain"), QStringLiteral("ambient:SHAAAA!!"), n.normalizedRect, 0.05, 0.66, 0.42, 0.26));
+        }
+        {
+            PanelNode &n = p2.panels[3];
+            n.beat = QStringLiteral("Renji blocks the wet alley steps in pouring rain gripping his katana.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("angry"), 0.88, 0.0, -10.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))};
+            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-2-4"));
+            n.scene3d.camera = {QStringLiteral("Hero Low-Angle"), -10.0, -6.0, 2.50, 37.0, 0.0, 0.0, 0.0, -3.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b2-4"),
+                QStringLiteral("No police badge climbs these steps tonight."),
+                n.normalizedRect, 0.04, 0.05, 0.52, 0.22, QPointF(0.48, 0.34), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p2.panels[4];
+            n.beat = QStringLiteral("Extreme close-up of Renji clenching his teeth and drawing his katana.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.95, 0.0, -14.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))};
+            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-2-5"));
+            n.scene3d.camera = {QStringLiteral("Close-Up"), -8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, -4.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.scene3d.lt.speedlinesMode = 2;
+            n.scene3d.lt.speedlinesStrength = 0.55;
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b2-5"),
+                QStringLiteral("DRAWING STEEL!"),
+                n.normalizedRect, 0.05, 0.04, 0.72, 0.20, QPointF(0.50, 0.35), QStringLiteral("Shout burst")));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-shing"), QStringLiteral("slash:SHING!!"), n.normalizedRect, 0.16, 0.74, 0.76, 0.20));
+        }
+        doc.pages.append(p2);
+        ws.timeline.append({QStringLiteral("vw-ev-2"), 1, 5, QStringLiteral("loc-rainy_alley"), QStringLiteral("Reina reveals the chief buried her father's ledger; Renji ambushes them in the alley."), {QStringLiteral("Renji draws blade")}});
+    }
+
+    /* Page 3 — III. Blade in the Downpour (4 diagonal slanted action panels) */
+    {
+        const QList<QRectF> r3 = {
+            QRectF(0.05, 0.04, 0.90, 0.23),
+            QRectF(0.05, 0.29, 0.44, 0.30),
+            QRectF(0.51, 0.29, 0.44, 0.30),
+            QRectF(0.05, 0.61, 0.90, 0.34)
+        };
+        PageNode p3 = makePage(2, QStringLiteral("III. Blade in the Downpour"), QStringLiteral("Action — Slanted Dynamic Cuts (4p)"), r3);
+        p3.panels[0].polygonCorners = {QPointF(0.05, 0.04), QPointF(0.95, 0.04), QPointF(0.95, 0.25), QPointF(0.05, 0.285)};
+        p3.panels[1].polygonCorners = {QPointF(0.05, 0.30), QPointF(0.495, 0.285), QPointF(0.465, 0.59), QPointF(0.05, 0.575)};
+        p3.panels[2].polygonCorners = {QPointF(0.515, 0.285), QPointF(0.95, 0.27), QPointF(0.95, 0.59), QPointF(0.485, 0.59)};
+        p3.panels[3].polygonCorners = {QPointF(0.05, 0.60), QPointF(0.95, 0.62), QPointF(0.95, 0.95), QPointF(0.05, 0.95)};
+        {
+            PanelNode &n = p3.panels[0];
+            n.beat = QStringLiteral("Dynamic slanted katana slash arcing through sheets of rain.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("angry"), 0.95, 0.0, -16.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))};
+            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-3-1"));
+            n.scene3d.camera = {QStringLiteral("Low Dutch"), -14.0, -8.0, 2.30, 40.0, 0.0, 0.0, 0.0, 14.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.scene3d.lt.speedlinesMode = 1;
+            n.scene3d.lt.speedlinesStrength = 0.62;
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-zash"), QStringLiteral("slash:ZASH!!"), n.normalizedRect, 0.60, 0.14, 0.34, 0.62));
+        }
+        {
+            PanelNode &n = p3.panels[1];
+            n.beat = QStringLiteral("Kaito raises his arms in a defensive guard against the wet blade strike.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Dramatic Guard"), QStringLiteral("determined"), 0.92, 0.0, 14.0, QStringLiteral("Open Palm"), QStringLiteral("Closed Fist"))};
+            n.scene3d.camera = {QStringLiteral("Bust"), 10.0, 2.0, 1.78, 36.0, 0.0, 0.0, 0.0, 4.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b3-2"),
+                QStringLiteral("Wait—you're guarding the shrine, not hunting her!"),
+                n.normalizedRect, 0.04, 0.05, 0.66, 0.28, QPointF(0.45, 0.38), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p3.panels[2];
+            n.beat = QStringLiteral("Kaito and Renji locked in a fierce close clash in the rainy alley.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {
+                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Action Punch"), QStringLiteral("determined"), 0.92, -0.50, 24.0, QStringLiteral("Closed Fist"), QStringLiteral("Closed Fist")),
+                makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.92, 0.50, -24.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))
+            };
+            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-3-3"));
+            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 10.0, 4.0, 2.85, 38.0, 0.0, 0.0, 0.0, -3.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.scene3d.lt.speedlinesMode = 1;
+            n.scene3d.lt.speedlinesStrength = 0.52;
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b3-3"),
+                QStringLiteral("Kisaragi entrusted that watch to me! I won't hand it to dirty cops!"),
+                n.normalizedRect, 0.28, 0.04, 0.68, 0.30, QPointF(0.65, 0.38), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p3.panels[3];
+            n.beat = QStringLiteral("Reina steps between them holding the sprung-open brass pocket watch in the rain.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Pointing Accuse"), QStringLiteral("angry"), 0.92, 0.0, -6.0, QStringLiteral("Open Palm"), QStringLiteral("Pointing"))};
+            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 2.0, 2.45, 38.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
+            n.scene3d.lt.speedlinesMode = 2;
+            n.scene3d.lt.speedlinesStrength = 0.58;
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b3-4"),
+                QStringLiteral("STOP! BOTH OF YOU—LOOK INSIDE THE GEARS!"),
+                n.normalizedRect, 0.03, 0.06, 0.38, 0.28, QPointF(0.46, 0.36), QStringLiteral("Shout burst")));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-krak"), QStringLiteral("KRAK!!"), n.normalizedRect, 0.72, 0.66, 0.24, 0.26));
+        }
+        doc.pages.append(p3);
+        ws.timeline.append({QStringLiteral("vw-ev-3"), 2, 4, QStringLiteral("loc-rainy_alley"), QStringLiteral("Kaito deflects Renji's slash; Reina springs open the pocket watch."), {QStringLiteral("Watch opened")}});
+    }
+
+    /* Page 4 — IV. The Twist at 2:14 (4 panels: wide reveal + tall silent gut-punch + stacked + rooftop transition) */
+    {
+        const QList<QRectF> r4 = {
+            QRectF(0.05, 0.04, 0.90, 0.23),
+            QRectF(0.05, 0.29, 0.36, 0.37),
+            QRectF(0.43, 0.29, 0.52, 0.37),
+            QRectF(0.05, 0.68, 0.90, 0.27)
+        };
+        PageNode p4 = makePage(3, QStringLiteral("IV. The Twist at 2:14"), QStringLiteral("Ten — Silent Gut-Punch Twist (4p)"), r4);
+        {
+            PanelNode &n = p4.panels[0];
+            n.beat = QStringLiteral("Kaito stares down in shock reading the microfilm order hidden inside the watch.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Thinking Chin"), QStringLiteral("shock"), 0.92, 0.0, 8.0)};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), 8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b4-1"),
+                QStringLiteral("My own chief... signed the 2:14 transfer order..."),
+                n.normalizedRect, 0.03, 0.08, 0.36, 0.34, QPointF(0.45, 0.40), QStringLiteral("Whisper")));
+        }
+        {
+            /* Silent ma Beat #2: Kaito's quiet resolve in pouring rain (ZERO dialogue!) */
+            PanelNode &n = p4.panels[1];
+            n.beat = QStringLiteral("Extreme close-up of Kaito clenching the pocket watch in pouring rain, grim resolve, tears or rain on glasses.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Kneeling Despair"), QStringLiteral("determined"), 0.95, 0.0, 6.0)};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), 4.0, 4.0, 1.18, 34.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.16, ssaa);
+        }
+        {
+            PanelNode &n = p4.panels[2];
+            n.beat = QStringLiteral("Renji lowers his katana in somber sorrow, speaking about the dawn express train.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Arms Crossed"), QStringLiteral("sorrow"), 0.88, 0.0, -10.0)};
+            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-4-3"));
+            n.scene3d.camera = {QStringLiteral("Bust"), -10.0, 3.0, 1.82, 35.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b4-3"),
+                QStringLiteral("The armored express leaves at dawn. Once it crosses the bay, he died for nothing."),
+                n.normalizedRect, 0.02, 0.04, 0.42, 0.36, QPointF(0.46, 0.34), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p4.panels[3];
+            n.beat = QStringLiteral("Tokyo rooftop above Shinjuku station at pre-dawn with floating embers and dramatic clouds.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("tokyo_rooftop"));
+            n.scene3d.camera = {QStringLiteral("Wide Establishing"), 10.0, 5.0, 3.30, 39.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Golden Sunset"), 3, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b4-4"),
+                QStringLiteral("4:52 AM — ABOVE SHINJUKU STATION. ONE ROOFTOP LEFT."),
+                n.normalizedRect, 0.03, 0.08, 0.38, 0.28, QPointF(0.48, 0.45), QStringLiteral("Narration box")));
+        }
+        doc.pages.append(p4);
+        ws.timeline.append({QStringLiteral("vw-ev-4"), 3, 4, QStringLiteral("loc-tokyo_rooftop"), QStringLiteral("Kaito learns his own chief signed the 2:14 order; race to the rooftop before dawn."), {QStringLiteral("Betrayal uncovered")}});
+    }
+
+    /* Page 5 — V. Climax Over Shinjuku (3 panels: 54/46 pair + MASSIVE 58% Hero Splash!) */
+    if (pageCount >= 5) {
+        const QList<QRectF> r5 = {
+            QRectF(0.05, 0.04, 0.48, 0.30),
+            QRectF(0.55, 0.04, 0.40, 0.30),
+            QRectF(0.05, 0.36, 0.90, 0.59)
+        };
+        PageNode p5 = makePage(4, QStringLiteral("V. Climax Over Shinjuku"), QStringLiteral("Climax — Full-Width Hero Splash (3p)"), r5);
+        {
+            PanelNode &n = p5.panels[0];
+            n.beat = QStringLiteral("Reina grips her crimson scarf in the fierce rooftop wind looking down at the train.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("tokyo_rooftop"));
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Dramatic Guard"), QStringLiteral("determined"), 0.90, 0.0, -12.0)};
+            n.scene3d.camera = {QStringLiteral("Close-Up"), -8.0, 2.0, 1.24, 34.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Golden Sunset"), 3, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b5-1"),
+                QStringLiteral("They've spotted us! The express pulls out in three minutes!"),
+                n.normalizedRect, 0.03, 0.05, 0.58, 0.28, QPointF(0.46, 0.36), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p5.panels[1];
+            n.beat = QStringLiteral("Renji smirks beside the rooftop chain-link fence as wind whips his haori.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("tokyo_rooftop"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("smirk"), 0.88, 0.0, -10.0)};
+            n.scene3d.camera = {QStringLiteral("Bust"), -8.0, 2.0, 1.80, 35.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Golden Sunset"), 3, 0.14, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b5-2"),
+                QStringLiteral("Then I'll hold the stairwell. Inspector—finish what my master started."),
+                n.normalizedRect, 0.02, 0.04, 0.41, 0.44, QPointF(0.48, 0.32), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p5.panels[2];
+            n.beat = QStringLiteral("Massive hero low-angle splash of Kaito charging forward and Reina behind him above Shinjuku rooftop, wind and glowing bell.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("tokyo_rooftop"));
+            n.scene3d.characters = {
+                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Dynamic Run"), QStringLiteral("determined"), 0.95, -0.50, 20.0),
+                makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("determined"), 0.90, 0.50, -18.0)
+            };
+            n.scene3d.camera = {QStringLiteral("Hero Low-Angle"), 8.0, -8.0, 3.05, 39.0, 0.0, 0.0, 0.0, -4.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Golden Sunset"), 3, 0.14, ssaa);
+            n.scene3d.lt.speedlinesMode = 1;
+            n.scene3d.lt.speedlinesStrength = 0.55;
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b5-3"),
+                QStringLiteral("LET THE WHOLE CITY HEAR THE BELL RING!"),
+                n.normalizedRect, 0.03, 0.04, 0.42, 0.18, QPointF(0.38, 0.36), QStringLiteral("Shout burst")));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-gooon"), QStringLiteral("ambient:GOOOON!!"), n.normalizedRect, 0.56, 0.72, 0.40, 0.22));
+        }
+        doc.pages.append(p5);
+        ws.timeline.append({QStringLiteral("vw-ev-5"), 4, 3, QStringLiteral("loc-tokyo_rooftop"), QStringLiteral("Kaito and Reina make their final rooftop dash as Renji holds the stairwell."), {QStringLiteral("Signal bell rung")}});
+    }
+
+    /* Page 6 — VI. Dawn Under the Vermilion Torii (3 serene closing panels + 53% Finale Splash) */
+    if (pageCount >= 6) {
+        const QList<QRectF> r6 = {
+            QRectF(0.05, 0.04, 0.44, 0.36),
+            QRectF(0.51, 0.04, 0.44, 0.36),
+            QRectF(0.05, 0.42, 0.90, 0.53)
+        };
+        PageNode p6 = makePage(5, QStringLiteral("VI. Dawn Under the Vermilion Torii"), QStringLiteral("Ketsu — Sunrise Finale Splash (3p)"), r6);
+        {
+            PanelNode &n = p6.panels[0];
+            n.beat = QStringLiteral("Renji stands calm under falling sakura petals with his sword sheathed at dawn.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("shrine_courtyard"));
+            n.scene3d.characters = {makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Arms Crossed"), QStringLiteral("happy"), 0.75, 0.0, -8.0)};
+            n.scene3d.camera = {QStringLiteral("Bust"), -8.0, 3.0, 1.85, 36.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Shonen Daylight"), 2, 0.12, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-1a"),
+                QStringLiteral("BY 6:00 AM, PROSECUTORS SEIZED THE 2:14 LEDGER."),
+                n.normalizedRect, 0.03, 0.04, 0.62, 0.22, QPointF(0.45, 0.35), QStringLiteral("Narration box")));
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-1b"),
+                QStringLiteral("You kept your word, Detective."),
+                n.normalizedRect, 0.38, 0.72, 0.58, 0.22, QPointF(0.52, 0.48), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p6.panels[1];
+            n.beat = QStringLiteral("Reina smiles softly looking over her shoulder beneath cherry blossoms at sunrise.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("shrine_courtyard"));
+            n.scene3d.characters = {makeActor(cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("Over Shoulder"), QStringLiteral("happy"), 0.80, 0.0, 12.0)};
+            n.scene3d.camera = {QStringLiteral("Bust"), 10.0, 2.0, 1.80, 36.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Shonen Daylight"), 2, 0.12, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-2"),
+                QStringLiteral("Broken clocks still tell the truth... if someone listens."),
+                n.normalizedRect, 0.04, 0.05, 0.66, 0.24, QPointF(0.48, 0.38), QStringLiteral("Dialogue oval")));
+        }
+        {
+            PanelNode &n = p6.panels[2];
+            n.beat = QStringLiteral("Serene sunrise finale splash of Kaito standing beneath the vermilion torii gate as sakura petals drift in the wind.");
+            setStageSetOnScene(n.scene3d, QStringLiteral("shrine_courtyard"));
+            n.scene3d.characters = {makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("happy"), 0.82, 0.0, 6.0)};
+            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 6.0, 3.0, 2.75, 38.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(n.scene3d, QStringLiteral("Shonen Daylight"), 2, 0.12, ssaa);
+            n.balloons.append(makeWideBalloon(QStringLiteral("vw-b6-3"),
+                QStringLiteral("2:15... time moves forward again."),
+                n.normalizedRect, 0.60, 0.06, 0.36, 0.20, QPointF(0.55, 0.36), QStringLiteral("Thought cloud")));
+            n.objects.append(makeSfxObject(QStringLiteral("vw-sfx-fin"), QStringLiteral("ambient:THE VERMILION WATCH · FIN"), n.normalizedRect, 0.03, 0.81, 0.48, 0.15));
+        }
+        doc.pages.append(p6);
+        ws.timeline.append({QStringLiteral("vw-ev-6"), 5, 3, QStringLiteral("loc-shrine_courtyard"), QStringLiteral("Prosecutors seize the ledger at dawn; time ticks forward to 2:15."), {QStringLiteral("Case closed")}});
+    }
+
+    return doc;
+}
+
 bool MangaWorldEngine::recordCreativeFeedbackEvent(
     WorldStateGraph &ws,
     const QString &eventType,

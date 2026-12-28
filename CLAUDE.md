@@ -1372,3 +1372,41 @@ High-leverage daily-driver manga workflow release paired with structural modular
     - `G56 [v11.0 LocalAiDock EliteControls]`: `buttons=OK presets=OK unchk=OK`
   - `--export-verify-samples out\verify_v11` + `python scripts\verify_exports.py out\verify_v11`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\showcase_v11`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` and `13_slant_panels_gradient_action.png` visually audited clean.
+
+---
+
+## §80. Crow Studio v12.0 — True Manga Intelligence & Full 6-Page One-Shot Generator (`2026-12-28`)
+
+Upgraded Crow Studio from single-page neural proof renders to **complete multi-page Kishōtenketsu one-shot manga generation** with real storytelling, Visual Bible identity anchoring, shot-adaptive Dual ControlNet cinematography, proper SFX layer stacking, Flash/SDPA + zero-truncation 2-chunk CLIP sidecar engineering, and multi-format publishing — proven end-to-end with a complete 6-page B&W one-shot (**`THE VERMILION WATCH`**) rendered locally on the user's RTX 4070:
+
+- **Pillar 1 — Neural Sidecar v12.0 (`scripts/manga_render_sidecar.py`, `scripts/test_manga_sidecar.py`):**
+  - Added anti-border negatives (`comic border, panel frame, split screen, multiple views, signature`) to all 4 presets and optional `depth_end`/`canny_end` request overrides.
+  - Replaced single-chunk `enc_pipe.encode_prompt()` with **zero-truncation 2-chunk SDXL CLIP encoding (154 tokens)** so Visual Bible tags, sets, props, weather, and style tags never clip.
+  - Removed legacy `enable_attention_slicing(1)` (which disabled SDPA and blew up VRAM via `SlicedAttnProcessor` `torch.bmm`), unlocking native **PyTorch Flash/Memory-Efficient SDPA attention** (`flash=True`, `mem_eff=True`).
+  - Added `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6,max_split_size_mb:128`, per-6-step `torch.cuda.empty_cache()` callback, 2-attempt retry loop, latent-split decode, and CPU-offloaded tiled VAE (`free_b > 1.5 GB` CUDA decode, else CPU fp32). Result: **2.5× speedup (`10.5s–11.6s`/panel after cold load)** and zero OOMs across all 23 panels.
+- **Pillar 2 — Authentic SFX Compositing & AI Layer Ordering (`PageRenderer.cpp`, `StudioSession`):**
+  - `PageRenderer.cpp`: Added `ambientSfx` detection (suppressing starburst behind floating ambient/editorial SFX), strips `ambient:`/`clean:`/`slash:` prefixes prior to rendering and sizing, clamps SFX `fontSizePx` by both height and label width, and widened insets for `Cloud` (`0.17/0.18`), `Whisper` (`0.12/0.13`), and `Burst` (`0.27/0.26`).
+  - `StudioSession.h` / `StudioSession3DWorld.cpp`: Added `insertOrReplaceAiFinishLayer()` ensuring `ai-finish-*` layers always sit strictly **before** `Effects` & `Drawing` (so vector SFX render crisp on top of neural art), plus single-undo multi-page `applyChapterAiFinishes()`.
+- **Pillar 3 — Visual Bible Prompts & Shot-Adaptive ControlNet (`LocalDiffusionBridge.h/.cpp`):**
+  - Added `depthEnd`/`cannyEnd` on `DiffusionFinishRequest`, `ControlNetShotTuning`, and `recommendControlNetTuning()` (`closeup` `{0.38,0.26,0.62,0.45}`, `wide` `{0.44,0.30,0.70,0.52}`, `action` `{0.50,0.38,0.76,0.60}`, `medium` `{0.46,0.34,0.72,0.56}`).
+  - Upgraded `buildMangaPromptForPanel()` with locked `CharacterCard::styleAnchors` lookup, `0`-char scenery, `1`-char full DNA, `2+`-char `posX`-sorted left/right prompt ordering, all 6 architectural 3D sets, weather/speedlines, beat nouns, and ~52-word cap.
+- **Pillar 4 — Flagship 6-Page Kishōtenketsu One-Shot Engine (`MangaWorldEngine.h/.cpp`):**
+  - Added `OneShotSpec` and `generateOneShotManga()` with **`THE VERMILION WATCH`** (6 pages, 23 panels, **6 distinct layouts** incl. slanted diagonal action cuts, **2+ silent `ma` panels**, **5 balloon shapes**, **3 locked Visual Bible cast members** with `Reina` anchors prioritizing `crimson scarf` in concise 2-shots, `0` continuity issues) plus **custom script** synthesis mode.
+  - Polished balloon side-margins on `P2.2`, `P4.3`, `P5.2` (and `P1.4` top margin) after live visual audit so character faces remain unobstructed.
+- **Pillar 5 — CLI `--render-oneshot`, GUI Controls & `SelfTestV12`:**
+  - `CliCommands.h`, `main.cpp`, `CliAuditCommands.cpp`: Added `--render-oneshot <outDir> [stylePreset] [pages] [storyOrScriptPath]` running batch Stage A + shot-adaptive Stage B across all pages, writing `before_page_01.png`, `page_01..06.png`, `oneshot_overview.png`, `oneshot.pdf`, `oneshot.cbz`, interactive dark-mode `reader.html` (Single / Spread / Strip + arrow keys), `oneshot_manifest.json`, and editable `project/` with content-addressed `blobs/`.
+  - `LocalAiDock.h/.cpp`: Added `Render Full One-Shot (All Pages)` (`aiRenderOneShotBtn`) and `The Vermilion Watch — Full One-Shot (6 Pages)` (`vermilion_watch_oneshot`, index 1 preserving `G28` index 0 `crow_noir`).
+  - `SelfTestV12.h/.cpp`: Added headless `#398`–`#400` and GUI `G57`.
+- **Verified Final v12.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `python scripts\test_manga_sidecar.py`: **`ALL CHECKS PASSED`** (8/8 checks).
+  - Live RTX 4070 6-page one-shot (`--render-oneshot out\oneshot_v12 "Shonen Jump B&W" 6 vermilion_watch`): **`ONESHOT_RC=0`, `279.1s`** (`23` panels across `6` pages, `10.5s–11.6s`/panel after cold load, `continuity=PASS (0 issues)`, `oneshot.pdf` `4.4 MB`, `oneshot.cbz` `7.6 MB`, `reader.html`, `oneshot_overview.png`, `project/` w/ 23 blobs). Visually audited ALL 6 pages + overview + `before_page_01.png` clean. *(Minor disclosed follow-ups: P6.3 curved SFX arc slightly tightens trailing `FIN` glyphs; 2-person global prompt leaks Kaito's glasses onto Reina in P1.4/P5.3 — solvable via regional attention / IP-Adapter.)*
+  - `--selftest` (thread `9808`): **`403/403 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical; `LtMangaRenderer.cpp` & `PoseEngine.cpp` untouched)
+    - `#316`: `pages=100 (100 3D panels), save=104ms, load=29ms, cold5Pages=37ms, cachedVp=3.95ms/frame, hiRes3D=21ms OK`
+    - `#398`: `6p/23 panels, 6 layouts, 5 shapes, 4 silent, cont=PASS`
+    - `#399`: `anchors=OK words=51 classes=close/wide/action/medium`
+    - `#400`: `aiIdx=5 < Effects=7 < Drawing=8 undo=OK`
+  - `--selftest-gui` (thread `2848`): **`63/63 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `G47`: `indexed=141`, `G56`: `OK`, `G57 [v12.0 LocalAiDock OneShotControls]`: `osBtn=OK preset=OK`
+  - `--export-verify-samples out\verify_v12` + `python scripts\verify_exports.py out\verify_v12`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.

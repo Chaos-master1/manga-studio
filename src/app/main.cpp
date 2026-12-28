@@ -162,6 +162,13 @@ int main(int argc, char *argv[])
         const QString preset = (argc >= 4) ? QString::fromLocal8Bit(argv[3]) : QStringLiteral("Shonen Jump B&W");
         return runRenderElitePage(QString::fromLocal8Bit(argv[2]), preset);
     }
+    if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--render-oneshot")) {
+        QApplication app(argc, argv);
+        const QString preset = (argc >= 4) ? QString::fromLocal8Bit(argv[3]) : QStringLiteral("Shonen Jump B&W");
+        const int pages = (argc >= 5) ? qBound(4, QString::fromLocal8Bit(argv[4]).toInt(), 6) : 6;
+        const QString storyArg = (argc >= 6) ? QString::fromLocal8Bit(argv[5]) : QStringLiteral("vermilion_watch");
+        return runRenderOneShot(QString::fromLocal8Bit(argv[2]), preset, pages, storyArg);
+    }
     if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--capture-showcase")) {
         QApplication app(argc, argv);
         QStringList preferredStyles{ QStringLiteral("Fusion"), QStringLiteral("windows") };

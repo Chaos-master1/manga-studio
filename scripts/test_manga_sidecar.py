@@ -110,20 +110,47 @@ def main() -> None:
     assert r_err.status_code == 400
     print("CHECK 6 PASS: /render-panel invalid payload -> 400")
 
-    # 7. Batch prompt pre-encoding (/prepare-prompts)
+    # 7. Batch prompt pre-encoding (/prepare-prompts) with 6-page batch
     r_prep = client.post(
         "/prepare-prompts",
         json={
             "items": [
-                {"prompt": "1boy, rooftop sunset", "style_preset": "Shonen Jump B&W"},
-                {"prompt": "1girl, torii gate", "style_preset": "Webtoon Full Color"},
+                {"prompt": "1boy, detective office, rain", "style_preset": "Shonen Jump B&W"},
+                {"prompt": "1girl, crimson scarf, doorway", "style_preset": "Shonen Jump B&W"},
+                {"prompt": "scenery, rainy alley, neon reflections", "style_preset": "Shonen Jump B&W"},
+                {"prompt": "1boy, ronin, drawing sword, katana", "style_preset": "Shonen Jump B&W"},
+                {"prompt": "2people, rooftop sunset, embers", "style_preset": "Shonen Jump B&W"},
+                {"prompt": "1girl, torii gate, sakura petals", "style_preset": "Webtoon Full Color"},
             ]
         },
     )
     assert r_prep.status_code == 200, r_prep.text
     jp = r_prep.json()
-    assert jp["status"] == "ok" and jp["encoded"] == 2
-    print("CHECK 7 PASS: /prepare-prompts batch encode")
+    assert jp["status"] == "ok" and jp["encoded"] == 6
+    print("CHECK 7 PASS: /prepare-prompts 6-item batch encode")
+
+    # 8. Shot-adaptive depth_end / canny_end override + anti-border negatives
+    r_ovr = client.post(
+        "/render-panel",
+        json={
+            "prompt": "1boy, close-up, detailed face",
+            "style_preset": "Shonen Jump B&W",
+            "depth_b64": depth_b64,
+            "ink_b64": ink_b64,
+            "depth_end": 0.62,
+            "canny_end": 0.45,
+            "output_width": 512,
+            "output_height": 512,
+            "seed": 99,
+        },
+    )
+    assert r_ovr.status_code == 200, r_ovr.text
+    jovr = r_ovr.json()
+    assert jovr["controlGuidanceEnd"] == [0.62, 0.45], jovr
+    for pname, pcfg in sidecar.STYLE_PRESETS.items():
+        neg = str(pcfg["negative_prompt"])
+        assert "comic border" in neg and "panel frame" in neg and "split screen" in neg, pname
+    print("CHECK 8 PASS: depth_end/canny_end overrides & anti-border negative prompts")
 
     print("test_manga_sidecar.py: ALL CHECKS PASSED")
 

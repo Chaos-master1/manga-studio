@@ -50,6 +50,17 @@ struct DiffusionFinishRequest
     int seed = -1;
     double depthScale = 0.55;
     double cannyScale = 0.45;
+    double depthEnd = 0.0;
+    double cannyEnd = 0.0;
+};
+
+struct ControlNetShotTuning
+{
+    double depthScale = 0.46;
+    double cannyScale = 0.34;
+    double depthEnd = 0.72;
+    double cannyEnd = 0.56;
+    QString shotClass = QStringLiteral("medium");
 };
 
 struct DiffusionFinishResult
@@ -74,6 +85,7 @@ public:
     /* Crow Studio v11.0: Built-in RTX Neural Manga Sidecar (Animagine XL 4.0 + Dual ControlNet) */
     static QString defaultMangaSidecarUrl();
     static QSize snapSdxlBucket(int w, int h);
+    static ControlNetShotTuning recommendControlNetTuning(const PanelNode &panel);
     static QString buildMangaPromptForPanel(
         const PanelNode &panel,
         const ProjectDocument &doc,

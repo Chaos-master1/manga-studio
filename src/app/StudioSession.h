@@ -377,6 +377,12 @@ public:
         double expressionWeight = 0.0);
     bool applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut = nullptr);
     bool applyPageAiFinishes(Panel3DManager *manager, const QList<QPair<int, QImage>> &panelImages, const QString &aiTag, QString *errorOut = nullptr);
+    bool applyChapterAiFinishes(
+        Panel3DManager *manager,
+        const QList<QPair<int, QList<QPair<int, QImage>>>> &pagePanelImages,
+        const QString &aiTag,
+        QString *errorOut = nullptr);
+    static void insertOrReplaceAiFinishLayer(PageNode &pg, const LayerNode &aiLayer);
 
     PerspectiveRulerConfig activePagePerspectiveRuler() const;
     void setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo = true);

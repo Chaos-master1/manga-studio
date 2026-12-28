@@ -363,6 +363,8 @@ set(CROW_STUDIO_SOURCES
     src/app/SelfTestV10.h
     src/app/SelfTestV11.cpp
     src/app/SelfTestV11.h
+    src/app/SelfTestV12.cpp
+    src/app/SelfTestV12.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h

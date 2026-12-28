@@ -17,6 +17,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -112,66 +113,183 @@ QSize LocalDiffusionBridge::snapSdxlBucket(int w, int h)
     return best;
 }
 
-QString LocalDiffusionBridge::buildMangaPromptForPanel(
-    const PanelNode &panel,
-    const ProjectDocument &doc,
-    const QString &stylePreset)
+ControlNetShotTuning LocalDiffusionBridge::recommendControlNetTuning(const PanelNode &panel)
 {
-    QStringList tags;
     const PanelScene3D &sc = panel.scene3d;
+    const QString cam = sc.camera.preset.toLower();
     int realChars = 0;
+    bool hasActionPose = false;
     for (const Panel3DCharacter &ch : sc.characters) {
         if (ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
             continue;
         }
         ++realChars;
+        const QString p = ch.posePreset.toLower();
+        if (p.contains(QLatin1String("katana")) || p.contains(QLatin1String("action"))
+            || p.contains(QLatin1String("midair")) || p.contains(QLatin1String("dynamic"))) {
+            hasActionPose = true;
+        }
+    }
+
+    if (cam.contains(QLatin1String("close-up")) || cam.contains(QLatin1String("closeup"))
+        || (sc.camera.distance > 0.01 && sc.camera.distance <= 1.35)) {
+        return {0.38, 0.26, 0.62, 0.45, QStringLiteral("closeup")};
+    }
+    if (cam.contains(QLatin1String("wide")) || realChars == 0) {
+        return {0.44, 0.30, 0.70, 0.52, QStringLiteral("wide")};
+    }
+    if (hasActionPose || cam.contains(QLatin1String("low")) || cam.contains(QLatin1String("dutch"))
+        || std::abs(sc.camera.rollDeg) >= 8.0 || sc.lt.speedlinesMode > 0) {
+        return {0.50, 0.38, 0.76, 0.60, QStringLiteral("action")};
+    }
+    return {0.46, 0.34, 0.72, 0.56, QStringLiteral("medium")};
+}
+
+QString LocalDiffusionBridge::buildMangaPromptForPanel(
+    const PanelNode &panel,
+    const ProjectDocument &doc,
+    const QString &stylePreset)
+{
+    auto findCastCard = [&](const Panel3DCharacter &ch) -> const CharacterCard * {
+        const QString lookId = ch.lookCharacterId;
+        for (const CharacterCard &card : doc.cast) {
+            if (!lookId.isEmpty() && card.id == lookId) return &card;
+            if (!ch.id.isEmpty() && card.id == ch.id) return &card;
+            if (!ch.displayName.isEmpty() && card.name.compare(ch.displayName, Qt::CaseInsensitive) == 0) return &card;
+        }
+        return nullptr;
+    };
+
+    auto characterIdentityTags = [&](const Panel3DCharacter &ch, bool concise) -> QString {
+        if (const CharacterCard *card = findCastCard(ch); card && !card->styleAnchors.isEmpty()) {
+            if (concise && card->styleAnchors.size() > 4) {
+                return card->styleAnchors.mid(0, 4).join(QStringLiteral(", "));
+            }
+            return card->styleAnchors.join(QStringLiteral(", "));
+        }
         const QString vlow = ch.vrmFilePath.toLower();
         const QString nlow = ch.displayName.toLower();
         if (vlow.contains(QLatin1String("shojo")) || nlow.contains(QLatin1String("witness")) || nlow.contains(QLatin1String("girl"))) {
-            tags << QStringLiteral("1girl, expressive anime girl, long hair, school uniform");
-        } else if (vlow.contains(QLatin1String("ronin")) || nlow.contains(QLatin1String("ronin"))) {
-            tags << QStringLiteral("1boy, ronin swordsman, dark haori coat, samurai attire");
-        } else {
-            tags << QStringLiteral("1boy, anime male protagonist, messy black hair, dark coat, scarf");
+            return concise ? QStringLiteral("1girl, long hair, school uniform")
+                           : QStringLiteral("1girl, expressive anime girl, long hair, school uniform");
         }
-        if (!ch.posePreset.trimmed().isEmpty()) {
-            const QString p = ch.posePreset.toLower();
-            if (p.contains(QLatin1String("katana"))) tags << QStringLiteral("drawing sword, dynamic action pose, motion lines");
-            else if (p.contains(QLatin1String("pointing"))) tags << QStringLiteral("pointing at viewer, intense gaze, foreshortening");
-            else if (p.contains(QLatin1String("victory")) || p.contains(QLatin1String("peace"))) tags << QStringLiteral("peace sign, turning head, gentle breeze");
-            else if (p.contains(QLatin1String("confident"))) tags << QStringLiteral("standing, confident stance, wind blowing hair");
-            else tags << ch.posePreset.toLower();
+        if (vlow.contains(QLatin1String("ronin")) || nlow.contains(QLatin1String("ronin"))) {
+            return concise ? QStringLiteral("1boy, ronin, dark haori")
+                           : QStringLiteral("1boy, ronin swordsman, dark haori coat, samurai attire");
         }
-        if (!ch.expressionPreset.trimmed().isEmpty()) {
-            const QString e = ch.expressionPreset.toLower();
-            if (e.contains(QLatin1String("angry"))) tags << QStringLiteral("angry, furrowed brows, sharp eyes, shouting");
-            else if (e.contains(QLatin1String("smirk"))) tags << QStringLiteral("smirk, confident eyes");
-            else if (e.contains(QLatin1String("shock")) || e.contains(QLatin1String("surpris"))) tags << QStringLiteral("surprised, wide eyes");
-            else tags << e;
+        return concise ? QStringLiteral("1boy, black hair, dark coat")
+                       : QStringLiteral("1boy, anime male protagonist, messy black hair, dark coat, scarf");
+    };
+
+    auto mapPoseTag = [](const QString &raw) -> QString {
+        const QString p = raw.trimmed().toLower();
+        if (p.isEmpty()) return {};
+        if (p.contains(QLatin1String("katana"))) return QStringLiteral("drawing sword, dynamic action pose");
+        if (p.contains(QLatin1String("pointing"))) return QStringLiteral("pointing forward, foreshortening");
+        if (p.contains(QLatin1String("victory")) || p.contains(QLatin1String("peace"))) return QStringLiteral("peace sign, gentle breeze");
+        if (p.contains(QLatin1String("confident"))) return QStringLiteral("standing, confident stance");
+        if (p.contains(QLatin1String("kneel"))) return QStringLiteral("kneeling, despair");
+        if (p.contains(QLatin1String("shoulder"))) return QStringLiteral("looking over shoulder");
+        if (p.contains(QLatin1String("guard"))) return QStringLiteral("defensive guard stance");
+        if (p.contains(QLatin1String("punch"))) return QStringLiteral("punching, dynamic impact");
+        if (p.contains(QLatin1String("arms crossed"))) return QStringLiteral("arms crossed");
+        if (p.contains(QLatin1String("seated"))) return QStringLiteral("sitting calmly");
+        if (p.contains(QLatin1String("thinking"))) return QStringLiteral("hand on chin, thinking");
+        if (p.contains(QLatin1String("run"))) return QStringLiteral("running, motion blur");
+        if (p.contains(QLatin1String("leap"))) return QStringLiteral("midair leap, dynamic pose");
+        return p;
+    };
+
+    auto mapExprTag = [](const QString &raw) -> QString {
+        const QString e = raw.trimmed().toLower();
+        if (e.isEmpty()) return {};
+        if (e.contains(QLatin1String("angry"))) return QStringLiteral("angry, furrowed brows, sharp eyes");
+        if (e.contains(QLatin1String("smirk"))) return QStringLiteral("smirk, confident eyes");
+        if (e.contains(QLatin1String("shock")) || e.contains(QLatin1String("surpris"))) return QStringLiteral("shocked, wide eyes");
+        if (e.contains(QLatin1String("disbelief"))) return QStringLiteral("stunned disbelief, wide eyes");
+        if (e.contains(QLatin1String("grit"))) return QStringLiteral("clenched teeth, fierce glare");
+        if (e.contains(QLatin1String("sorrow")) || e.contains(QLatin1String("sad"))) return QStringLiteral("somber, sorrowful eyes");
+        if (e.contains(QLatin1String("determined"))) return QStringLiteral("determined gaze");
+        if (e.contains(QLatin1String("happy")) || e.contains(QLatin1String("smile"))) return QStringLiteral("soft smile");
+        return e;
+    };
+
+    QStringList tags;
+    const PanelScene3D &sc = panel.scene3d;
+    QList<Panel3DCharacter> realChars;
+    for (const Panel3DCharacter &ch : sc.characters) {
+        if (!ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+            realChars.append(ch);
         }
-    }
-    if (realChars == 0) {
-        tags << QStringLiteral("scenery, dramatic establishing manga panel");
     }
 
+    if (realChars.isEmpty()) {
+        tags << QStringLiteral("scenery, atmospheric establishing shot, no humans");
+    } else if (realChars.size() == 1) {
+        const Panel3DCharacter &ch = realChars.first();
+        tags << characterIdentityTags(ch, false);
+        const QString pt = mapPoseTag(ch.posePreset);
+        if (!pt.isEmpty()) tags << pt;
+        const QString et = mapExprTag(ch.expressionPreset);
+        if (!et.isEmpty()) tags << et;
+    } else {
+        std::sort(realChars.begin(), realChars.end(), [](const Panel3DCharacter &a, const Panel3DCharacter &b) {
+            return a.posX < b.posX;
+        });
+        tags << QStringLiteral("2people, %1 on left, %2 on right, facing each other")
+            .arg(characterIdentityTags(realChars[0], true), characterIdentityTags(realChars[1], true));
+        const QString pt = mapPoseTag(realChars[0].posePreset);
+        if (!pt.isEmpty()) tags << pt;
+        const QString et = mapExprTag(realChars[0].expressionPreset);
+        if (!et.isEmpty()) tags << et;
+    }
+
+    /* Architectural 3D Sets & Props */
     for (const StagePropItem &pr : sc.props) {
         const QString pk = pr.propKey.toLower();
-        if (pk.contains(QLatin1String("katana"))) tags << QStringLiteral("holding katana, gleaming blade");
-        else if (pk.contains(QLatin1String("torii"))) tags << QStringLiteral("shinto shrine, torii gate, stone steps, lantern");
-        else if (pk.contains(QLatin1String("alley")) || pk.contains(QLatin1String("street"))) tags << QStringLiteral("japanese city alley, neon reflections, power lines");
+        if (pk.contains(QLatin1String("set/detective_office"))) tags << QStringLiteral("detective office interior, venetian blinds, desk");
+        else if (pk.contains(QLatin1String("set/rainy_alley"))) tags << QStringLiteral("japanese rainy alley, wet pavement, stone steps");
+        else if (pk.contains(QLatin1String("set/tokyo_rooftop"))) tags << QStringLiteral("tokyo rooftop, chain-link fence, city skyline");
+        else if (pk.contains(QLatin1String("set/shrine_courtyard"))) tags << QStringLiteral("shinto shrine courtyard, torii gate, stone steps");
+        else if (pk.contains(QLatin1String("set/highschool_classroom"))) tags << QStringLiteral("japanese classroom, desks, windows");
+        else if (pk.contains(QLatin1String("set/dojo_hall"))) tags << QStringLiteral("japanese dojo interior, wooden floor");
+        else if (pk.contains(QLatin1String("katana"))) tags << QStringLiteral("katana, gleaming blade");
+        else if (pk.contains(QLatin1String("rooftop_fence"))) tags << QStringLiteral("chain-link fence, rooftop");
+        else if (pk.contains(QLatin1String("torii"))) tags << QStringLiteral("torii gate, lantern");
+        else if (pk.contains(QLatin1String("shrine_lantern"))) tags << QStringLiteral("stone lantern");
+        else if (pk.contains(QLatin1String("street_lamp"))) tags << QStringLiteral("street lamp");
+        else if (pk.contains(QLatin1String("classroom_desk"))) tags << QStringLiteral("school desk");
+        else if (pk.contains(QLatin1String("cafe_table"))) tags << QStringLiteral("cafe table");
+        else if (pk.contains(QLatin1String("cyber_arch"))) tags << QStringLiteral("neon archway");
     }
     for (const Panel3DCharacter &ch : sc.characters) {
         if (ch.vrmFilePath.contains(QLatin1String("rooftop_fence"), Qt::CaseInsensitive)) {
-            tags << QStringLiteral("school rooftop, chain-link fence, dramatic sky clouds, city skyline");
+            tags << QStringLiteral("school rooftop, chain-link fence, city skyline");
         } else if (ch.vrmFilePath.contains(QLatin1String("torii_gate"), Qt::CaseInsensitive)) {
-            tags << QStringLiteral("shinto shrine, torii gate, lantern, dramatic dusk");
+            tags << QStringLiteral("shinto shrine, torii gate, lantern");
         }
     }
 
+    /* Key story nouns from beat text */
+    const QString beatLow = panel.beat.toLower();
+    static const char *kBeatNouns[] = {
+        "pocket watch", "ledger", "photograph", "doorway", "bell",
+        "train", "dawn", "sunrise", "wind", "tears", "silhouette", "sheathed"
+    };
+    int addedNouns = 0;
+    for (const char *noun : kBeatNouns) {
+        if (addedNouns >= 3) break;
+        if (beatLow.contains(QLatin1String(noun))) {
+            tags << QString::fromLatin1(noun);
+            ++addedNouns;
+        }
+    }
+
+    /* Camera framing */
     const QString cam = sc.camera.preset.toLower();
-    if (cam.contains(QLatin1String("low-angle")) || cam.contains(QLatin1String("dutch"))) {
+    if (cam.contains(QLatin1String("low-angle")) || cam.contains(QLatin1String("dutch")) || std::abs(sc.camera.rollDeg) >= 8.0) {
         tags << QStringLiteral("from below, dutch angle");
-    } else if (cam.contains(QLatin1String("close-up")) || cam.contains(QLatin1String("bust"))) {
+    } else if (cam.contains(QLatin1String("close-up")) || cam.contains(QLatin1String("closeup")) || cam.contains(QLatin1String("bust"))) {
         tags << QStringLiteral("upper body, close-up");
     } else if (cam.contains(QLatin1String("wide"))) {
         tags << QStringLiteral("wide shot");
@@ -179,7 +297,19 @@ QString LocalDiffusionBridge::buildMangaPromptForPanel(
         tags << QStringLiteral("cowboy shot");
     }
 
-    Q_UNUSED(doc);
+    /* Weather / lighting / speedlines */
+    switch (sc.lt.weatherMode) {
+    case 1: tags << QStringLiteral("pouring rain"); break;
+    case 2: tags << QStringLiteral("falling sakura petals"); break;
+    case 3: tags << QStringLiteral("floating embers"); break;
+    case 4: tags << QStringLiteral("venetian blind shadows"); break;
+    default: break;
+    }
+    if (sc.lt.backdropMode == 1) tags << QStringLiteral("dramatic sunset clouds");
+    else if (sc.lt.backdropMode == 3) tags << QStringLiteral("dramatic night");
+    if (sc.lt.speedlinesMode == 1) tags << QStringLiteral("speed lines");
+    else if (sc.lt.speedlinesMode == 2) tags << QStringLiteral("focus lines");
+
     const QString sLow = stylePreset.toLower();
     if (sLow.contains(QLatin1String("webtoon")) || sLow.contains(QLatin1String("color"))) {
         tags << QStringLiteral("vibrant rim light");
@@ -188,7 +318,23 @@ QString LocalDiffusionBridge::buildMangaPromptForPanel(
     } else {
         tags << QStringLiteral("g-pen ink");
     }
-    return tags.join(QStringLiteral(", "));
+
+    /* Hard-cap under ~52 words so combined with sidecar style prefix CLIP's 77-token cap never clips key tags */
+    QStringList kept;
+    int words = 0;
+    for (const QString &seg : tags) {
+        const int segWords = seg.split(QLatin1Char(' '), Qt::SkipEmptyParts).size();
+        if (words > 0 && words + segWords > 52) {
+            // Always preserve final style token ("g-pen ink" etc.) for #395 / style fidelity
+            if (seg == tags.last()) {
+                kept << seg;
+            }
+            continue;
+        }
+        kept << seg;
+        words += segWords;
+    }
+    return kept.join(QStringLiteral(", "));
 }
 
 void LocalDiffusionBridge::preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs)
@@ -266,6 +412,8 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
             {QStringLiteral("output_width"), req.targetWidth > 0 ? req.targetWidth : baseImg.width()},
             {QStringLiteral("output_height"), req.targetHeight > 0 ? req.targetHeight : baseImg.height()}
         };
+        if (req.depthEnd > 0.0) payload.insert(QStringLiteral("depth_end"), req.depthEnd);
+        if (req.cannyEnd > 0.0) payload.insert(QStringLiteral("canny_end"), req.cannyEnd);
         const QString compB64 = encodeImagePngBase64(baseImg);
         if (!compB64.isEmpty()) payload.insert(QStringLiteral("composite_b64"), compB64);
         if (!req.depthMap.isNull()) {
