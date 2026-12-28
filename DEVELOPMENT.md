@@ -26,7 +26,7 @@ Architecture & product specifications live in [`CLAUDE.md`](CLAUDE.md) and [`doc
 # 1. Build Release (quick preset; pass -Jobs 2 on tight commit memory)
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action build -Jobs 2
 
-# 2. Run headless + GUI self-tests (`394/394` headless + `60/60` GUI; do NOT set QT_QPA_PLATFORM=offscreen)
+# 2. Run headless + GUI self-tests (`397/397` headless + `61/61` GUI; do NOT set QT_QPA_PLATFORM=offscreen)
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action selftest
 
 # 3. Clean stale quick CMake cache if repo paths change
@@ -34,6 +34,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action clean
 
 # 4. Launch Crow Studio GUI
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action launch
+
+# 5. Run Crow Asset Store backend/web storefront & automated API checks
+pip install -r store\requirements.txt
+python store\test_store.py
+python store\server.py   # serves http://127.0.0.1:8787 (auto-seeds 8 signed .crowpack bundles)
 ```
 
 ### Independent Export & Visual Audits
@@ -68,7 +73,7 @@ python scripts\verify_exports.py out\export_verify
 
 - **Compiled at `/W0` / `/w` (isolated from first-party `/W4 /permissive-`):** `clipper2_bundled`, `sqlite3_bundled`, `sqlitecpp_bundled`, `tinygizmo_bundled`, `meshoptimizer_bundled`, `lcms2_bundled`, `freetype_bundled`, `harfbuzz_bundled`, `Jolt` (`5.7.0`, `/MD`), `blend2d` (`0.21.3` + `asmjit`), `ozz_animation` / `ozz_base`, `simdjson_bundled`, `simdutf_bundled` (`9.3.3`), `fastgltf` (`1.0.1`), and `libmypaint_bundled`.
 - **Header/Import libs:** `third_party/minipsd/include`, `third_party/tinybvh`, `third_party/onnxruntime` (`onnxruntime.lib` + `bin/*.dll` post-build copy with `CONFIGURE_DEPENDS`), `ZLIB::ZLIB`, `Qt6::Core/Gui/GuiPrivate/Widgets/PrintSupport`.
-- **Modular shell, domain, CLI & test translation units (`src/app/`):** `MainWindow.cpp` / `MainWindowDocks.cpp` / `MainWindowLibraries.cpp`, `StudioSession.cpp` (`3,511` lines) / `StudioSessionCastAssist.cpp` / `StudioSession3DWorld.cpp` / `StudioSessionDrawing.cpp` (`1,739` lines), `CommandPaletteDialog`, `ScriptEditorDialog` (`480` lines), `ShortcutEditorDialog`, `io/GifEncoder`, `main.cpp` (lean entry point), `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestPart1b.cpp` (split `_A`/`_B`/`_C` + flattened `#303` literal for MSVC `C1060` safety), `SelfTestExtra.cpp` (`3,211` lines) / `SelfTestExtraPart2.cpp` (`2,039` lines), `SelfTestGui.cpp`, `SelfTestV7.cpp`, `SelfTestV8.cpp`, `SelfTestV9.cpp` (`435` lines), `ShowcaseCapture.cpp` (split `captureShowcasePart2`/`Part3`), and `CliAuditCommands.cpp`. Large test/capture TUs wrap `#pragma optimize("", off/on)` to keep MSVC frontend heap usage bounded under `-Jobs 2`.
+- **Modular shell, domain, CLI & test translation units (`src/app/`):** `MainWindow.cpp` / `MainWindowDocks.cpp` / `MainWindowLibraries.cpp`, `StudioSession.cpp` (`3,511` lines) / `StudioSessionCastAssist.cpp` / `StudioSession3DWorld.cpp` / `StudioSessionDrawing.cpp` (`1,739` lines), `CrowStoreClient` (`442` lines), `CrowStoreDialog` (`678` lines), `CommandPaletteDialog`, `ScriptEditorDialog` (`480` lines), `ShortcutEditorDialog`, `io/GifEncoder`, `main.cpp` (lean entry point), `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestPart1b.cpp` (split `_A`/`_B`/`_C` + flattened `#303` literal for MSVC `C1060` safety), `SelfTestExtra.cpp` (`3,211` lines) / `SelfTestExtraPart2.cpp` (`2,039` lines), `SelfTestGui.cpp`, `SelfTestV7.cpp`, `SelfTestV8.cpp`, `SelfTestV9.cpp` (`435` lines), `SelfTestV10.cpp` (`184` lines), `ShowcaseCapture.cpp` (split `captureShowcasePart2`/`Part3`), and `CliAuditCommands.cpp`. Large test/capture TUs wrap `#pragma optimize("", off/on)` to keep MSVC frontend heap usage bounded under `-Jobs 2`.
 - See [`docs/research/2026-12-25-github-repo-deep-research.md`](docs/research/2026-12-25-github-repo-deep-research.md) and [`docs/research/2026-12-27-starred-full-technical-scan.md`](docs/research/2026-12-27-starred-full-technical-scan.md) for active, queued, and rejected repos.
 
 ---
@@ -101,4 +106,4 @@ python scripts\verify_exports.py out\export_verify
 2. Wire serialization & deserialization in `src/app/ProjectStore.cpp` preserving backward migration from `v1` without breaking existing `.crow` / JSON files.
 3. Update `Panel3DManager::computeSceneHash()` if the field affects 3D LT rendering.
 4. Keep mutations routed through `StudioSession::mutateWithUndo()` (respecting `beginUndoGesture()`/`endUndoGesture()`).
-5. Add round-trip and undo-equivalence coverage in `src/app/SelfTestV9.cpp` (or `SelfTestV8.cpp` / `SelfTestV7.cpp` / `SelfTestExtra.cpp`).
+5. Add round-trip and undo-equivalence coverage in `src/app/SelfTestV10.cpp` (or `SelfTestV9.cpp` / `SelfTestV8.cpp` / `SelfTestV7.cpp` / `SelfTestExtra.cpp`).

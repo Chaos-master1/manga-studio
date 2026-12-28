@@ -342,6 +342,9 @@ ProjectDocument makeCrowStudioStarterDocument()
     p1.scene3d.camera.distance = 1.15;
     p1.scene3d.lt.styleMode = 0; // B&W Screentone
     p1.scene3d.lt.backdropMode = 1; // Manga Sky halftone sunset behind rooftop hero
+    p1.scene3d.lt.screentonePitchPx = 3.2;
+    p1.scene3d.lt.screentoneDensity = 0.65;
+    p1.scene3d.lt.betaNuriThreshold = 0.24;
     p1.scene3d.lt.ssaa2x = true;
     p1.scene3d.lt.enableStudioAo = true;
     p1.scene3d.lt.enableAnimeNprV5 = true;
@@ -379,8 +382,11 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2.scene3d.camera.distance = 2.25;
     p2.scene3d.camera.targetOffsetY = 0.06;
     p2.scene3d.lt.styleMode = 0; // B&W Screentone
+    p2.scene3d.lt.screentonePitchPx = 3.2;
+    p2.scene3d.lt.screentoneDensity = 0.65;
+    p2.scene3d.lt.betaNuriThreshold = 0.24;
     p2.scene3d.lt.speedlinesMode = 1; // Radial Focus
-    p2.scene3d.lt.speedlinesStrength = 0.72;
+    p2.scene3d.lt.speedlinesStrength = 0.45;
     p2.scene3d.lt.ssaa2x = true;
     p2.scene3d.lt.enableStudioAo = true;
     p2.scene3d.lt.enableAnimeNprV5 = true;
@@ -479,6 +485,9 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2a.scene3d.camera.distance = 2.65;
     p2a.scene3d.lt.styleMode = 1; // Greyscale Manga Wash
     p2a.scene3d.lt.backdropMode = 1; // Dusk wash behind Torii Gate
+    p2a.scene3d.lt.screentonePitchPx = 3.2;
+    p2a.scene3d.lt.screentoneDensity = 0.65;
+    p2a.scene3d.lt.betaNuriThreshold = 0.24;
     p2a.scene3d.lt.ssaa2x = true;
     p2a.scene3d.lt.enableStudioAo = true;
     p2a.scene3d.lt.enableAnimeNprV5 = true;
@@ -506,6 +515,8 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2b.scene3d.camera.distance = 1.05;
     p2b.scene3d.lt.styleMode = 2; // Webtoon Color
     p2b.scene3d.lt.backdropMode = 4; // Cyber Horizon
+    p2b.scene3d.lt.screentonePitchPx = 3.2;
+    p2b.scene3d.lt.betaNuriThreshold = 0.24;
     p2b.scene3d.lt.ssaa2x = true;
     p2b.scene3d.lt.enableStudioAo = true;
     p2b.scene3d.lt.enableAnimeNprV5 = true;

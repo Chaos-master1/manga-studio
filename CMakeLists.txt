@@ -359,6 +359,8 @@ set(CROW_STUDIO_SOURCES
     src/app/SelfTestV8.h
     src/app/SelfTestV9.cpp
     src/app/SelfTestV9.h
+    src/app/SelfTestV10.cpp
+    src/app/SelfTestV10.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h
@@ -381,6 +383,10 @@ set(CROW_STUDIO_SOURCES
     src/app/MainWindowLibraries.cpp
     src/app/CommandPaletteDialog.cpp
     src/app/CommandPaletteDialog.h
+    src/app/CrowStoreClient.cpp
+    src/app/CrowStoreClient.h
+    src/app/CrowStoreDialog.cpp
+    src/app/CrowStoreDialog.h
     src/app/ScriptEditorDialog.cpp
     src/app/ScriptEditorDialog.h
     src/app/ShortcutEditorDialog.cpp

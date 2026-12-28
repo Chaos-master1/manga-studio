@@ -10,6 +10,7 @@
 #include "AnimaticDialog.h"
 #include "CharacterForgeDialog.h"
 #include "CommandPaletteDialog.h"
+#include "CrowStoreDialog.h"
 #include "ModelManagerDialog.h"
 #include "ScriptEditorDialog.h"
 #include "ShortcutEditorDialog.h"
@@ -962,6 +963,19 @@ void MainWindow::buildMenus()
     auto *matImportAction = materialsMenu->addAction("Import Material...");
     connect(matImportAction, &QAction::triggered, importMaterialAction, &QAction::trigger);
     m_generateMissingAssetAction = materialsMenu->addAction("Generate Missing Asset");
+    auto *crowStoreAction = materialsMenu->addAction("Crow Asset Store (Browse && Share)...");
+    crowStoreAction->setObjectName(QStringLiteral("actionCrowStore"));
+    crowStoreAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+S")));
+    crowStoreAction->setIcon(StudioIcons::icon(StudioIconId::Store, 18));
+    crowStoreAction->setIconText(QStringLiteral("Crow Store"));
+    connect(crowStoreAction, &QAction::triggered, this, [this]() {
+        CrowStoreDialog dlg(this, true);
+        connect(&dlg, &CrowStoreDialog::packInstalled, this, [this](const InstalledStorePack &pack) {
+            statusBar()->showMessage(QStringLiteral("Installed store pack '%1' v%2 (%3 files).")
+                .arg(pack.name, pack.version).arg(pack.installedFiles.size()), 5000);
+        });
+        dlg.exec();
+    });
     m_generateMissingAssetAction->setObjectName(QStringLiteral("actionGenerateMissingAsset"));
     materialsMenu->addSeparator();
     m_applyScreentoneAction = materialsMenu->addAction("Apply Screentone...");
@@ -1530,6 +1544,7 @@ void MainWindow::buildMenus()
     topCommandBar->addSeparator();
     topCommandBar->addAction(m_viewToggle3DStage);
     topCommandBar->addAction(m_viewToggleAiDock);
+    topCommandBar->addAction(crowStoreAction);
     topCommandBar->addSeparator();
     topCommandBar->addAction(exportWebtoonAction);
     topCommandBar->addAction(exportPsdAction);

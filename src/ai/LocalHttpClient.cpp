@@ -383,6 +383,15 @@ HttpResponse LocalHttpClient::get(const QString &url, int timeoutMs)
     return executeRequest(QStringLiteral("GET"), url, QByteArray(), QString(), timeoutMs, nullptr, false);
 }
 
+HttpResponse LocalHttpClient::getWithHeaders(const QString &url, const QString &extraHeaders, int timeoutMs)
+{
+    QString hdrs = extraHeaders;
+    if (!hdrs.isEmpty() && !hdrs.endsWith(QLatin1String("\r\n"))) {
+        hdrs += QStringLiteral("\r\n");
+    }
+    return executeRequest(QStringLiteral("GET"), url, QByteArray(), hdrs, timeoutMs, nullptr, false);
+}
+
 HttpResponse LocalHttpClient::postJson(const QString &url, const QJsonObject &payload, int timeoutMs)
 {
     const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
@@ -419,10 +428,26 @@ HttpResponse LocalHttpClient::postRaw(
     const QString &contentTypeHeader,
     int timeoutMs)
 {
+    return postRawWithHeaders(url, body, contentTypeHeader, QString(), timeoutMs);
+}
+
+HttpResponse LocalHttpClient::postRawWithHeaders(
+    const QString &url,
+    const QByteArray &body,
+    const QString &contentTypeHeader,
+    const QString &extraHeaders,
+    int timeoutMs)
+{
     QString cleanCt = contentTypeHeader;
     cleanCt.remove(QLatin1Char('\r'));
     cleanCt.remove(QLatin1Char('\n'));
-    const QString hdr = QStringLiteral("Content-Type: %1\r\n").arg(cleanCt);
+    QString hdr = QStringLiteral("Content-Type: %1\r\n").arg(cleanCt);
+    if (!extraHeaders.isEmpty()) {
+        hdr += extraHeaders;
+        if (!hdr.endsWith(QLatin1String("\r\n"))) {
+            hdr += QStringLiteral("\r\n");
+        }
+    }
     return executeRequest(QStringLiteral("POST"), url, body, hdr, timeoutMs, nullptr, false);
 }
 

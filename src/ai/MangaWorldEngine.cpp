@@ -997,24 +997,33 @@ ProjectDocument MangaWorldEngine::generateAutonomousChapter(const ChapterGenerat
         : spec.customScript.trimmed();
 
     /* Locked Character Forge v3.0 Cast */
-    const CharacterCard cKaito = makeForgeCastMember(
+    CharacterCard cKaito = makeForgeCastMember(
         QStringLiteral("cast-kaito"),
         QStringLiteral("Kaito Kuroda"),
         QStringLiteral("Protagonist Detective"),
         isShonen ? QStringLiteral("shonen_hero") : QStringLiteral("seinen_detective"),
         QStringLiteral("Trenchcoat detective with glasses and quiet resolve."));
-    const CharacterCard cReina = makeForgeCastMember(
+    CharacterCard cReina = makeForgeCastMember(
         QStringLiteral("cast-reina"),
         QStringLiteral("Reina Kisaragi"),
         QStringLiteral("Noir Antagonist"),
         isShonen ? QStringLiteral("cyber_rival") : QStringLiteral("noir_antagonist"),
         QStringLiteral("Razor-sharp strategist in dark tactical armor."));
-    const CharacterCard cRenji = makeForgeCastMember(
+    CharacterCard cRenji = makeForgeCastMember(
         QStringLiteral("cast-renji"),
         QStringLiteral("Renji Takahashi"),
         QStringLiteral("Enforcer Ronin"),
         isShrine ? QStringLiteral("shojo_lead") : QStringLiteral("ronin"),
         QStringLiteral("Silent swordsman loyal to Reina."));
+    if (spec.castVrmOverrides.size() >= 1 && !spec.castVrmOverrides[0].trimmed().isEmpty()) {
+        cKaito.vrmFilePath = spec.castVrmOverrides[0].trimmed();
+    }
+    if (spec.castVrmOverrides.size() >= 2 && !spec.castVrmOverrides[1].trimmed().isEmpty()) {
+        cReina.vrmFilePath = spec.castVrmOverrides[1].trimmed();
+    }
+    if (spec.castVrmOverrides.size() >= 3 && !spec.castVrmOverrides[2].trimmed().isEmpty()) {
+        cRenji.vrmFilePath = spec.castVrmOverrides[2].trimmed();
+    }
     doc.cast = {cKaito, cReina, cRenji};
 
     /* Populate WorldStateGraph (Characters + Locations + Timeline) */

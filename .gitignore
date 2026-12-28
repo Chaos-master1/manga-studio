@@ -19,3 +19,4 @@ vcpkg_installed/
 *.cache
 __pycache__/
 *.pyc
+store/data/

@@ -2,6 +2,7 @@
 #include "SelfTestV7.h"
 #include "SelfTestV8.h"
 #include "SelfTestV9.h"
+#include "SelfTestV10.h"
 
 #include "MainWindow.h"
 
@@ -2026,6 +2027,9 @@ int runSelfTestPart3(int &verifiedAssertions)
     }
     if (const int v9Rc = runSelfTestV9(verifiedAssertions); v9Rc != 0) {
         return v9Rc;
+    }
+    if (const int v10Rc = runSelfTestV10(verifiedAssertions); v10Rc != 0) {
+        return v10Rc;
     }
 
     StudioLog::writeLine(StudioLog::Level::Info,

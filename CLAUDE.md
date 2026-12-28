@@ -1289,3 +1289,44 @@ High-leverage daily-driver manga workflow release paired with structural modular
     - `G54`: `hud=OK reset=OK palette=CBZ/Script OK`
   - `--export-verify-samples out\verify_v90` + `python scripts\verify_exports.py out\verify_v90`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\showcase_v90`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` (status bar `View: 0°` pill & clean layout) and `16_elite_dialogs_showcase.png` visually audited clean.
+
+---
+
+## §78. Crow Studio v10.0 — Full-Stack Crow Asset Store (FastAPI + Web Storefront + In-App `CrowStoreDialog`) & Manga Visual Quality Overhaul (2026-12-28)
+
+- **Pillar 1 — Self-Hostable Full-Stack Crow Asset Store (`store/`):**
+  - `store/seed_packs.py` (`429` lines): Byte-for-byte Python port of `CrowPackManager::computeManifestDigest()`, `verify_crowpack_bytes()`, `build_signed_crowpack_bytes()` (ZIP_DEFLATED assets/manifest, ZIP_STORED `preview.png`), Pillow 480×300 card renderer, and **8 signed `.crowpack` starter bundles** (`crow-shonen-action-templates`, `crow-seinen-screentones`, `crow-expressive-balloons`, `crow-kinetic-sfx-pack`, `crow-sumie-ink-brushes`, `crow-noir-look-recipes`, `crow-action-pose-bank`, `crow-cinematic-props-starter`).
+  - `store/server.py` (`607` lines): FastAPI + Uvicorn + SQLite WAL (`users`, `assets`, `reviews`, `reports`), PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 Bearer tokens, strict `packId` regex `^[a-z0-9][a-z0-9_-]{1,63}$`, server-side `.crowpack` SHA-256/digest/path-traversal verification (`<= 250 MB`), health/auth/catalog/detail/thumbnail/download/upload/owner-delete/reviews/§40 moderation report APIs, and `/` serving `store/web/index.html` (`303` lines, zero-build dark Fab/Unity-style UI). Auto-seeds the 8 starter packs on startup.
+  - Added `store/requirements.txt`, `store/Dockerfile`, `store/README.md`, `store/test_store.py` (`122` lines), and `.gitignore` entry `store/data/`.
+- **Pillar 2 — Native In-App Crow Asset Store (`src/app/` & `src/ai/`):**
+  - `LocalHttpClient.h/.cpp`: Added `getWithHeaders()` and `postRawWithHeaders()` preserving loopback proxy bypass and `WINHTTP_OPTION_REDIRECT_POLICY_NEVER`.
+  - `CrowStoreClient.h/.cpp` (`442` lines): `defaultStoreBaseUrl()`/`saveStoreBaseUrl()` (`http://127.0.0.1:8787`), `storeInstallRoot()` (`%AppData%/MangaStudio/MangaStudio/store_packs`), `parseCatalogJson()`, `listInstalledPacks()`, `installLocalPackToStudio()` (verifies via `CrowPackManager::verifyAndInspectPack()`, writes `store_meta.json`), `uninstallPack()`, and HTTP methods (`fetchCatalog`, `fetchThumbnail`, `downloadAndInstallPack`, `registerAccount`, `loginAccount`, `publishPack`, `submitReview`).
+  - `CrowStoreDialog.h/.cpp` (`678` lines): `1180×760` dark 3-tab dialog (`Browse Store`, `Publish Pack (Share)`, `My Installed Packs`), async `std::thread` + `std::shared_ptr<AsyncState>` + queued UI updates.
+  - `StudioIcons.h/.cpp`: Added `StudioIconId::Store` 2× HiDPI vector storefront icon; `MainWindow.cpp`: wired `Materials -> Crow Asset Store (Browse && Share)...` (`actionCrowStore`, `Ctrl+Alt+S`) + top-bar `"Crow Store"` button.
+- **Pillar 3 — Manga Visual Quality Overhaul (zero edits to `LtMangaRenderer.cpp` or `PoseEngine.cpp`):**
+  - `DocumentModel.cpp`: Fine print-grade starter LT settings (`screentonePitchPx=3.2`, `screentoneDensity=0.65`, `betaNuriThreshold=0.24`) on `p1`, `p2`, `p2a`, `p2b`, plus tightened `p2` `speedlinesStrength=0.45`.
+  - `PageRenderer.cpp`: Replaced yellow clip-art SFX fills (`#fff3a8`/`#fef08a`/`#ffe066`) with crisp published B&W manga ink SFX (`#ffffff` knockout + `#111111` ink + kinetic speed-streaks / 20-pt impact burst).
+  - `MangaWorldEngine.h/.cpp`: Added `ChapterGenerationSpec::castVrmOverrides` so real artist-sculpted `.vrm` avatars replace procedural `builtin://anime/...` dolls when provided.
+  - `LocalDiffusionBridge.h/.cpp`: Added `parseComfyObjectInfoChoices()`, `selectBestAnimeCheckpoint()` (prefers `illustrious|noob|animagine|pony|manga|anime|sdxl`), and `buildComfyMultiControlNetWorkflow()` chaining Depth + OpenPose + Lineart ControlNets in `runFinish()` Path B.
+- **Pillar 4 — `SelfTestV10` (`184` lines):** Registered `CrowStoreClient`, `CrowStoreDialog`, and `SelfTestV10` in `CMakeLists.txt`; hooked headless `#392`–`#394` (`SelfTestExtraPart2.cpp`) and GUI `G55` (`SelfTestExtra.cpp`).
+- **Verified Final v10.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings across 53 rebuilt targets).
+  - `python store\test_store.py`: **`ALL 10 CHECKS PASSED` (`EXIT 0`)**.
+  - Live `store/server.py` smoke test (`:18787`, temp `CROW_STORE_DATA_DIR`): **`HEALTH status=ok assetCount=8`**, `GET /api/v1/assets` returned `8` starter packs, downloaded `crow-seinen-screentones` (`7304 B`, `X-CrowPack-SHA256=cad8bc06d003d41c...`), verified `verify_crowpack_bytes() == True`, cleaned up cleanly (`SMOKE_EXIT=0`).
+  - `--selftest` (thread `9188`): **`397/397 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#316`: `pages=100 (100 3D panels), save=251ms, load=51ms, cold5Pages=46ms, cachedVp=5.55ms/frame, hiRes3D=28ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4007KB time=5624ms OK`
+    - `#351`: `Blend2D 0.21.3 · x86_64 AVX2 JIT (16T) | b2d=2.78ms qp=34.78ms speedup=12.51x nz=413427 OK`
+    - `#353`: `fastgltf SIMD | fg=1.376ms leg=62.668ms speedup=45.6x (1111MB/s) OK`
+    - `#355`: `tinybvh Raytracer | tris=21770 build=11.93ms hitT=2.010 aoOcc=7502 OK`
+    - `#359`: `sets=3608/918/1260 slant=6 cont=0 avgCritic=98.8/100 OK`
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#392`: `parse=OK install=OK list=OK uninstall=OK`
+    - `#393`: `ckpt=illustriousXL_v20.safetensors nodes=14 fineLT=OK vrmOverride=OK`
+    - `#394`: `tampered pack rejected OK`
+  - `--selftest-gui` (thread `7444`): **`61/61 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `G46`: `probeMs=390 OK`, `G47`: `indexed=138`, `G48`: `scRows=77`, `G49`–`G54`: OK
+    - `G55 [v10.0 CrowStoreDialog]`: `action=OK palette=OK tabs=3 OK`
+  - `--export-verify-samples out\verify_v10` + `python scripts\verify_exports.py out\verify_v10`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v10`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` (top-bar `Crow Store` button + storefront icon, `View: 0°` pill, fine halftones) and `13_slant_panels_gradient_action.png` (crisp B&W ink `SHING!!` SFX + kinetic streaks, zero yellow clip-art) visually audited clean.

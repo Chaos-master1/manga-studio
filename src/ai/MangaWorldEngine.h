@@ -48,6 +48,7 @@ struct ChapterGenerationSpec
     int targetPages = 4;
     bool enableJapaneseVerticalText = true;
     bool enableSsaa2x = true;
+    QStringList castVrmOverrides; // Optional artist-sculpted .vrm paths for [lead, rival, ally]
 };
 
 /* MangaMind Intelligence Engine — Persistent World State, Surgical Natural-Language

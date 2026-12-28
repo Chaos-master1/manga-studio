@@ -23,6 +23,7 @@ class LocalHttpClient
 public:
     static bool isLoopbackHost(const QString &host);
     static HttpResponse get(const QString &url, int timeoutMs = 4000);
+    static HttpResponse getWithHeaders(const QString &url, const QString &extraHeaders, int timeoutMs = 4000);
     static HttpResponse postJson(const QString &url, const QJsonObject &payload, int timeoutMs = 45000);
     static HttpResponse postJsonWithHeaders(
         const QString &url,
@@ -33,6 +34,12 @@ public:
         const QString &url,
         const QByteArray &body,
         const QString &contentTypeHeader,
+        int timeoutMs = 45000);
+    static HttpResponse postRawWithHeaders(
+        const QString &url,
+        const QByteArray &body,
+        const QString &contentTypeHeader,
+        const QString &extraHeaders,
         int timeoutMs = 45000);
     static bool downloadFile(
         const QString &url,

@@ -280,3 +280,24 @@ Daily-driver workflow and modularization release (full details in [`CLAUDE.md`](
 | `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
 
 Key highlights: direct on-canvas inline balloon lettering (`G51`); `PanelNode::borderless` / `borderWidthScale`, full-bleed toggle, and interactive slanted polygon corner handles (`#388`, `G52`); `ScriptEditorDialog` (`Ctrl+Alt+L`, filterable 6-column table, `.txt`/`.json` import/export, single-step multi-page undo fixing non-unique `balloon-1` ID collision) (`#389`, `G53`); `BookPublisher::exportCbz()` with `ComicInfo.xml` & Clean-Room provenance (`#390`); `&View -> Canvas Transform` (`Alt+Left/Right` de-conflicted from `[`/`]`, `H`/`V` flip, clickable `View: 0°` pill) + Brushes `Swap Ink / Paper (Shift+X)` & `Custom Color...` (`#391`, `G54`, `136` indexed palette actions); and monolith splits (`StudioSession.cpp` `5,004→3,511` + `StudioSessionDrawing.cpp` `1,739` lines; `SelfTestExtra.cpp` `5,079→3,211` + `SelfTestExtraPart2.cpp` `2,039` lines).
+
+---
+
+## 12. Crow Studio v10.0 — Full-Stack Crow Asset Store (FastAPI + Web Storefront + In-App `CrowStoreDialog`) & Manga Visual Quality Overhaul (`2026-12-28`)
+
+Community asset-sharing marketplace and visual-quality release (full details in [`CLAUDE.md`](CLAUDE.md) §78):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings across 53 rebuilt targets)** |
+| Store Backend Suite (`python store\test_store.py`) | **PASS (`ALL 10 CHECKS PASSED`, `EXIT 0`)** |
+| Live Store Server Smoke Test (`store/server.py` on `:18787`, temp DB) | **PASS (`assetCount=8`, `crow-seinen-screentones` `7304 B` SHA-256 `cad8bc06d003d41c` verified via `verify_crowpack_bytes()`, `CLEANUP_OK=True`)** |
+| Headless Suite (`--selftest`, thread `9188`) | **PASS (`397/397`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#392`–`#394`)** |
+| GUI Suite (`--selftest-gui`, thread `7444`) | **PASS (`61/61`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G55`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| 100-Page Live 3D Benchmark (`#316`) | **PASS (`save=251ms`, `load=51ms`, `cold5Pages=46ms`, `cachedVp=5.55ms/f`, `hiRes3D=28ms`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v10`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v10`) | **PASS (`EXIT 0`, 30 PNGs; `01` `Crow Store` bar + `13` B&W ink SFX & fine halftones visually audited clean)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent; `store/data/` ignored** |
+
+Key highlights: deployable `store/` backend (`server.py` `607` lines, FastAPI + SQLite WAL, PBKDF2/HMAC auth, strict `packId` regex, server-side `.crowpack` SHA-256/digest/path-traversal verification, reviews & §40 moderation reports), `seed_packs.py` (`429` lines, byte-identical Python port of `CrowPackManager::computeManifestDigest()` + 8 signed starter `.crowpack` bundles), zero-build dark web storefront (`web/index.html` `303` lines), `Dockerfile`, `requirements.txt`, `README.md`, and `test_store.py` (`122` lines); native in-app `CrowStoreClient` (`442` lines) & 3-tab async `CrowStoreDialog` (`678` lines, `Materials -> Crow Asset Store...` `Ctrl+Alt+S` + top-bar `Crow Store` button with `StudioIconId::Store`, `138` indexed palette actions); `LocalHttpClient` `getWithHeaders()`/`postRawWithHeaders()` preserving loopback proxy bypass & redirect guard; manga quality overhaul (zero edits to `LtMangaRenderer.cpp`/`PoseEngine.cpp`) with print-grade starter LT settings (`screentonePitchPx=3.2`, `screentoneDensity=0.65`, `betaNuriThreshold=0.24`), crisp published B&W manga ink SFX (`#ffffff`/`#111111` + kinetic speed-streaks), `ChapterGenerationSpec::castVrmOverrides`, and ComfyUI `/object_info` auto-discovery chaining Depth + OpenPose + Lineart ControlNets; plus `SelfTestV10` (`184` lines, `#392`–`#394` & `G55`).

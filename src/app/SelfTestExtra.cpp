@@ -2,6 +2,7 @@
 #include "SelfTestV7.h"
 #include "SelfTestV8.h"
 #include "SelfTestV9.h"
+#include "SelfTestV10.h"
 int runSelfTestPart3(int &verifiedAssertions);
 
 #include "MainWindow.h"
@@ -3201,6 +3202,9 @@ int runSelfTestGuiV61(int &guiVerified)
     }
     if (const int v9GuiRc = runSelfTestGuiV9(guiVerified); v9GuiRc != 0) {
         return v9GuiRc;
+    }
+    if (const int v10GuiRc = runSelfTestGuiV10(guiVerified); v10GuiRc != 0) {
+        return v10GuiRc;
     }
     return 0;
 }

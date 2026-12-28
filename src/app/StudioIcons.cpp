@@ -349,6 +349,19 @@ void drawVectorGlyph(QPainter &p, StudioIconId id, const QColor &strokeColor, co
         p.drawEllipse(QPointF(21.0, 5.0), 1.6, 1.6);
         break;
     }
+    case StudioIconId::Store: {
+        // Storefront awning + clean shopping body
+        QPolygonF awning;
+        awning << QPointF(3.0, 9.5) << QPointF(5.5, 4.5) << QPointF(18.5, 4.5) << QPointF(21.0, 9.5);
+        p.setPen(accentPen);
+        p.setBrush(QColor(accentColor.red(), accentColor.green(), accentColor.blue(), 46));
+        p.drawPolygon(awning);
+        p.setPen(pen);
+        p.setBrush(QColor(strokeColor.red(), strokeColor.green(), strokeColor.blue(), 22));
+        p.drawRoundedRect(QRectF(4.5, 9.5, 15.0, 10.5), 1.5, 1.5);
+        p.drawRect(QRectF(9.5, 13.5, 5.0, 6.5));
+        break;
+    }
     }
 }
 

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonObject>
+#include <QList>
+#include <QPair>
 #include <QString>
 
 namespace CrowAi
@@ -54,6 +57,20 @@ class LocalDiffusionBridge
 public:
     static DiffusionProbeStatus probeRuntime();
     static DiffusionFinishResult runFinish(const DiffusionFinishRequest &req);
+
+    /* Crow Studio v10.0: ComfyUI model auto-discovery & Multi-ControlNet workflow chaining */
+    static QStringList parseComfyObjectInfoChoices(
+        const QByteArray &objectInfoJson,
+        const QString &nodeClass,
+        const QString &inputKey);
+    static QString selectBestAnimeCheckpoint(const QStringList &choices);
+    static QJsonObject buildComfyMultiControlNetWorkflow(
+        const QString &ckptName,
+        const QString &baseImageName,
+        const QString &prompt,
+        const QString &negativePrompt,
+        double denoiseStrength,
+        const QList<QPair<QString, QString>> &controlNetPairs);
 };
 
 } // namespace CrowAi

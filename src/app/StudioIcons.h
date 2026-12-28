@@ -37,7 +37,8 @@ enum class StudioIconId
     Lasso,
     Fill,
     Gradient,
-    PanelKnife
+    PanelKnife,
+    Store
 };
 
 /* Crisp 2x HiDPI vector icon renderer using QPainterPath (no external SVG dependency). */

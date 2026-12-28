@@ -424,15 +424,19 @@ void drawPanelObjects(
             const qreal inkW = std::max(1.4, pageRect.width() * 0.0028);
 
             if (key.contains(QLatin1String("slash")) || key.contains(QLatin1String("shing"))) {
+                // Authentic B&W manga sword-slash: crisp white knockout + razor black ink + kinetic streaks
                 QPainterPath swoosh;
-                swoosh.moveTo(objRect.left() + objRect.width() * 0.05, objRect.bottom() - objRect.height() * 0.16);
-                swoosh.quadTo(QPointF(c.x() - rx * 0.15, objRect.top() + objRect.height() * 0.10),
-                              QPointF(objRect.right() - objRect.width() * 0.04, objRect.top() + objRect.height() * 0.18));
+                swoosh.moveTo(objRect.left() + objRect.width() * 0.04, objRect.bottom() - objRect.height() * 0.14);
+                swoosh.quadTo(QPointF(c.x() - rx * 0.12, objRect.top() + objRect.height() * 0.08),
+                              QPointF(objRect.right() - objRect.width() * 0.03, objRect.top() + objRect.height() * 0.16));
                 swoosh.quadTo(QPointF(c.x() + rx * 0.08, objRect.top() + objRect.height() * 0.34),
-                              QPointF(objRect.left() + objRect.width() * 0.05, objRect.bottom() - objRect.height() * 0.16));
-                painter.setPen(QPen(QColor("#141210"), inkW * 1.15, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                painter.setBrush(QColor("#fff3a8"));
+                              QPointF(objRect.left() + objRect.width() * 0.04, objRect.bottom() - objRect.height() * 0.14));
+                painter.setPen(QPen(QColor("#111111"), inkW * 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(QColor("#ffffff"));
                 painter.drawPath(swoosh);
+                painter.setPen(QPen(QColor("#111111"), std::max(0.9, inkW * 0.60), Qt::SolidLine, Qt::RoundCap));
+                painter.drawLine(QPointF(objRect.left() + objRect.width() * 0.10, objRect.bottom() - objRect.height() * 0.04),
+                                 QPointF(objRect.right() - objRect.width() * 0.12, objRect.top() + objRect.height() * 0.28));
             } else if (key.contains(QLatin1String("sparkle")) || key.contains(QLatin1String("star"))) {
                 auto draw4PtStar = [&](const QPointF &sc, qreal rad) {
                     QPainterPath st;
@@ -443,21 +447,21 @@ void drawPanelObjects(
                     st.quadTo(sc.x(), sc.y(), sc.x(), sc.y() - rad);
                     painter.drawPath(st);
                 };
-                painter.setPen(QPen(QColor("#141210"), inkW));
-                painter.setBrush(QColor("#fef08a"));
+                painter.setPen(QPen(QColor("#111111"), inkW));
+                painter.setBrush(QColor("#ffffff"));
                 draw4PtStar(c, std::min(rx, ry) * 0.88);
                 draw4PtStar(QPointF(c.x() - rx * 0.65, c.y() - ry * 0.45), std::min(rx, ry) * 0.38);
                 draw4PtStar(QPointF(c.x() + rx * 0.68, c.y() + ry * 0.42), std::min(rx, ry) * 0.34);
             } else {
                 QPolygonF burst;
-                const int pts = 16;
+                const int pts = 20;
                 for (int k = 0; k < pts; ++k) {
                     const qreal a = (2.0 * M_PI * k) / pts;
-                    const qreal s = (k % 2 == 0) ? 1.02 : 0.60;
+                    const qreal s = (k % 2 == 0) ? 1.04 : 0.66;
                     burst << QPointF(c.x() + rx * s * std::cos(a), c.y() + ry * s * std::sin(a));
                 }
-                painter.setPen(QPen(QColor("#141210"), inkW * 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                painter.setBrush(QColor("#ffe066"));
+                painter.setPen(QPen(QColor("#111111"), inkW * 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(QColor("#ffffff"));
                 painter.drawPolygon(burst);
             }
 

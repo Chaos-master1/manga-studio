@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Crow Asset Store — Manga &amp; 3D Packs</title>
+<style>
+  :root {
+    --bg: #0f1219; --surface: #161b26; --card: #1b2130; --border: #2a3245;
+    --text: #eef1f7; --muted: #98a2b8; --accent: #dc3d34; --ok: #22c55e; --gold: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 28px; background: #121620; border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: 0.8px; font-size: 16px; }
+  .brand span.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  .hdr-actions { display: flex; gap: 10px; align-items: center; }
+  button, select, input, textarea {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 12px; font-size: 13px; outline: none;
+  }
+  button { cursor: pointer; font-weight: 600; transition: 0.12s; }
+  button:hover { border-color: #465373; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { filter: brightness(1.08); }
+  .hero {
+    max-width: 1280px; margin: 22px auto 12px; padding: 0 24px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .hero h1 { margin: 0; font-size: 26px; font-weight: 800; }
+  .hero p { margin: 0; color: var(--muted); font-size: 14px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .filters input { flex: 1; min-width: 240px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 7px; }
+  .pill {
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+  }
+  .pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .grid {
+    max-width: 1280px; margin: 14px auto 48px; padding: 0 24px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 18px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; cursor: pointer; display: flex; flex-direction: column; transition: 0.14s;
+  }
+  .card:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .card img { width: 100%; height: 168px; object-fit: cover; background: #0c0f15; }
+  .card-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .card-title { font-weight: 700; font-size: 15px; }
+  .card-meta { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+  .badge { font-size: 10px; padding: 2px 7px; border-radius: 4px; background: #263047; color: #cbd5e1; font-weight: 700; text-transform: uppercase; }
+  .badge.clean { background: rgba(34,197,94,0.16); color: #4ade80; border: 1px solid rgba(34,197,94,0.35); }
+  .star { color: var(--gold); }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(5, 7, 12, 0.78); display: none;
+    align-items: center; justify-content: center; z-index: 50; padding: 18px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 660px; max-height: 90vh; overflow-y: auto;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 22px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal h2 { margin: 0; font-size: 19px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #93c5fd; word-break: break-all; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .file-list { background: #10131b; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 12px; }
+  .err { color: #f87171; font-size: 12px; }
+  .ok { color: #4ade80; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>CROW ASSET STORE</div>
+  <div class="hdr-actions">
+    <span id="userLabel" style="color:var(--muted);font-size:13px;">Guest</span>
+    <button onclick="openUpload()">+ Upload .crowpack</button>
+    <button class="primary" id="authBtn" onclick="openAuth()">Sign In</button>
+  </div>
+</header>
+
+<section class="hero">
+  <h1>Share &amp; Install Verified Manga Assets</h1>
+  <p>SHA-256 signed <code>.crowpack</code> bundles for Crow Studio — avatars, poses, 3D props, screentones, brushes, templates, balloons &amp; SFX.</p>
+  <div class="filters">
+    <input id="q" placeholder="Search avatars, screentones, templates, brushes..." oninput="debouncedLoad()" />
+    <select id="prov" onchange="loadAssets()">
+      <option value="all">All Provenance</option>
+      <option value="clean-room">Clean-Room Only</option>
+      <option value="ai-assisted">AI-Assisted</option>
+    </select>
+    <select id="sort" onchange="loadAssets()">
+      <option value="trending">Sort: Trending</option>
+      <option value="newest">Sort: Newest</option>
+      <option value="downloads">Sort: Most Downloaded</option>
+      <option value="rating">Sort: Top Rated</option>
+    </select>
+  </div>
+  <div class="pills" id="catPills"></div>
+</section>
+
+<main class="grid" id="grid"></main>
+
+<!-- Detail Modal -->
+<div class="modal-bg" id="detailBg" onclick="if(event.target===this) closeModal('detailBg')">
+  <div class="modal" id="detailBody"></div>
+</div>
+
+<!-- Auth Modal -->
+<div class="modal-bg" id="authBg" onclick="if(event.target===this) closeModal('authBg')">
+  <div class="modal">
+    <h2>Creator Account</h2>
+    <input id="authUser" placeholder="Username (a-z, 0-9, -, _)" />
+    <input id="authDisplay" placeholder="Display name (for registration)" />
+    <input id="authPass" type="password" placeholder="Password (min 6 chars)" />
+    <div id="authMsg" class="err"></div>
+    <div class="row">
+      <button class="primary" onclick="doAuth('login')">Sign In</button>
+      <button onclick="doAuth('register')">Register</button>
+      <button onclick="logout()" id="logoutBtn" style="display:none;margin-left:auto;">Sign Out</button>
+      <button onclick="closeModal('authBg')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Upload Modal -->
+<div class="modal-bg" id="uploadBg" onclick="if(event.target===this) closeModal('uploadBg')">
+  <div class="modal">
+    <h2>Publish Signed .crowpack</h2>
+    <input id="upFile" type="file" accept=".crowpack,.zip" />
+    <div class="row">
+      <select id="upCat">
+        <option>template</option><option>tone</option><option>balloon</option>
+        <option>sfx</option><option>brush</option><option>stylepack</option>
+        <option>pose</option><option>prop</option><option>avatar</option><option>stageset</option>
+      </select>
+      <select id="upLic">
+        <option>CC0</option><option>CC-BY-4.0</option><option>Crow-Free</option><option>Commercial</option>
+      </select>
+      <input id="upTags" placeholder="tags, comma, separated" style="flex:1;" />
+    </div>
+    <div id="upMsg" class="err"></div>
+    <div class="row">
+      <button class="primary" onclick="doUpload()">Verify &amp; Publish</button>
+      <button onclick="closeModal('uploadBg')">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const CATS = ["all","template","tone","balloon","sfx","brush","stylepack","pose","prop","avatar","stageset"];
+let curCat = "all";
+let timer = null;
+let authToken = localStorage.getItem("crow_token") || "";
+let authUser = JSON.parse(localStorage.getItem("crow_user") || "null");
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+function renderPills() {
+  document.getElementById("catPills").innerHTML = CATS.map(c =>
+    `<div class="pill ${c===curCat?'active':''}" onclick="curCat='${c}';renderPills();loadAssets()">${c}</div>`
+  ).join("");
+}
+function syncAuthUI() {
+  document.getElementById("userLabel").textContent = authUser ? `@${authUser.username}` : "Guest";
+  document.getElementById("authBtn").textContent = authUser ? "Account" : "Sign In";
+  document.getElementById("logoutBtn").style.display = authUser ? "inline-block" : "none";
+}
+function debouncedLoad() { clearTimeout(timer); timer = setTimeout(loadAssets, 180); }
+function openAuth() { document.getElementById("authMsg").textContent = ""; document.getElementById("authBg").classList.add("open"); }
+function openUpload() {
+  if (!authToken) { openAuth(); return; }
+  document.getElementById("upMsg").textContent = "";
+  document.getElementById("uploadBg").classList.add("open");
+}
+function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+
+async function loadAssets() {
+  const p = new URLSearchParams({
+    q: document.getElementById("q").value,
+    category: curCat,
+    provenance: document.getElementById("prov").value,
+    sort: document.getElementById("sort").value,
+  });
+  const r = await fetch(`/api/v1/assets?${p}`);
+  const data = await r.json();
+  const grid = document.getElementById("grid");
+  if (!data.items.length) {
+    grid.innerHTML = `<p style="color:var(--muted);">No packs match your filter.</p>`;
+    return;
+  }
+  grid.innerHTML = data.items.map(it => `
+    <div class="card" onclick="openDetail('${esc(it.packId)}')">
+      <img src="${esc(it.thumbnailUrl)}" alt="${esc(it.name)}" />
+      <div class="card-body">
+        <div class="card-title">${esc(it.name)}</div>
+        <div class="card-meta"><span>${esc(it.author)} · v${esc(it.version)}</span><span><span class="star">★</span> ${it.avgRating.toFixed(1)} (${it.ratingCount})</span></div>
+        <div class="badges">
+          <span class="badge">${esc(it.category)}</span>
+          <span class="badge">${esc(it.license)}</span>
+          ${it.aiProvenanceTag==='clean-room'?'<span class="badge clean">Clean-Room</span>':''}
+        </div>
+        <div class="card-meta" style="margin-top:auto;padding-top:6px;"><span>${it.downloads} downloads</span><span>${Math.max(1,Math.round(it.byteSize/1024))} KB</span></div>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function openDetail(pid) {
+  const r = await fetch(`/api/v1/assets/${encodeURIComponent(pid)}`);
+  const it = await r.json();
+  const files = ((it.manifest && it.manifest.assets) || []).map(a =>
+    `<div>${esc(a.relativePath)} <span style="color:var(--muted);">(${a.byteSize} B)</span></div>`
+  ).join("");
+  const revs = (it.reviews || []).map(rv =>
+    `<div style="border-top:1px solid var(--border);padding-top:6px;"><span class="star">${"★".repeat(rv.rating)}</span> <b>${esc(rv.username)}</b>: ${esc(rv.comment)}</div>`
+  ).join("") || `<div style="color:var(--muted);font-size:12px;">No reviews yet.</div>`;
+  document.getElementById("detailBody").innerHTML = `
+    <img src="${esc(it.thumbnailUrl)}" style="width:100%;max-height:220px;object-fit:cover;border-radius:8px;" />
+    <h2>${esc(it.name)} <span style="color:var(--muted);font-size:13px;">v${esc(it.version)}</span></h2>
+    <div style="color:var(--muted);font-size:13px;">By ${esc(it.author)} · ${esc(it.category)} · ${esc(it.license)} · ${it.downloads} downloads</div>
+    <p style="margin:4px 0;font-size:14px;">${esc(it.description)}</p>
+    <div class="mono">SHA-256: ${esc(it.manifestDigestSha256)}</div>
+    <div class="file-list"><b>Manifest Files</b>${files}</div>
+    <div class="row">
+      <a href="${esc(it.downloadUrl)}"><button class="primary">Download .crowpack</button></a>
+      <button onclick="quickReview('${esc(it.packId)}')">Rate &amp; Review</button>
+      <button onclick="quickReport('${esc(it.packId)}')">Report</button>
+      <button onclick="closeModal('detailBg')" style="margin-left:auto;">Close</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;"><b>Reviews (${it.ratingCount})</b>${revs}</div>
+  `;
+  document.getElementById("detailBg").classList.add("open");
+}
+
+async function doAuth(mode) {
+  const msg = document.getElementById("authMsg");
+  msg.className = "err";
+  const body = { username: document.getElementById("authUser").value, password: document.getElementById("authPass").value };
+  if (mode === "register") body.displayName = document.getElementById("authDisplay").value;
+  const r = await fetch(`/api/v1/auth/${mode}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  const d = await r.json();
+  if (!r.ok) { msg.textContent = d.detail || "Auth failed"; return; }
+  authToken = d.token; authUser = d.user;
+  localStorage.setItem("crow_token", authToken);
+  localStorage.setItem("crow_user", JSON.stringify(authUser));
+  syncAuthUI(); closeModal("authBg");
+}
+function logout() {
+  authToken = ""; authUser = null;
+  localStorage.removeItem("crow_token"); localStorage.removeItem("crow_user");
+  syncAuthUI(); closeModal("authBg");
+}
+async function doUpload() {
+  const msg = document.getElementById("upMsg");
+  const f = document.getElementById("upFile").files[0];
+  if (!f) { msg.textContent = "Select a .crowpack file."; return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("category", document.getElementById("upCat").value);
+  fd.append("license", document.getElementById("upLic").value);
+  fd.append("tags", document.getElementById("upTags").value);
+  const r = await fetch("/api/v1/assets", { method: "POST", headers: { Authorization: `Bearer ${authToken}` }, body: fd });
+  const d = await r.json();
+  if (!r.ok) { msg.className = "err"; msg.textContent = d.detail || "Upload failed"; return; }
+  msg.className = "ok"; msg.textContent = `Published ${d.packId}!`;
+  loadAssets(); setTimeout(() => closeModal("uploadBg"), 700);
+}
+async function quickReview(pid) {
+  if (!authToken) { openAuth(); return; }
+  const rating = parseInt(prompt("Rating (1-5):", "5") || "0", 10);
+  if (rating < 1 || rating > 5) return;
+  const comment = prompt("Short review comment:", "Clean pack!") || "";
+  await fetch(`/api/v1/assets/${encodeURIComponent(pid)}/reviews`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+    body: JSON.stringify({ rating, comment })
+  });
+  openDetail(pid); loadAssets();
+}
+async function quickReport(pid) {
+  if (!authToken) { openAuth(); return; }
+  const reason = prompt("Reason for moderation report:", "");
+  if (!reason) return;
+  await fetch(`/api/v1/assets/${encodeURIComponent(pid)}/report`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+    body: JSON.stringify({ reason })
+  });
+  alert("Report submitted.");
+}
+renderPills(); syncAuthUI(); loadAssets();
+</script>
+</body>
+</html>
