@@ -594,6 +594,76 @@ bool StudioSession::applyActivePanelAiFinish(Panel3DManager *manager, const QIma
     return true;
 }
 
+bool StudioSession::applyPageAiFinishes(
+    Panel3DManager *manager,
+    const QList<QPair<int, QImage>> &panelImages,
+    const QString &aiTag,
+    QString *errorOut)
+{
+    if (manager == nullptr || panelImages.isEmpty()
+        || m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {
+        if (errorOut) *errorOut = QStringLiteral("No active page, manager, or rendered panel images.");
+        return false;
+    }
+    const QString blobsDir = manager->projectBlobsRoot().isEmpty()
+        ? QDir::temp().filePath(QStringLiteral("crow_studio_blobs"))
+        : manager->projectBlobsRoot();
+    const QString tagCopy = aiTag.trimmed().isEmpty() ? QStringLiteral("neural_manga_page") : aiTag.trimmed();
+
+    struct PendingWrite {
+        int panelIndex = -1;
+        QString panelId;
+        QString panelLabel;
+        QString blobName;
+    };
+    QList<PendingWrite> writes;
+    const PageNode &curPage = m_document.pages[m_activePageIndex];
+    for (const auto &entry : panelImages) {
+        const int pIdx = entry.first;
+        if (pIdx < 0 || pIdx >= curPage.panels.size() || entry.second.isNull()) continue;
+        const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, entry.second, errorOut);
+        if (blobName.isEmpty()) return false;
+        writes.append({pIdx, curPage.panels[pIdx].id, curPage.panels[pIdx].label, blobName});
+    }
+    if (writes.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("No valid panel images matched the active page.");
+        return false;
+    }
+
+    mutateWithUndo([&](ProjectDocument &doc) {
+        PageNode &pg = doc.pages[m_activePageIndex];
+        for (const PendingWrite &w : writes) {
+            if (w.panelIndex < 0 || w.panelIndex >= pg.panels.size()) continue;
+            PanelNode &panel = pg.panels[w.panelIndex];
+            panel.scene3d.aiProvenanceTag = tagCopy;
+            const QString layerId = QStringLiteral("ai-finish-%1").arg(w.panelId);
+            const QString layerName = QStringLiteral("AI Finish - %1").arg(w.panelLabel);
+            int existingIdx = -1;
+            for (int i = 0; i < pg.layers.size(); ++i) {
+                if (pg.layers[i].id == layerId) { existingIdx = i; break; }
+            }
+            LayerNode aiLayer;
+            aiLayer.id = layerId;
+            aiLayer.name = layerName;
+            aiLayer.visible = true;
+            aiLayer.opacity = 1.0;
+            aiLayer.blendMode = LayerBlendMode::Normal;
+            aiLayer.rasterImagePath = w.blobName;
+            aiLayer.aiProvenanceTag = tagCopy;
+            aiLayer.rasterPanelId = w.panelId;
+            if (existingIdx >= 0) {
+                pg.layers[existingIdx] = aiLayer;
+            } else {
+                pg.layers.append(aiLayer);
+            }
+        }
+        doc.history.prepend(QStringLiteral("Rendered Elite Neural Manga Page (%1 panel(s), %2)")
+            .arg(writes.size()).arg(tagCopy));
+    });
+    Q_EMIT documentChanged();
+    return true;
+}
+
 bool StudioSession::smartFillActivePanelAt(const QPointF &pageNormPoint, const QColor &color, Panel3DManager *mgr, int gapCloseRadiusPx)
 {
     if (!color.isValid() || m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {

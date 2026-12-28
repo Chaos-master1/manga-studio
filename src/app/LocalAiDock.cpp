@@ -1,5 +1,6 @@
 #include "LocalAiDock.h"
 #include "ModelManagerDialog.h"
+#include "PageRenderer.h"
 #include "Panel3DManager.h"
 #include "StudioSession.h"
 #include "../ai/AssistGateways.h"
@@ -37,11 +38,13 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTextEdit>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -394,7 +397,18 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_photoToBackdropBtn->setObjectName(QStringLiteral("photoToBackdropBtn"));
     neuralLay->addWidget(m_photoToBackdropBtn);
 
-    m_protectCharCheck = new QCheckBox(QStringLiteral("Protect 3D Character (AI paints background only)"), neuralTab);
+    m_renderElitePageBtn = new QPushButton(QStringLiteral("Render Elite Manga Page (All Panels)"), neuralTab);
+    m_renderElitePageBtn->setObjectName(QStringLiteral("aiRenderElitePageBtn"));
+    m_renderElitePageBtn->setProperty("accent", true);
+    neuralLay->addWidget(m_renderElitePageBtn);
+
+    m_launchSidecarBtn = new QPushButton(QStringLiteral("Start RTX Manga Renderer (:8788)"), neuralTab);
+    m_launchSidecarBtn->setObjectName(QStringLiteral("aiLaunchSidecarBtn"));
+    neuralLay->addWidget(m_launchSidecarBtn);
+
+    m_protectCharCheck = new QCheckBox(QStringLiteral("Keep Raw 3D Character (Background Only)"), neuralTab);
+    m_protectCharCheck->setObjectName(QStringLiteral("aiProtectCharCheck"));
+    m_protectCharCheck->setChecked(false);
     neuralLay->addWidget(m_protectCharCheck);
 
     auto *sdBox = new QGroupBox(QStringLiteral("Diffusion Finish Settings"), neuralTab);
@@ -406,10 +420,12 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_sdStyleCombo = new QComboBox(sdBox);
     m_sdStyleCombo->setObjectName(QStringLiteral("aiSdStyleCombo"));
     m_sdStyleCombo->addItems({
+        QStringLiteral("Shonen Jump B&W"),
+        QStringLiteral("Seinen Gritty Ink"),
+        QStringLiteral("Webtoon Full Color"),
+        QStringLiteral("Cinematic Anime"),
         QStringLiteral("Published Manga Ink"),
-        QStringLiteral("Webtoon Color"),
-        QStringLiteral("G-Pen Ink & Screentone"),
-        QStringLiteral("Cinematic Anime")
+        QStringLiteral("Webtoon Color")
     });
     auto *sdStrRow = new QHBoxLayout();
     m_sdStrengthSpin = new QDoubleSpinBox(sdBox);
@@ -564,6 +580,8 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     connect(m_inpaintBtn, &QPushButton::clicked, this, &LocalAiDock::handleCleanupInpaint);
     connect(m_exportCondBtn, &QPushButton::clicked, this, &LocalAiDock::handleExportConditioningBundle);
     connect(m_photoToBackdropBtn, &QPushButton::clicked, this, &LocalAiDock::handlePhotoToBackdrop);
+    connect(m_renderElitePageBtn, &QPushButton::clicked, this, &LocalAiDock::handleRenderElitePage);
+    connect(m_launchSidecarBtn, &QPushButton::clicked, this, &LocalAiDock::handleLaunchSidecar);
     connect(m_acceptAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleAcceptAiResult);
     connect(m_discardAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleDiscardAiResult);
     connect(m_worldGenerateChapterBtn, &QPushButton::clicked, this, &LocalAiDock::handleGenerateAutonomousChapter);
@@ -659,9 +677,11 @@ void LocalAiDock::refreshRuntimeStatus()
         const QString llmText = llm.ollamaReachable
             ? QStringLiteral("Ollama (%1)").arg(llm.ollamaModels.isEmpty() ? QStringLiteral("0 models") : llm.ollamaModels.first().toHtmlEscaped())
             : (llm.llamaCppReachable ? QStringLiteral("llama.cpp Ready") : QStringLiteral("Clause Director"));
-        const QString diffText = diff.comfyUiReachable
-            ? QStringLiteral("ComfyUI Online")
-            : (diff.sdCppCliFound ? QStringLiteral("sd.cpp CLI") : QStringLiteral("ONNX Built-In"));
+        const QString diffText = diff.mangaSidecarReachable
+            ? QStringLiteral("Neural Manga Sidecar Online (:8788)")
+            : (diff.comfyUiReachable
+                ? QStringLiteral("ComfyUI Online")
+                : (diff.sdCppCliFound ? QStringLiteral("sd.cpp CLI") : QStringLiteral("ONNX Built-In")));
 
         std::lock_guard<std::mutex> lock(st->mu);
         if (!st->alive || !st->owner || st->probeSeq.load() != seq) {
@@ -1782,6 +1802,170 @@ void LocalAiDock::handleImportMangaPage()
             dock->refreshWorldStateUi();
         }, Qt::QueuedConnection);
     }).detach();
+}
+
+void LocalAiDock::handleRenderElitePage()
+{
+    if (!m_session || !m_panel3DManager) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("No active studio session or 3D manager."));
+        return;
+    }
+    const ProjectDocument doc = m_session->document();
+    const int pageIdx = m_session->activePageIndex();
+    if (pageIdx < 0 || pageIdx >= doc.pages.size()) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("Select an active page first."));
+        return;
+    }
+    const PageNode &pg = doc.pages[pageIdx];
+    const QString stylePreset = m_sdStyleCombo ? m_sdStyleCombo->currentText() : QStringLiteral("Shonen Jump B&W");
+    const bool keepRawChar = m_protectCharCheck && m_protectCharCheck->isChecked();
+
+    struct PanelJob {
+        int panelIndex = -1;
+        CrowAi::DiffusionFinishRequest req;
+    };
+    QList<PanelJob> jobs;
+    const int pageW = 1024;
+    const int pageH = 1448;
+    for (int i = 0; i < pg.panels.size(); ++i) {
+        const PanelNode &panel = pg.panels[i];
+        if (!panel.scene3d.enabled) continue;
+        const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+        const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+        const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+        const Render3D::LtRenderOutput cond = m_panel3DManager->renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+        if (!cond.success) continue;
+        CrowAi::DiffusionFinishRequest req;
+        req.compositeImage = cond.compositePreview;
+        req.inkLayer = cond.inkLayer;
+        req.depthMap = cond.depthMap;
+        req.normalMap = cond.normalMap;
+        req.instanceIdMap = cond.instanceIdMap;
+        req.openPoseMap = cond.openPoseMap;
+        req.characterMask = cond.maskLayer;
+        req.protectCharacterMask = keepRawChar;
+        req.stylePreset = stylePreset;
+        req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        req.targetWidth = pw;
+        req.targetHeight = ph;
+        req.seed = 1100 + i;
+        jobs.append({i, req});
+    }
+    if (jobs.isEmpty()) {
+        m_edgeIoULabel->setText(QStringLiteral("No live 3D panels found on the active page."));
+        return;
+    }
+
+    QImage beforePage(pageW, pageH, QImage::Format_RGBA8888);
+    beforePage.fill(Qt::white);
+    {
+        QPainter bp(&beforePage);
+        PageRenderOptions bOpts;
+        bOpts.panel3DManager = m_panel3DManager;
+        bOpts.blobsRootPath = m_panel3DManager->projectBlobsRoot();
+        bOpts.forExport = true;
+        bOpts.showGuidesAndMeta = false;
+        bOpts.burnText = true;
+        PageRenderer::renderPage(bp, pg, QRectF(0, 0, pageW, pageH), bOpts);
+    }
+
+    if (m_renderElitePageBtn) m_renderElitePageBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Rendering %1 panel(s) via %2...").arg(jobs.size()).arg(stylePreset));
+
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, jobs, beforePage, stylePreset]() {
+        QList<QPair<QString, QString>> prepPairs;
+        for (const PanelJob &j : jobs) {
+            prepPairs.append({j.req.prompt, j.req.stylePreset});
+        }
+        CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
+
+        QList<QPair<int, QImage>> rendered;
+        QString backendLabel;
+        QString firstError;
+        double sumIoU = 0.0;
+        for (const PanelJob &j : jobs) {
+            const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(j.req);
+            if (res.success && !res.outputImage.isNull()) {
+                rendered.append({j.panelIndex, res.outputImage});
+                sumIoU += res.edgeIoU;
+                if (backendLabel.isEmpty()) backendLabel = res.backendUsed;
+            } else if (firstError.isEmpty()) {
+                firstError = res.errorMessage;
+            }
+        }
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, rendered, beforePage, backendLabel, firstError, sumIoU, stylePreset]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_renderElitePageBtn) dock->m_renderElitePageBtn->setEnabled(true);
+            if (rendered.isEmpty() || !dock->m_session || !dock->m_panel3DManager) {
+                dock->m_edgeIoULabel->setText(firstError.isEmpty()
+                    ? QStringLiteral("Elite manga render returned no panels.")
+                    : firstError);
+                return;
+            }
+            QString err;
+            const QString tag = QStringLiteral("elite_neural_%1").arg(stylePreset);
+            if (!dock->m_session->applyPageAiFinishes(dock->m_panel3DManager, rendered, tag, &err)) {
+                dock->m_edgeIoULabel->setText(err);
+                return;
+            }
+            const PageNode &newPg = dock->m_session->document().pages[dock->m_session->activePageIndex()];
+            QImage afterPage(beforePage.size(), QImage::Format_RGBA8888);
+            afterPage.fill(Qt::white);
+            {
+                QPainter ap(&afterPage);
+                PageRenderOptions aOpts;
+                aOpts.panel3DManager = dock->m_panel3DManager;
+                aOpts.blobsRootPath = dock->m_panel3DManager->projectBlobsRoot();
+                aOpts.forExport = true;
+                aOpts.showGuidesAndMeta = false;
+                aOpts.burnText = true;
+                PageRenderer::renderPage(ap, newPg, QRectF(0, 0, afterPage.width(), afterPage.height()), aOpts);
+            }
+            dock->m_splitCompare->setImages(beforePage, afterPage, QStringLiteral("ELITE MANGA"));
+            dock->m_edgeIoULabel->setText(QStringLiteral("Rendered %1 panel(s) via %2 · Avg IoU: %3")
+                .arg(rendered.size())
+                .arg(backendLabel.isEmpty() ? QStringLiteral("Local Engine") : backendLabel)
+                .arg(sumIoU / qMax(1, static_cast<int>(rendered.size())), 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void LocalAiDock::handleLaunchSidecar()
+{
+    const CrowAi::DiffusionProbeStatus st = CrowAi::LocalDiffusionBridge::probeRuntime();
+    if (st.mangaSidecarReachable) {
+        m_edgeIoULabel->setText(QStringLiteral("RTX Manga Renderer already online at %1.").arg(st.mangaSidecarUrl));
+        refreshRuntimeStatus();
+        return;
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        QDir(QDir::currentPath()).filePath(QStringLiteral("scripts/manga_render_sidecar.py")),
+        QDir(appDir).filePath(QStringLiteral("../../../scripts/manga_render_sidecar.py")),
+        QDir(appDir).filePath(QStringLiteral("scripts/manga_render_sidecar.py"))
+    };
+    QString scriptPath;
+    for (const QString &c : candidates) {
+        if (QFileInfo::exists(c)) {
+            scriptPath = QFileInfo(c).absoluteFilePath();
+            break;
+        }
+    }
+    if (scriptPath.isEmpty()) {
+        m_edgeIoULabel->setText(QStringLiteral("Could not locate scripts/manga_render_sidecar.py."));
+        return;
+    }
+    const bool started = QProcess::startDetached(QStringLiteral("python"), {scriptPath});
+    if (started) {
+        m_edgeIoULabel->setText(QStringLiteral("Starting RTX Manga Renderer (:8788)..."));
+        QTimer::singleShot(2000, this, &LocalAiDock::refreshRuntimeStatus);
+    } else {
+        m_edgeIoULabel->setText(QStringLiteral("Failed to launch python scripts/manga_render_sidecar.py."));
+    }
 }
 
 void LocalAiDock::refreshWorldStateUi()

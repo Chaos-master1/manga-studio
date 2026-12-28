@@ -350,7 +350,7 @@ ProjectDocument makeCrowStudioStarterDocument()
     p1.scene3d.lt.enableAnimeNprV5 = true;
     p1.scene3d.lt.enableDualQuatSkinning = true;
     p1.scene3d.lt.inkWeightModulation = 0.70;
-    SpeechBalloonNode b1{QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Same 3D cast.\nZero drift!"), QRectF(0.09, 0.065, 0.21, 0.105), QPointF(0.37, 0.16), QStringLiteral("Dialogue oval")};
+    SpeechBalloonNode b1{QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Same 3D cast.\nZero drift!"), QRectF(0.095, 0.070, 0.255, 0.145), QPointF(0.385, 0.150), QStringLiteral("Dialogue oval")};
     b1.rubyEnabled = true;
     b1.rubyText = QStringLiteral("Kyokko / Studio");
     p1.balloons = { b1 };
@@ -393,7 +393,7 @@ ProjectDocument makeCrowStudioStarterDocument()
     p2.scene3d.lt.enableDualQuatSkinning = true;
     p2.scene3d.lt.inkWeightModulation = 0.70;
     p2.balloons = {
-        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("LIVE 3D!"), QRectF(0.10, 0.37, 0.17, 0.10), QPointF(0.24, 0.49), QStringLiteral("SFX burst")}
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("LIVE 3D!"), QRectF(0.095, 0.375, 0.165, 0.105), QPointF(0.245, 0.455), QStringLiteral("SFX burst")}
     };
     {
         SceneObjectNode sfx;
@@ -429,15 +429,18 @@ ProjectDocument makeCrowStudioStarterDocument()
     p3.scene3d.camera.yawDeg = 24.0;
     p3.scene3d.camera.pitchDeg = 6.0;
     p3.scene3d.camera.distance = 2.05;
-    p3.scene3d.lt.styleMode = 2; // Webtoon Color showcase
-    p3.scene3d.lt.backdropMode = 2; // Shojo Sakura Bloom
+    p3.scene3d.lt.styleMode = 0; // Unified B&W Screentone on Page 1 (Page 2 showcases Greyscale + Webtoon Color)
+    p3.scene3d.lt.backdropMode = 1;
+    p3.scene3d.lt.screentonePitchPx = 3.2;
+    p3.scene3d.lt.screentoneDensity = 0.65;
+    p3.scene3d.lt.betaNuriThreshold = 0.24;
     p3.scene3d.lt.ssaa2x = true;
     p3.scene3d.lt.enableStudioAo = true;
     p3.scene3d.lt.enableAnimeNprV5 = true;
     p3.scene3d.lt.enableDualQuatSkinning = true;
     p3.scene3d.lt.inkWeightModulation = 0.70;
     p3.balloons = {
-        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Print & Webtoon\nfrom one model."), QRectF(0.695, 0.37, 0.215, 0.108), QPointF(0.695, 0.50), QStringLiteral("Dialogue oval")}
+        {QStringLiteral("balloon-1"), QStringLiteral("Balloon 1"), QStringLiteral("Print & Webtoon\nfrom one model."), QRectF(0.640, 0.372, 0.270, 0.140), QPointF(0.635, 0.495), QStringLiteral("Dialogue oval")}
     };
 
     starterPage.panels = {p1, p2, p3};

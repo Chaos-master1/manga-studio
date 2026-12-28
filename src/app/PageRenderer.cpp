@@ -17,16 +17,70 @@
 #include <functional>
 
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 namespace
 {
+
+bool containsCjkChar(const QString &s)
+{
+    for (const QChar c : s) {
+        const ushort u = c.unicode();
+        if ((u >= 0x3040 && u <= 0x30FF) || (u >= 0x4E00 && u <= 0x9FFF)
+            || (u >= 0x3400 && u <= 0x4DBF) || (u >= 0xAC00 && u <= 0xD7AF)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ensureMangaFontsLoaded(QString *outDialogueFamily, QString *outSfxFamily)
+{
+    static std::once_flag s_once;
+    static QString s_dialogueFamily = QStringLiteral("Comic Sans MS");
+    static QString s_sfxFamily = QStringLiteral("Impact");
+
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance()) != nullptr) {
+        std::call_once(s_once, []() {
+            const int dId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/ComicNeue-Bold.ttf"));
+            if (dId >= 0) {
+                const QStringList fams = QFontDatabase::applicationFontFamilies(dId);
+                if (!fams.isEmpty()) s_dialogueFamily = fams.first();
+            }
+            const int sId = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/Bangers-Regular.ttf"));
+            if (sId >= 0) {
+                const QStringList fams = QFontDatabase::applicationFontFamilies(sId);
+                if (!fams.isEmpty()) s_sfxFamily = fams.first();
+            }
+        });
+    }
+    if (outDialogueFamily) *outDialogueFamily = s_dialogueFamily;
+    if (outSfxFamily) *outSfxFamily = s_sfxFamily;
+}
+
+QString mangaDialogueFontFamily()
+{
+    QString fam;
+    ensureMangaFontsLoaded(&fam, nullptr);
+    return fam;
+}
+
+QString mangaSfxFontFamily()
+{
+    QString fam;
+    ensureMangaFontsLoaded(nullptr, &fam);
+    return fam;
+}
 
 const LayerNode *findLayer(const PageNode &page, const QString &layerName)
 {
@@ -473,10 +527,10 @@ void drawPanelObjects(
                     QPointF(objRect.center().x(), objRect.center().y() - objRect.height() * 0.14),
                     QPointF(objRect.right() - objRect.width() * 0.08, objRect.center().y() + objRect.height() * 0.06));
                 JapaneseTextShaper::VerticalLayoutOptions sfxOpts;
-                sfxOpts.fontFamily = QStringLiteral("Impact");
+                sfxOpts.fontFamily = mangaSfxFontFamily();
                 sfxOpts.bold = true;
                 sfxOpts.italic = true;
-                sfxOpts.fontSizePx = qMax(8.0, objRect.height() * 0.30);
+                sfxOpts.fontSizePx = qMax(8.0, objRect.height() * 0.34);
                 const JapaneseTextShaper::ShapedPathText shapedSfx =
                     JapaneseTextShaper::layoutTextOnPath(obj.label, sfxArc, sfxOpts);
                 const QColor fillInk = obj.label.contains(QLatin1String("DOOM"), Qt::CaseInsensitive)
@@ -498,10 +552,10 @@ void drawPanelObjects(
                     painter.drawPath(shapedSfx.glyphPath);
                     painter.restore();
                 } else {
-                    QFont f(QStringLiteral("Impact"));
+                    QFont f(mangaSfxFontFamily());
                     f.setBold(true);
                     f.setItalic(true);
-                    f.setPixelSize(qMax(6, qRound(objRect.height() * 0.30)));
+                    f.setPixelSize(qMax(6, qRound(objRect.height() * 0.34)));
                     painter.setFont(f);
                     painter.save();
                     painter.translate(c);
@@ -1477,6 +1531,11 @@ BalloonShape resolveBalloonShapeOnly(const SpeechBalloonNode &balloon, const Bal
     } else if (balloon.styleName.contains(QLatin1String("Caption"), Qt::CaseInsensitive)
                || balloon.styleName.contains(QLatin1String("Narration"), Qt::CaseInsensitive)) {
         shape = BalloonShape::Caption;
+    } else if (balloon.styleName.contains(QLatin1String("Rounded"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Rounded;
+    } else if (balloon.styleName.contains(QLatin1String("Oval"), Qt::CaseInsensitive)
+               || balloon.styleName.contains(QLatin1String("Dialogue"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Oval;
     }
     if (balloon.styleCustomized && balloon.shapeOverride >= 0) {
         shape = static_cast<BalloonShape>(balloon.shapeOverride);
@@ -1486,7 +1545,8 @@ BalloonShape resolveBalloonShapeOnly(const SpeechBalloonNode &balloon, const Bal
 
 QString effectiveBalloonFontFamilyImpl(const SpeechBalloonNode &balloon, const TextStyleLibrary *lib)
 {
-    QString fontFamily = QStringLiteral("Segoe UI");
+    const bool western = !balloon.verticalText && !containsCjkChar(balloon.text);
+    QString fontFamily = western ? mangaDialogueFontFamily() : QStringLiteral("Segoe UI");
     if (lib && !balloon.textStyleLibraryId.isEmpty()) {
         if (const TextStyle *ts = lib->byId(balloon.textStyleLibraryId)) {
             fontFamily = ts->fontFamily;
@@ -1502,9 +1562,10 @@ struct BalloonTextLayoutInfo
 {
     QFont font;
     QRectF textRect;
-    QColor textColor = QColor(0x1a, 0x14, 0x10);
+    QColor textColor = QColor(0x11, 0x11, 0x11);
     qreal scaleFactor = 1.0;
     bool useVertical = false;
+    bool uppercaseWestern = false;
 };
 
 BalloonTextLayoutInfo computeBalloonTextLayout(
@@ -1514,14 +1575,16 @@ BalloonTextLayoutInfo computeBalloonTextLayout(
     BalloonShape shape)
 {
     const QRectF br = balloonBodyRectPx(balloon, pageRect);
-    QString fontFamily = QStringLiteral("Segoe UI");
+    const bool useVertical = balloon.verticalText || balloon.styleName.contains(QLatin1String("Vertical"), Qt::CaseInsensitive);
+    const bool isWestern = !useVertical && !containsCjkChar(balloon.text);
+    QString fontFamily = isWestern ? mangaDialogueFontFamily() : QStringLiteral("Segoe UI");
     const qreal scaleFactor = std::max(0.05, pageRect.width() / 720.0);
-    qreal fontSizePt = std::clamp(br.height() * 0.105 / scaleFactor, 7.5, 13.0);
-    bool bold = false;
+    qreal fontSizePt = std::clamp(br.height() * 0.145 / scaleFactor, 8.5, 16.0);
+    bool bold = isWestern;
     bool italic = false;
-    qreal letterSpacing = 0.0;
-    bool hasLetterSpacing = false;
-    QColor textColor(QStringLiteral("#1a1410"));
+    qreal letterSpacing = isWestern ? 0.35 : 0.0;
+    bool hasLetterSpacing = isWestern;
+    QColor textColor(QStringLiteral("#111111"));
 
     if (options.textStyleLibrary && !balloon.textStyleLibraryId.isEmpty()) {
         if (const TextStyle *ts = options.textStyleLibrary->byId(balloon.textStyleLibraryId)) {
@@ -1561,13 +1624,16 @@ BalloonTextLayoutInfo computeBalloonTextLayout(
 
     const bool isSpikyShape = (shape == BalloonShape::Burst || shape == BalloonShape::Jagged
         || shape == BalloonShape::Spike || shape == BalloonShape::Spiked);
-    const qreal insetFactor = isSpikyShape ? 0.21 : 0.10;
+    const qreal insetX = isSpikyShape ? 0.21 : (shape == BalloonShape::Oval ? 0.14 : 0.10);
+    const qreal insetY = isSpikyShape ? 0.21 : (shape == BalloonShape::Oval ? 0.15 : 0.10);
     info.textRect = br.adjusted(
-        br.width() * insetFactor,
-        br.height() * insetFactor,
-        -br.width() * insetFactor,
-        -br.height() * insetFactor);
-    info.useVertical = balloon.verticalText || balloon.styleName.contains(QLatin1String("Vertical"), Qt::CaseInsensitive);
+        br.width() * insetX,
+        br.height() * insetY,
+        -br.width() * insetX,
+        -br.height() * insetY);
+    info.useVertical = useVertical;
+    info.uppercaseWestern = isWestern && !balloon.textCustomized
+        && (shape == BalloonShape::Oval || shape == BalloonShape::Burst);
     return info;
 }
 
@@ -1609,7 +1675,7 @@ void PageRenderer::renderBalloon(
     qreal tailSizeNorm = 0.08;
     bool dashed = false;
     QColor fillCol(Qt::white);
-    QColor borderCol(QStringLiteral("#1a1410"));
+    QColor borderCol(QStringLiteral("#111111"));
 
     if (options.balloonStyleLibrary && !balloon.styleLibraryId.isEmpty()) {
         if (const BalloonStyle *style = options.balloonStyleLibrary->byId(balloon.styleLibraryId)) {
@@ -1635,6 +1701,11 @@ void PageRenderer::renderBalloon(
                || balloon.styleName.contains(QLatin1String("Narration"), Qt::CaseInsensitive)) {
         shape = BalloonShape::Caption;
         tailPos = BalloonTailPosition::None;
+    } else if (balloon.styleName.contains(QLatin1String("Rounded"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Rounded;
+    } else if (balloon.styleName.contains(QLatin1String("Oval"), Qt::CaseInsensitive)
+               || balloon.styleName.contains(QLatin1String("Dialogue"), Qt::CaseInsensitive)) {
+        shape = BalloonShape::Oval;
     }
 
     if (balloon.styleCustomized) {
@@ -1648,7 +1719,7 @@ void PageRenderer::renderBalloon(
         if (!balloon.borderColorOverride.isEmpty()) borderCol = QColor(balloon.borderColorOverride);
     }
 
-    const qreal penWidth = std::max(1.1, borderWidthNorm * std::max(pageRect.width(), pageRect.height()) * 0.55);
+    const qreal penWidth = std::max(1.8, borderWidthNorm * std::max(pageRect.width(), pageRect.height()) * 0.55);
     QPen pen(isSelected ? QColor("#c2410c") : borderCol, isSelected ? penWidth + 1.0 : penWidth);
     if (dashed || shape == BalloonShape::Whisper) {
         pen.setStyle(Qt::DashLine);
@@ -1718,6 +1789,13 @@ void PageRenderer::renderBalloon(
             const QPointF edgePt(br.center().x() + dir.x() * br.width() * 0.5,
                                  br.center().y() + dir.y() * br.height() * 0.5);
             tailTip = edgePt + dir * tailLenPx;
+        } else {
+            const QPointF rawDelta = tailTip - br.center();
+            const qreal rawLen = std::hypot(rawDelta.x(), rawDelta.y());
+            const qreal maxTipDist = 0.75 * std::max(br.width(), br.height());
+            if (rawLen > maxTipDist && rawLen > 1e-3) {
+                tailTip = br.center() + rawDelta * (maxTipDist / rawLen);
+            }
         }
         if ((tailTip - br.center()).manhattanLength() > std::min(br.width(), br.height()) * 0.25) {
             if (shape == BalloonShape::Cloud || shape == BalloonShape::Whisper) {
@@ -1830,15 +1908,49 @@ void PageRenderer::renderBalloon(
                 drawVerticalMangaText(painter, textRect, balloon.text, balloon.rubyEnabled, balloon.rubyText);
             }
         } else {
+            const QString displayText = tl.uppercaseWestern ? balloon.text.toUpper() : balloon.text;
+            auto measureWrappedBox = [](const QFont &f, const QString &txt, qreal maxW) -> QSizeF {
+                QTextOption opt(Qt::AlignHCenter);
+                opt.setWrapMode(QTextOption::WordWrap);
+                qreal maxLineW = 0.0;
+                qreal totalH = 0.0;
+                const QStringList paras = txt.split(QLatin1Char('\n'));
+                for (const QString &para : paras) {
+                    QTextLayout lay(para.isEmpty() ? QStringLiteral(" ") : para, f);
+                    lay.setTextOption(opt);
+                    lay.beginLayout();
+                    while (true) {
+                        QTextLine line = lay.createLine();
+                        if (!line.isValid()) break;
+                        line.setLineWidth(maxW);
+                        line.setPosition(QPointF(0.0, totalH));
+                        maxLineW = std::max(maxLineW, line.naturalTextWidth());
+                        totalH += line.height();
+                    }
+                    lay.endLayout();
+                }
+                return QSizeF(maxLineW, totalH);
+            };
+            const bool hasRuby = (balloon.rubyEnabled && !balloon.rubyText.isEmpty());
             QFont mainFont = tl.font;
             if (balloon.autoFitText) {
                 int lo = 6, hi = qMax(6, mainFont.pixelSize()), best = lo;
-                for (int it = 0; it < 8 && lo <= hi; ++it) {
+                const qreal availW = std::max(8.0, textRect.width() - 4.0);
+                const qreal availH = std::max(8.0, textRect.height() - 4.0);
+                for (int it = 0; it < 12 && lo <= hi; ++it) {
                     const int mid = (lo + hi) / 2;
                     QFont testF = mainFont;
                     testF.setPixelSize(mid);
-                    const QRectF need = QFontMetricsF(testF).boundingRect(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-                    if (need.width() <= textRect.width() + 1.0 && need.height() <= textRect.height() + 1.0) {
+                    const QSizeF need = measureWrappedBox(testF, displayText, availW);
+                    qreal totalNeedH = need.height();
+                    if (hasRuby) {
+                        QFont rf = testF;
+                        rf.setPixelSize(qMax(4, qRound(mid * 0.54)));
+                        const QFontMetricsF rfm(rf);
+                        const QFontMetricsF tm(testF);
+                        totalNeedH += rfm.height() + std::max(1.5, tm.height() * 0.08);
+                    }
+                    if (need.width() <= availW + 0.5 && totalNeedH <= availH + 0.5) {
                         best = mid;
                         lo = mid + 1;
                     } else {
@@ -1855,29 +1967,34 @@ void PageRenderer::renderBalloon(
                 for (int dx = -1; dx <= 1; ++dx) {
                     for (int dy = -1; dy <= 1; ++dy) {
                         if (dx == 0 && dy == 0) continue;
-                        painter.drawText(textRect.translated(dx * o, dy * o), Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+                        painter.drawText(textRect.translated(dx * o, dy * o), Qt::AlignCenter | Qt::TextWordWrap, displayText);
                     }
                 }
             }
 
             painter.setPen(tl.textColor);
-            if (balloon.rubyEnabled && !balloon.rubyText.isEmpty()) {
+            if (hasRuby) {
                 QFont rubyFont = mainFont;
-                rubyFont.setPixelSize(qMax(4, qRound(mainFont.pixelSize() * 0.58)));
+                rubyFont.setPixelSize(qMax(4, qRound(mainFont.pixelSize() * 0.54)));
                 const QFontMetricsF mainFm(mainFont);
                 const QFontMetricsF rubyFm(rubyFont);
-                const QRectF mainMeasure = mainFm.boundingRect(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
-                const qreal spacing = std::max(1.5, mainFm.height() * 0.10);
+                const QSizeF mainMeasure = measureWrappedBox(mainFont, displayText, std::max(8.0, textRect.width() - 2.0));
+                const qreal spacing = std::max(1.5, mainFm.height() * 0.08);
                 const qreal totalH = rubyFm.height() + spacing + mainMeasure.height();
                 qreal ry = std::max(textRect.top(), textRect.center().y() - totalH * 0.5);
                 painter.setFont(rubyFont);
-                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), rubyFm.height() + 1.0), Qt::AlignCenter, balloon.rubyText);
+                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), rubyFm.height() + 2.0), Qt::AlignCenter, balloon.rubyText);
                 ry += rubyFm.height() + spacing;
                 painter.setFont(mainFont);
-                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), std::max(mainFm.height(), textRect.bottom() - ry)),
-                                 Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, balloon.text);
+                painter.drawText(QRectF(textRect.left(), ry, textRect.width(), std::max(mainMeasure.height() + 4.0, textRect.bottom() - ry)),
+                                 Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, displayText);
             } else {
-                painter.drawText(textRect, Qt::AlignCenter | Qt::TextWordWrap, balloon.text);
+                const QSizeF mainMeasure = measureWrappedBox(mainFont, displayText, std::max(8.0, textRect.width() - 2.0));
+                const QRectF drawBox(textRect.left(),
+                                     textRect.center().y() - mainMeasure.height() * 0.5 - 1.0,
+                                     textRect.width(),
+                                     mainMeasure.height() + 4.0);
+                painter.drawText(drawBox, Qt::AlignCenter | Qt::TextWordWrap, displayText);
             }
         }
     }

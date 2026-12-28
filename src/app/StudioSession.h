@@ -376,6 +376,7 @@ public:
         const QString &expressionPreset = QString(),
         double expressionWeight = 0.0);
     bool applyActivePanelAiFinish(Panel3DManager *manager, const QImage &aiImage, const QString &aiTag, QString *errorOut = nullptr);
+    bool applyPageAiFinishes(Panel3DManager *manager, const QList<QPair<int, QImage>> &panelImages, const QString &aiTag, QString *errorOut = nullptr);
 
     PerspectiveRulerConfig activePagePerspectiveRuler() const;
     void setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo = true);

@@ -1,8 +1,10 @@
 #include "LocalDiffusionBridge.h"
 #include "LocalHttpClient.h"
 #include "OnnxAiEngine.h"
+#include "../app/DocumentModel.h"
 #include "../render3d/WicImageCodec.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -15,6 +17,8 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
+#include <cmath>
+#include <limits>
 
 namespace CrowAi
 {
@@ -54,11 +58,170 @@ QString findFirstCheckpoint(const QString &explicitPath)
     return {};
 }
 
+QString encodeImagePngBase64(const QImage &img)
+{
+    if (img.isNull()) return {};
+    const QString tmp = QDir::temp().filePath(
+        QStringLiteral("crow_b64_%1.png").arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(10)));
+    if (!Render3D::WicImageCodec::savePng(img, tmp)) {
+        return {};
+    }
+    QFile f(tmp);
+    QByteArray bytes;
+    if (f.open(QIODevice::ReadOnly)) {
+        bytes = f.readAll();
+        f.close();
+    }
+    QFile::remove(tmp);
+    return QString::fromLatin1(bytes.toBase64());
+}
+
 } // namespace
+
+QString LocalDiffusionBridge::defaultMangaSidecarUrl()
+{
+    const QByteArray env = qgetenv("CROW_MANGA_RENDERER_URL");
+    QString url = env.isEmpty()
+        ? QStringLiteral("http://127.0.0.1:8788")
+        : QString::fromUtf8(env).trimmed();
+    while (url.endsWith(QLatin1Char('/'))) url.chop(1);
+    return url;
+}
+
+QSize LocalDiffusionBridge::snapSdxlBucket(int w, int h)
+{
+    static const QSize kBuckets[] = {
+        QSize(1024, 1024),
+        QSize(1152, 896),
+        QSize(1216, 832),
+        QSize(1344, 768),
+        QSize(896, 1152),
+        QSize(832, 1216),
+        QSize(768, 1344),
+    };
+    const double target = static_cast<double>(qMax(64, w)) / static_cast<double>(qMax(64, h));
+    QSize best = kBuckets[0];
+    double bestDiff = std::numeric_limits<double>::max();
+    for (const QSize &b : kBuckets) {
+        const double diff = std::abs((static_cast<double>(b.width()) / static_cast<double>(b.height())) - target);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            best = b;
+        }
+    }
+    return best;
+}
+
+QString LocalDiffusionBridge::buildMangaPromptForPanel(
+    const PanelNode &panel,
+    const ProjectDocument &doc,
+    const QString &stylePreset)
+{
+    QStringList tags;
+    const PanelScene3D &sc = panel.scene3d;
+    int realChars = 0;
+    for (const Panel3DCharacter &ch : sc.characters) {
+        if (ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        ++realChars;
+        const QString vlow = ch.vrmFilePath.toLower();
+        const QString nlow = ch.displayName.toLower();
+        if (vlow.contains(QLatin1String("shojo")) || nlow.contains(QLatin1String("witness")) || nlow.contains(QLatin1String("girl"))) {
+            tags << QStringLiteral("1girl, expressive anime girl, long hair, school uniform");
+        } else if (vlow.contains(QLatin1String("ronin")) || nlow.contains(QLatin1String("ronin"))) {
+            tags << QStringLiteral("1boy, ronin swordsman, dark haori coat, samurai attire");
+        } else {
+            tags << QStringLiteral("1boy, anime male protagonist, messy black hair, dark coat, scarf");
+        }
+        if (!ch.posePreset.trimmed().isEmpty()) {
+            const QString p = ch.posePreset.toLower();
+            if (p.contains(QLatin1String("katana"))) tags << QStringLiteral("drawing sword, dynamic action pose, motion lines");
+            else if (p.contains(QLatin1String("pointing"))) tags << QStringLiteral("pointing at viewer, intense gaze, foreshortening");
+            else if (p.contains(QLatin1String("victory")) || p.contains(QLatin1String("peace"))) tags << QStringLiteral("peace sign, turning head, gentle breeze");
+            else if (p.contains(QLatin1String("confident"))) tags << QStringLiteral("standing, confident stance, wind blowing hair");
+            else tags << ch.posePreset.toLower();
+        }
+        if (!ch.expressionPreset.trimmed().isEmpty()) {
+            const QString e = ch.expressionPreset.toLower();
+            if (e.contains(QLatin1String("angry"))) tags << QStringLiteral("angry, furrowed brows, sharp eyes, shouting");
+            else if (e.contains(QLatin1String("smirk"))) tags << QStringLiteral("smirk, confident eyes");
+            else if (e.contains(QLatin1String("shock")) || e.contains(QLatin1String("surpris"))) tags << QStringLiteral("surprised, wide eyes");
+            else tags << e;
+        }
+    }
+    if (realChars == 0) {
+        tags << QStringLiteral("scenery, dramatic establishing manga panel");
+    }
+
+    for (const StagePropItem &pr : sc.props) {
+        const QString pk = pr.propKey.toLower();
+        if (pk.contains(QLatin1String("katana"))) tags << QStringLiteral("holding katana, gleaming blade");
+        else if (pk.contains(QLatin1String("torii"))) tags << QStringLiteral("shinto shrine, torii gate, stone steps, lantern");
+        else if (pk.contains(QLatin1String("alley")) || pk.contains(QLatin1String("street"))) tags << QStringLiteral("japanese city alley, neon reflections, power lines");
+    }
+    for (const Panel3DCharacter &ch : sc.characters) {
+        if (ch.vrmFilePath.contains(QLatin1String("rooftop_fence"), Qt::CaseInsensitive)) {
+            tags << QStringLiteral("school rooftop, chain-link fence, dramatic sky clouds, city skyline");
+        } else if (ch.vrmFilePath.contains(QLatin1String("torii_gate"), Qt::CaseInsensitive)) {
+            tags << QStringLiteral("shinto shrine, torii gate, lantern, dramatic dusk");
+        }
+    }
+
+    const QString cam = sc.camera.preset.toLower();
+    if (cam.contains(QLatin1String("low-angle")) || cam.contains(QLatin1String("dutch"))) {
+        tags << QStringLiteral("from below, dutch angle");
+    } else if (cam.contains(QLatin1String("close-up")) || cam.contains(QLatin1String("bust"))) {
+        tags << QStringLiteral("upper body, close-up");
+    } else if (cam.contains(QLatin1String("wide"))) {
+        tags << QStringLiteral("wide shot");
+    } else if (cam.contains(QLatin1String("three-quarter"))) {
+        tags << QStringLiteral("cowboy shot");
+    }
+
+    Q_UNUSED(doc);
+    const QString sLow = stylePreset.toLower();
+    if (sLow.contains(QLatin1String("webtoon")) || sLow.contains(QLatin1String("color"))) {
+        tags << QStringLiteral("vibrant rim light");
+    } else if (sLow.contains(QLatin1String("seinen")) || sLow.contains(QLatin1String("gritty"))) {
+        tags << QStringLiteral("heavy crosshatching");
+    } else {
+        tags << QStringLiteral("g-pen ink");
+    }
+    return tags.join(QStringLiteral(", "));
+}
+
+void LocalDiffusionBridge::preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs)
+{
+    if (promptStylePairs.isEmpty()) return;
+    const QString url = defaultMangaSidecarUrl();
+    const HttpResponse hr = LocalHttpClient::get(url + QStringLiteral("/health"), 350);
+    if (!hr.ok) return;
+    QJsonArray items;
+    for (const auto &p : promptStylePairs) {
+        items.append(QJsonObject{
+            {QStringLiteral("prompt"), p.first},
+            {QStringLiteral("style_preset"), p.second}
+        });
+    }
+    (void)LocalHttpClient::postJson(
+        url + QStringLiteral("/prepare-prompts"),
+        QJsonObject{{QStringLiteral("items"), items}},
+        60000);
+}
 
 DiffusionProbeStatus LocalDiffusionBridge::probeRuntime()
 {
     DiffusionProbeStatus st;
+    st.mangaSidecarUrl = defaultMangaSidecarUrl();
+    const HttpResponse mr = LocalHttpClient::get(st.mangaSidecarUrl + QStringLiteral("/health"), 350);
+    if (mr.ok) {
+        const QJsonObject mj = QJsonDocument::fromJson(mr.body).object();
+        if (mj.value(QStringLiteral("status")).toString() == QLatin1String("ok")) {
+            st.mangaSidecarReachable = true;
+            st.mangaSidecarDevice = mj.value(QStringLiteral("device")).toString();
+        }
+    }
     const HttpResponse r = LocalHttpClient::get(st.comfyUrl + QStringLiteral("/system_stats"), 450);
     st.comfyUiReachable = r.ok;
     st.sdCppExePath = findExecutable({QStringLiteral("sd-cli.exe"), QStringLiteral("sd.exe")});
@@ -66,14 +229,17 @@ DiffusionProbeStatus LocalDiffusionBridge::probeRuntime()
     st.checkpointPath = findFirstCheckpoint(QString());
     st.hasLocalCheckpoint = !st.checkpointPath.isEmpty();
 
-    if (st.comfyUiReachable) {
+    if (st.mangaSidecarReachable) {
+        st.summary = QStringLiteral("Neural Manga Sidecar Online (%1 · %2)")
+            .arg(st.mangaSidecarUrl, st.mangaSidecarDevice.isEmpty() ? QStringLiteral("CUDA") : st.mangaSidecarDevice);
+    } else if (st.comfyUiReachable) {
         st.summary = QStringLiteral("ComfyUI Local Server Connected (127.0.0.1:8188)");
     } else if (st.sdCppCliFound && st.hasLocalCheckpoint) {
         st.summary = QStringLiteral("stable-diffusion.cpp CLI + Local Weights Ready");
     } else if (st.sdCppCliFound) {
         st.summary = QStringLiteral("sd.exe Ready (Place .gguf/.safetensors checkpoint in models/)");
     } else {
-        st.summary = QStringLiteral("ONNX Local Engine Active; ComfyUI (:8188) / sd.cpp optional");
+        st.summary = QStringLiteral("ONNX Local Engine Active; RTX Manga Sidecar (:8788) / ComfyUI optional");
     }
     return st;
 }
@@ -88,6 +254,60 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
     const QImage baseImg = req.compositeImage.isNull() ? req.inkLayer : req.compositeImage;
     const DiffusionProbeStatus st = probeRuntime();
     const QString ckpt = findFirstCheckpoint(req.checkpointPath);
+
+    /* Path A0: Crow Neural Manga Renderer Sidecar (Animagine XL 4.0 + Dual ControlNet) */
+    if (st.mangaSidecarReachable) {
+        QJsonObject payload{
+            {QStringLiteral("prompt"), req.prompt},
+            {QStringLiteral("style_preset"), req.stylePreset},
+            {QStringLiteral("depth_scale"), req.depthScale},
+            {QStringLiteral("canny_scale"), req.cannyScale},
+            {QStringLiteral("seed"), req.seed},
+            {QStringLiteral("output_width"), req.targetWidth > 0 ? req.targetWidth : baseImg.width()},
+            {QStringLiteral("output_height"), req.targetHeight > 0 ? req.targetHeight : baseImg.height()}
+        };
+        const QString compB64 = encodeImagePngBase64(baseImg);
+        if (!compB64.isEmpty()) payload.insert(QStringLiteral("composite_b64"), compB64);
+        if (!req.depthMap.isNull()) {
+            const QString db = encodeImagePngBase64(req.depthMap);
+            if (!db.isEmpty()) payload.insert(QStringLiteral("depth_b64"), db);
+        }
+        if (!req.inkLayer.isNull()) {
+            const QString ib = encodeImagePngBase64(req.inkLayer);
+            if (!ib.isEmpty()) payload.insert(QStringLiteral("ink_b64"), ib);
+        }
+        if (!req.openPoseMap.isNull()) {
+            const QString pb = encodeImagePngBase64(req.openPoseMap);
+            if (!pb.isEmpty()) payload.insert(QStringLiteral("openpose_b64"), pb);
+        }
+
+        const HttpResponse mr = LocalHttpClient::postJson(
+            st.mangaSidecarUrl + QStringLiteral("/render-panel"),
+            payload,
+            300000);
+        if (!mr.ok) {
+            out.errorMessage = QStringLiteral("Neural Manga Sidecar error: %1").arg(mr.error);
+            out.backendUsed = QStringLiteral("Neural Manga Sidecar");
+            return out;
+        }
+        const QJsonObject mj = QJsonDocument::fromJson(mr.body).object();
+        const QByteArray imgBytes = QByteArray::fromBase64(mj.value(QStringLiteral("image_b64")).toString().toLatin1());
+        const QImage loaded = Render3D::WicImageCodec::loadFromMemory(imgBytes);
+        if (loaded.isNull()) {
+            out.errorMessage = QStringLiteral("Neural Manga Sidecar returned invalid PNG image.");
+            out.backendUsed = QStringLiteral("Neural Manga Sidecar");
+            return out;
+        }
+        out.outputImage = (req.protectCharacterMask && !req.characterMask.isNull())
+            ? OnnxAiEngine::compositeBackgroundOnly(baseImg, loaded, req.characterMask)
+            : loaded;
+        out.edgeIoU = OnnxAiEngine::computeStructuralEdgeIoU(
+            req.inkLayer.isNull() ? baseImg : req.inkLayer,
+            out.outputImage);
+        out.backendUsed = mj.value(QStringLiteral("backend")).toString(QStringLiteral("Animagine XL 4.0 + Dual ControlNet"));
+        out.success = true;
+        return out;
+    }
 
     /* Path A: stable-diffusion.cpp CLI (pure C++/GGML, zero Python) */
     if (st.sdCppCliFound && !ckpt.isEmpty()) {

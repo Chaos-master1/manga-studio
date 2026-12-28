@@ -4,7 +4,11 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPair>
+#include <QSize>
 #include <QString>
+
+struct PanelNode;
+struct ProjectDocument;
 
 namespace CrowAi
 {
@@ -13,6 +17,9 @@ struct DiffusionProbeStatus
 {
     bool comfyUiReachable = false;
     QString comfyUrl = QStringLiteral("http://127.0.0.1:8188");
+    bool mangaSidecarReachable = false;
+    QString mangaSidecarUrl = QStringLiteral("http://127.0.0.1:8788");
+    QString mangaSidecarDevice;
     bool sdCppCliFound = false;
     QString sdCppExePath;
     bool hasLocalCheckpoint = false;
@@ -37,6 +44,12 @@ struct DiffusionFinishRequest
     QStringList regionalPrompts;
     bool protectCharacterMask = true;
     double strength = 0.55;
+    /* Crow Studio v11.0: Local RTX Neural Manga Sidecar parameters */
+    int targetWidth = 0;
+    int targetHeight = 0;
+    int seed = -1;
+    double depthScale = 0.55;
+    double cannyScale = 0.45;
 };
 
 struct DiffusionFinishResult
@@ -57,6 +70,15 @@ class LocalDiffusionBridge
 public:
     static DiffusionProbeStatus probeRuntime();
     static DiffusionFinishResult runFinish(const DiffusionFinishRequest &req);
+
+    /* Crow Studio v11.0: Built-in RTX Neural Manga Sidecar (Animagine XL 4.0 + Dual ControlNet) */
+    static QString defaultMangaSidecarUrl();
+    static QSize snapSdxlBucket(int w, int h);
+    static QString buildMangaPromptForPanel(
+        const PanelNode &panel,
+        const ProjectDocument &doc,
+        const QString &stylePreset);
+    static void preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs);
 
     /* Crow Studio v10.0: ComfyUI model auto-discovery & Multi-ControlNet workflow chaining */
     static QStringList parseComfyObjectInfoChoices(

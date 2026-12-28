@@ -361,6 +361,8 @@ set(CROW_STUDIO_SOURCES
     src/app/SelfTestV9.h
     src/app/SelfTestV10.cpp
     src/app/SelfTestV10.h
+    src/app/SelfTestV11.cpp
+    src/app/SelfTestV11.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h
@@ -677,4 +679,12 @@ qt_add_resources(mangastudio_native "brand_resources"
     BASE assets
     FILES
         assets/crow-studio-logo.png
+)
+
+qt_add_resources(mangastudio_native "font_resources"
+    PREFIX "/fonts"
+    BASE assets/fonts
+    FILES
+        assets/fonts/ComicNeue-Bold.ttf
+        assets/fonts/Bangers-Regular.ttf
 )

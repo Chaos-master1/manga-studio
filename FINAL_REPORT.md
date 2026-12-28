@@ -301,3 +301,25 @@ Community asset-sharing marketplace and visual-quality release (full details in 
 | `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent; `store/data/` ignored** |
 
 Key highlights: deployable `store/` backend (`server.py` `607` lines, FastAPI + SQLite WAL, PBKDF2/HMAC auth, strict `packId` regex, server-side `.crowpack` SHA-256/digest/path-traversal verification, reviews & §40 moderation reports), `seed_packs.py` (`429` lines, byte-identical Python port of `CrowPackManager::computeManifestDigest()` + 8 signed starter `.crowpack` bundles), zero-build dark web storefront (`web/index.html` `303` lines), `Dockerfile`, `requirements.txt`, `README.md`, and `test_store.py` (`122` lines); native in-app `CrowStoreClient` (`442` lines) & 3-tab async `CrowStoreDialog` (`678` lines, `Materials -> Crow Asset Store...` `Ctrl+Alt+S` + top-bar `Crow Store` button with `StudioIconId::Store`, `138` indexed palette actions); `LocalHttpClient` `getWithHeaders()`/`postRawWithHeaders()` preserving loopback proxy bypass & redirect guard; manga quality overhaul (zero edits to `LtMangaRenderer.cpp`/`PoseEngine.cpp`) with print-grade starter LT settings (`screentonePitchPx=3.2`, `screentoneDensity=0.65`, `betaNuriThreshold=0.24`), crisp published B&W manga ink SFX (`#ffffff`/`#111111` + kinetic speed-streaks), `ChapterGenerationSpec::castVrmOverrides`, and ComfyUI `/object_info` auto-discovery chaining Depth + OpenPose + Lineart ControlNets; plus `SelfTestV10` (`184` lines, `#392`–`#394` & `G55`).
+
+---
+
+## 13. Crow Studio v11.0 — Elite Neural Manga Engine (RTX 4070 Animagine XL 4.0 + Dual ControlNet), Real Manga Lettering & 1-Click Full-Page Renderer (`2026-12-28`)
+
+Publication-grade visual quality release replacing raw procedural 3D viewport pixels with a 2-stage local RTX neural manga renderer plus real comic typography and oval balloons (full details in [`CLAUDE.md`](CLAUDE.md) §79):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Neural Sidecar Suite (`python scripts\test_manga_sidecar.py`) | **PASS (`ALL CHECKS PASSED`, 7/7 checks incl. `/prepare-prompts`, `EXIT 0`)** |
+| Live RTX 4070 `Shonen Jump B&W` (`--render-elite-page out\elite_v11_bw`) | **PASS (`EXIT 0`, `92.1s` total; `27.7s` / `21.2s` / `21.1s` per panel @ `1344×768` / `768×1344`; crisp readable anime faces, G-pen ink, exact 3D pose/katana lock)** |
+| Live RTX 4070 `Webtoon Full Color` (`--render-elite-page out\elite_v11_color`) | **PASS (`EXIT 0`, `71.8s` total; `21.3s` / `22.3s` / `22.0s` per panel; vibrant sunset skyline, glowing katana aura, cel-shaded heroine)** |
+| Headless Suite (`--selftest`, thread `35232`) | **PASS (`400/400`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#395`–`#397`)** |
+| GUI Suite (`--selftest-gui`, thread `15160`) | **PASS (`62/62`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G56`, `indexed=141`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| 100-Page Live 3D Benchmark (`#316`) | **PASS (`save=113ms`, `load=35ms`, `cold5Pages=40ms`, `cachedVp=4.65ms/f`, `hiRes3D=21ms`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v11`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Visual Audit (`--capture-showcase out\showcase_v11`) | **PASS (`EXIT 0`, 30 PNGs; `01` & `13` oval balloons, zero clipping, `Comic Neue`, `Bangers` SFX, unified B&W Page 1)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent; `store/data/` ignored; no `.vrm`/`.onnx`/`.safetensors`/`out/` staged** |
+
+Key highlights: bundled SIL OFL comic fonts (`assets/fonts/ComicNeue-Bold.ttf` `55,716 B`, `Bangers-Regular.ttf` `93,148 B`, `OFL.txt` `4,479 B`) via Qt `font_resources`; `PageRenderer.cpp` `"Dialogue oval"` -> `BalloonShape::Oval` fix, `Comic Neue` uppercase Western lettering, `Bangers` SFX, pure `#111111` ink border, tail clamping, and exact `QTextLayout` line-wrapping auto-fit (fixing ruby + oval clipping); unified Page 1 B&W screentone in `DocumentModel.cpp`; `scripts/manga_render_sidecar.py` (`791` lines, FastAPI `:8788`, **Animagine XL 4.0 + `sdxl-vae-fp16-fix` + Depth/Canny `-small` fp16 ControlNets**, **2-stage zero-mmap `f.readinto()` `safetensors` streaming** with `transformers 5.x` `text_model.` prefix fix, `POST /prepare-prompts`, `output_type="pt"` direct GPU uint8 conversion, `attention_slicing` + `vae_tiling`, 4 tuned style presets incl. anti-silhouette `Shonen Jump B&W` framing); `LocalDiffusionBridge` Path A0, `snapSdxlBucket()`, `buildMangaPromptForPanel()`, `preparePromptsForSidecar()`; `StudioSession::applyPageAiFinishes()` single-undo batch; `LocalAiDock` Elite controls (`aiRenderElitePageBtn`, `aiLaunchSidecarBtn`, `aiProtectCharCheck` default unchecked); CLI `--render-elite-page <outDir> [stylePreset]`; and `SelfTestV11` (`171` lines, `#395`–`#397` & `G56`).

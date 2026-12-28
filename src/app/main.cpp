@@ -157,6 +157,11 @@ int main(int argc, char *argv[])
         QApplication app(argc, argv);
         return runGoldSet(QString::fromLocal8Bit(argv[2]));
     }
+    if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--render-elite-page")) {
+        QApplication app(argc, argv);
+        const QString preset = (argc >= 4) ? QString::fromLocal8Bit(argv[3]) : QStringLiteral("Shonen Jump B&W");
+        return runRenderElitePage(QString::fromLocal8Bit(argv[2]), preset);
+    }
     if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--capture-showcase")) {
         QApplication app(argc, argv);
         QStringList preferredStyles{ QStringLiteral("Fusion"), QStringLiteral("windows") };

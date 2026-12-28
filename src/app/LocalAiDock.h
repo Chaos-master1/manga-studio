@@ -102,6 +102,8 @@ private:
     void handleColorizePanel();
     void handleUpscalePanel();
     void handleSdFinishPanel();
+    void handleRenderElitePage();
+    void handleLaunchSidecar();
     void handleEstimateDepth();
     void handleSmartCutout();
     void handleCleanupInpaint();
@@ -173,6 +175,8 @@ private:
     QPushButton *m_colorizeBtn = nullptr;
     QPushButton *m_upscaleBtn = nullptr;
     QPushButton *m_sdFinishBtn = nullptr;
+    QPushButton *m_renderElitePageBtn = nullptr;
+    QPushButton *m_launchSidecarBtn = nullptr;
     QLineEdit *m_sdPromptEdit = nullptr;
     QComboBox *m_sdStyleCombo = nullptr;
     QDoubleSpinBox *m_sdStrengthSpin = nullptr;

@@ -749,3 +749,146 @@ int runGoldSet(const QString &outDir)
     std::fprintf(stderr, "gold-set written to %s\n", outDir.toUtf8().constData());
     return 0;
 }
+
+int runRenderElitePage(const QString &outDir, const QString &stylePreset)
+{
+    QDir().mkpath(outDir);
+    ProjectDocument doc = makeCrowStudioStarterDocument();
+
+    const QByteArray envVrm = qgetenv("CROW_ELITE_VRM");
+    if (!envVrm.isEmpty()) {
+        const QString vrmPath = QString::fromUtf8(envVrm).trimmed();
+        if (QFileInfo::exists(vrmPath) && !doc.pages.isEmpty()) {
+            for (PanelNode &pn : doc.pages[0].panels) {
+                for (Panel3DCharacter &ch : pn.scene3d.characters) {
+                    if (!ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+                        ch.vrmFilePath = vrmPath;
+                    }
+                }
+            }
+        }
+    }
+
+    Panel3DManager mgr;
+    const QString blobsDir = QDir(outDir).filePath(QStringLiteral("blobs"));
+    QDir().mkpath(blobsDir);
+    mgr.setProjectBlobsRoot(blobsDir);
+
+    const int pageW = 1200;
+    const int pageH = 1697;
+    const QRectF pageRect(0.0, 0.0, pageW, pageH);
+
+    PageRenderOptions opts;
+    opts.panel3DManager = &mgr;
+    opts.blobsRootPath = blobsDir;
+    opts.forExport = true;
+    opts.showGuidesAndMeta = false;
+    opts.burnText = true;
+
+    auto renderFullPage = [&](const PageNode &pg) -> QImage {
+        QImage img(pageW, pageH, QImage::Format_RGBA8888);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        PageRenderer::renderPage(p, pg, pageRect, opts);
+        return img;
+    };
+
+    const QImage beforePage = renderFullPage(doc.pages[0]);
+    Render3D::WicImageCodec::savePng(beforePage, QDir(outDir).filePath(QStringLiteral("before_page.png")));
+
+    const CrowAi::DiffusionProbeStatus st = CrowAi::LocalDiffusionBridge::probeRuntime();
+    std::fprintf(stderr, "render-elite-page: preset='%s' probe='%s'\n",
+        stylePreset.toUtf8().constData(), st.summary.toUtf8().constData());
+
+    PageNode &pg = doc.pages[0];
+    QList<QPair<QString, QString>> prepPairs;
+    for (const PanelNode &panel : pg.panels) {
+        if (!panel.scene3d.enabled) continue;
+        prepPairs.append({
+            CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
+            stylePreset
+        });
+    }
+    CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
+
+    for (int i = 0; i < pg.panels.size(); ++i) {
+        PanelNode &panel = pg.panels[i];
+        if (!panel.scene3d.enabled) continue;
+        const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+        const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+        const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+        const Render3D::LtRenderOutput cond = mgr.renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+        if (!cond.success) {
+            std::fprintf(stderr, "render-elite-page: panel %d conditioning failed: %s\n",
+                i, cond.errorMessage.toUtf8().constData());
+            return 2;
+        }
+        CrowAi::DiffusionFinishRequest req;
+        req.compositeImage = cond.compositePreview;
+        req.inkLayer = cond.inkLayer;
+        req.depthMap = cond.depthMap;
+        req.normalMap = cond.normalMap;
+        req.instanceIdMap = cond.instanceIdMap;
+        req.openPoseMap = cond.openPoseMap;
+        req.stylePreset = stylePreset;
+        req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        req.protectCharacterMask = false;
+        req.targetWidth = pw;
+        req.targetHeight = ph;
+        req.seed = 1100 + i;
+
+        std::fprintf(stderr, "render-elite-page: panel %d (%dx%d -> bucket %dx%d) prompt='%s'\n",
+            i, pw, ph, bucket.width(), bucket.height(), req.prompt.toUtf8().constData());
+
+        QElapsedTimer et;
+        et.start();
+        const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+        if (!res.success || res.outputImage.isNull()) {
+            std::fprintf(stderr, "render-elite-page: panel %d failed: %s\n",
+                i, res.errorMessage.toUtf8().constData());
+            return 3;
+        }
+        std::fprintf(stderr, "render-elite-page: panel %d done in %lldms via %s (IoU=%.2f)\n",
+            i, static_cast<long long>(et.elapsed()), res.backendUsed.toUtf8().constData(), res.edgeIoU);
+
+        const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, res.outputImage);
+        if (blobName.isEmpty()) {
+            std::fprintf(stderr, "render-elite-page: panel %d blob write failed\n", i);
+            return 4;
+        }
+        LayerNode aiLayer;
+        aiLayer.id = QStringLiteral("ai-finish-%1").arg(panel.id);
+        aiLayer.name = QStringLiteral("AI Finish - %1").arg(panel.label);
+        aiLayer.visible = true;
+        aiLayer.opacity = 1.0;
+        aiLayer.blendMode = LayerBlendMode::Normal;
+        aiLayer.rasterImagePath = blobName;
+        aiLayer.aiProvenanceTag = QStringLiteral("elite_neural_%1").arg(stylePreset);
+        aiLayer.rasterPanelId = panel.id;
+        pg.layers.append(aiLayer);
+        panel.scene3d.aiProvenanceTag = aiLayer.aiProvenanceTag;
+    }
+
+    const QImage afterPage = renderFullPage(pg);
+    Render3D::WicImageCodec::savePng(afterPage, QDir(outDir).filePath(QStringLiteral("after_page.png")));
+
+    const int gap = 24;
+    const int headerH = 56;
+    QImage sideBySide(pageW * 2 + gap * 3, pageH + headerH + gap * 2, QImage::Format_RGBA8888);
+    sideBySide.fill(QColor(QStringLiteral("#14161c")));
+    QPainter sp(&sideBySide);
+    sp.setRenderHint(QPainter::Antialiasing, true);
+    QFont hf(QStringLiteral("Segoe UI"), 18, QFont::Bold);
+    sp.setFont(hf);
+    sp.setPen(QColor(QStringLiteral("#e5e9f0")));
+    sp.drawText(QRect(gap, 12, pageW, headerH - 12), Qt::AlignCenter,
+        QStringLiteral("BEFORE — Raw 3D LT Viewport (v10 Baseline)"));
+    sp.drawText(QRect(gap * 2 + pageW, 12, pageW, headerH - 12), Qt::AlignCenter,
+        QStringLiteral("AFTER — Crow Studio v11.0 (%1)").arg(stylePreset));
+    sp.drawImage(gap, headerH + gap, beforePage);
+    sp.drawImage(gap * 2 + pageW, headerH + gap, afterPage);
+    Render3D::WicImageCodec::savePng(sideBySide, QDir(outDir).filePath(QStringLiteral("before_after.png")));
+
+    std::fprintf(stderr, "render-elite-page written to %s\n", outDir.toUtf8().constData());
+    return 0;
+}

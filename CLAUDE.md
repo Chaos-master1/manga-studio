@@ -1330,3 +1330,45 @@ High-leverage daily-driver manga workflow release paired with structural modular
     - `G55 [v10.0 CrowStoreDialog]`: `action=OK palette=OK tabs=3 OK`
   - `--export-verify-samples out\verify_v10` + `python scripts\verify_exports.py out\verify_v10`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\showcase_v10`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` (top-bar `Crow Store` button + storefront icon, `View: 0°` pill, fine halftones) and `13_slant_panels_gradient_action.png` (crisp B&W ink `SHING!!` SFX + kinetic streaks, zero yellow clip-art) visually audited clean.
+
+---
+
+## §79. Crow Studio v11.0 — Elite Neural Manga Engine (RTX 4070 Animagine XL 4.0 + Dual ControlNet), Real Manga Lettering & 1-Click Full-Page Renderer (2026-12-28)
+
+- **Pillar 1 — Bundled SIL OFL Manga/Comic Fonts (`assets/fonts/` + `CMakeLists.txt`):**
+  - Bundled `ComicNeue-Bold.ttf` (`55,716 B`), `Bangers-Regular.ttf` (`93,148 B`), and `OFL.txt` (`4,479 B`), verified TrueType SFNT header (`00 01 00 00`), embedded via Qt `font_resources` (`PREFIX "/fonts"`).
+- **Pillar 2 — Real Manga Lettering, Oval Balloons & Page 1 Visual Unity (`PageRenderer.cpp`, `DocumentModel.cpp`):**
+  - Added `ensureMangaFontsLoaded()` (`std::once_flag`, `QFontDatabase::addApplicationFont`), fixed `"Dialogue oval"` resolving to `BalloonShape::Rounded` → now true `BalloonShape::Oval` ellipse in both `resolveBalloonShapeOnly()` and `PageRenderer::renderBalloon()`.
+  - Upgraded Western dialogue to `Comic Neue` bold uppercase with slight letter-spacing (`0.35 * scaleFactor`), `Bangers` SFX display font, pure `#111111` ink borders (`min 1.8px`), `Auto` tail clamping (`<= 0.75 * max(w, h)`), and exact `QTextLayout` line-by-line auto-fit measurement (eliminating `ruby` + oval top/bottom clipping).
+  - Unified Page 1 starter panels to B&W Screentone (`styleMode=0`, `screentonePitchPx=3.2`, `screentoneDensity=0.65`, `betaNuriThreshold=0.24`) with wider organic oval proportions; Page 2 continues showcasing Greyscale + Webtoon Color.
+- **Pillar 3 — 2-Stage Zero-Commit-Spike RTX Neural Manga Sidecar (`scripts/manga_render_sidecar.py`, `791` lines + `scripts/test_manga_sidecar.py`, `132` lines):**
+  - FastAPI + Uvicorn sidecar on `127.0.0.1:8788` driving **Animagine XL 4.0** + **`madebyollin/sdxl-vae-fp16-fix`** + **`diffusers/controlnet-depth-sdxl-1.0-small` (`fp16`)** + **`diffusers/controlnet-canny-sdxl-1.0-small` (`fp16`)** across 7 official SDXL aspect buckets (`1344×768` .. `768×1344`) and 4 curated presets (`Shonen Jump B&W`, `Seinen Gritty Ink`, `Webtoon Full Color`, `Cinematic Anime`).
+  - Engineered for tight Windows WDDM commit limits: **zero-mmap `f.readinto()` reusable-scratch-buffer `safetensors` streaming** (`transformers 5.x` `text_model.` prefix stripping + meta-buffer materialization), direct HF cache snapshot lookup, **Stage A** (`POST /prepare-prompts`, CLIP batch encode ~`1.6 GB` → CPU embed cache → free CLIPs) separated from **Stage B** (UNet + Dual ControlNet + fp16 VAE warm on CUDA ~`5.8 GB` + `attention_slicing` + `vae_tiling` + `output_type="pt"` direct GPU uint8 conversion), plus front-loaded concise tags preventing CLIP 77-token truncation and anti-silhouette B&W face framing.
+- **Pillar 4 — Native C++ Integration, Batch Undo & CLI (`LocalDiffusionBridge`, `StudioSession`, `LocalAiDock`, `CliAuditCommands`, `SelfTestV11`):**
+  - `LocalDiffusionBridge`: Added Path A0 (`mangaSidecarReachable`), `defaultMangaSidecarUrl()`, `snapSdxlBucket()`, `buildMangaPromptForPanel()`, and `preparePromptsForSidecar()`.
+  - `StudioSession::applyPageAiFinishes()`: Writes SHA-256 content-addressed blobs for all panels on the active page in one undoable transaction.
+  - `LocalAiDock`: Added `Render Elite Manga Page (All Panels)` (`aiRenderElitePageBtn`), `Start RTX Manga Renderer (:8788)` (`aiLaunchSidecarBtn`), new style presets, and defaulted `aiProtectCharCheck` to unchecked (`Keep Raw 3D Character (Background Only)`).
+  - CLI: Added `--render-elite-page <outDir> [stylePreset]` generating `before_page.png`, `after_page.png`, and `before_after.png`.
+  - `SelfTestV11.h/.cpp` (`171` lines): Added headless `#395`–`#397` and GUI `G56`.
+- **Verified Final v11.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `python scripts\test_manga_sidecar.py`: **`ALL CHECKS PASSED`** (7/7 checks incl. `/prepare-prompts`).
+  - Live RTX 4070 `Shonen Jump B&W` (`--render-elite-page out\elite_v11_bw`): **`EXIT 0`, `92.1s`** (`27.7s` / `21.2s` / `21.1s` per panel via `Animagine XL 4.0 + Dual ControlNet`, `offloadMode=two_stage_zero_mmap+vae_tile`, `vramFreeGb=5.21`, `freeCommitGb=11.31`); `before_after.png` & `after_page.png` visually audited clean with crisp readable anime faces & exact 3D pose/katana lock.
+  - Live RTX 4070 `Webtoon Full Color` (`--render-elite-page out\elite_v11_color`): **`EXIT 0`, `71.8s`** (`21.3s` / `22.3s` / `22.0s` per panel); `before_after.png` & `after_page.png` visually audited clean with vibrant sunset skyline, glowing katana draw, and cel-shaded heroine.
+  - `--selftest` (thread `35232`): **`400/400 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical; `LtMangaRenderer.cpp` & `PoseEngine.cpp` untouched)
+    - `#316`: `pages=100 (100 3D panels), save=113ms, load=35ms, cold5Pages=40ms, cachedVp=4.65ms/frame, hiRes3D=21ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4029KB time=3608ms OK`
+    - `#351`: `Blend2D 0.21.3 · x86_64 AVX2 JIT (16T) | b2d=1.85ms qp=20.98ms speedup=11.33x nz=413427 OK`
+    - `#353`: `fastgltf SIMD | fg=0.927ms leg=43.055ms speedup=46.4x (1647MB/s) OK`
+    - `#355`: `tinybvh Raytracer | tris=21770 build=9.54ms hitT=2.010 aoOcc=7502 OK`
+    - `#359`: `sets=3608/918/1260 slant=6 cont=0 avgCritic=98.8/100 OK`
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#395`: `wide=1344x768 tall=768x1344 prompt=OK`
+    - `#396`: `unity=OK ovalDiffRows=122`
+    - `#397`: `layers=7->10->7 OK`
+  - `--selftest-gui` (thread `15160`): **`62/62 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `G46`: `probeMs=513 OK`, `G47`: `indexed=141`, `G48`: `scRows=77`, `G49`–`G55`: OK
+    - `G56 [v11.0 LocalAiDock EliteControls]`: `buttons=OK presets=OK unchk=OK`
+  - `--export-verify-samples out\verify_v11` + `python scripts\verify_exports.py out\verify_v11`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v11`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` and `13_slant_panels_gradient_action.png` visually audited clean.
