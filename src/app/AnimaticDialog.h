@@ -9,6 +9,9 @@
 #include <QString>
 
 class Panel3DManager;
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -55,6 +58,25 @@ public:
         int widthPx = 960,
         int heightPx = 540,
         QString *errorOut = nullptr);
+    static bool exportAnimatedGif(
+        const ProjectDocument &doc,
+        Panel3DManager *panel3DManager,
+        const QList<AnimaticClip> &clips,
+        const QString &gifFilePath,
+        int fps = 10,
+        int widthPx = 640,
+        int heightPx = 360,
+        int *outFrameCount = nullptr,
+        QString *errorOut = nullptr);
+    static bool exportMp4ViaFfmpeg(
+        const ProjectDocument &doc,
+        Panel3DManager *panel3DManager,
+        const QList<AnimaticClip> &clips,
+        const QString &mp4FilePath,
+        int fps = 12,
+        int widthPx = 960,
+        int heightPx = 540,
+        QString *errorOut = nullptr);
 
 private Q_SLOTS:
     void handlePlayPause();
@@ -63,9 +85,17 @@ private Q_SLOTS:
     void handleClipSelected(int row);
     void handleDurationChanged(int ms);
     void handleExportSequence();
+    void handleExportGif();
+    void handleExportMp4();
+    void handleMoveClipUp();
+    void handleMoveClipDown();
+    void handleClipMotionChanged();
 
 private:
     void refreshCurrentFrame();
+    void rebuildClipList();
+    QSize selectedExportSize() const;
+    int selectedExportFps() const;
     int totalDurationMs() const;
 
     ProjectDocument m_doc;
@@ -80,6 +110,13 @@ private:
     QSlider *m_scrubSlider = nullptr;
     QPushButton *m_playBtn = nullptr;
     QPushButton *m_exportBtn = nullptr;
+    QPushButton *m_exportGifBtn = nullptr;
+    QPushButton *m_exportMp4Btn = nullptr;
     QListWidget *m_clipList = nullptr;
     QSpinBox *m_durationSpin = nullptr;
+    QDoubleSpinBox *m_zoomStartSpin = nullptr;
+    QDoubleSpinBox *m_zoomEndSpin = nullptr;
+    QCheckBox *m_easeCheck = nullptr;
+    QComboBox *m_fpsCombo = nullptr;
+    QComboBox *m_resCombo = nullptr;
 };

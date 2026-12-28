@@ -149,602 +149,13 @@
 #include <functional>
 #include <thread>
 
-int runCaptureShowcase(const QString &outDir, const QString &optionalVrmPath)
+#ifdef _MSC_VER
+#pragma optimize("", off)
+#endif
+
+static void captureShowcasePart2(MainWindow &win, Panel3DManager *mgr, const QString &outDir)
 {
-    QDir().mkpath(outDir);
-    MainWindow win;
-    win.setSkipPersistOnCloseForDemo(true);
-    win.loadStarterShowcaseForDemo(optionalVrmPath);
-    win.resize(1600, 960);
-    win.show();
-    for (int i = 0; i < 4; ++i) {
-        QApplication::processEvents();
-    }
-
-    /* 01: Single Page Workstation */
-    win.setViewModeForDemo(0);
-    for (int i = 0; i < 4; ++i) QApplication::processEvents();
-    const QImage shotSingle = win.grab().toImage();
-    Render3D::WicImageCodec::savePng(shotSingle, outDir + QStringLiteral("/01_main_window_single.png"));
-
-    /* 02: 2-Page Spread View */
-    win.setViewModeForDemo(1);
-    for (int i = 0; i < 4; ++i) QApplication::processEvents();
-    const QImage shotSpread = win.grab().toImage();
-    Render3D::WicImageCodec::savePng(shotSpread, outDir + QStringLiteral("/02_main_window_spread.png"));
-
-    /* 03: Chapter Storyboard Wall View */
-    win.setViewModeForDemo(2);
-    for (int i = 0; i < 4; ++i) QApplication::processEvents();
-    const QImage shotStoryboard = win.grab().toImage();
-    Render3D::WicImageCodec::savePng(shotStoryboard, outDir + QStringLiteral("/03_main_window_storyboard.png"));
-
-    /* 04: Real 800px Webtoon Vertical Slice */
-    const WebtoonExportResult wt = WebtoonExporter::exportVerticalStrip(win.session(), win.panel3DManager(), outDir);
-    if (wt.success && !wt.writtenFiles.isEmpty()) {
-        QFile::remove(outDir + QStringLiteral("/04_webtoon_slice_001.jpg"));
-        QFile::copy(wt.writtenFiles.first(), outDir + QStringLiteral("/04_webtoon_slice_001.jpg"));
-    }
-
-    /* 05: High-DPI 3D Prop + Character Showcase (Sculpted Ronin Anime Hero + Right-Hand Socketed Katana + Torii + Lantern) */
-    if (win.panel3DManager()) {
-        PanelScene3D sc05;
-        sc05.enabled = true;
-        sc05.renderState = PanelRenderState::Live;
-        Panel3DCharacter ch05;
-        ch05.id = QStringLiteral("ronin-05");
-        ch05.vrmFilePath = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
-            ? optionalVrmPath : QStringLiteral("builtin://anime/ronin");
-        ch05.posePreset = QStringLiteral("Katana Draw");
-        ch05.handPoseRight = QStringLiteral("Sword Grip");
-        ch05.yawDeg = 14.0;
-        sc05.characters = {ch05};
-
-        StagePropItem pKat;
-        pKat.id = QStringLiteral("kat-05");
-        pKat.propKey = QStringLiteral("katana");
-        pKat.characterId = ch05.id;
-        pKat.socketBone = QStringLiteral("rightHand");
-        pKat.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
-        StagePropItem pTorii;
-        pTorii.id = QStringLiteral("torii-05");
-        pTorii.propKey = QStringLiteral("torii_gate");
-        pTorii.socketBone = QStringLiteral("floor");
-        pTorii.worldPos = QVector3D(0.0f, 0.0f, -0.95f);
-        StagePropItem pLantern;
-        pLantern.id = QStringLiteral("lantern-05");
-        pLantern.propKey = QStringLiteral("shrine_lantern");
-        pLantern.socketBone = QStringLiteral("floor");
-        pLantern.worldPos = QVector3D(-0.92f, 0.0f, -0.52f);
-        sc05.props = {pKat, pTorii, pLantern};
-
-        sc05.camera.preset = QStringLiteral("Three-Quarter");
-        sc05.camera.distance = 2.55;
-        sc05.camera.yawDeg = 18.0;
-        sc05.camera.pitchDeg = 4.0;
-        sc05.lt.styleMode = 0; // Manga Screentone
-        sc05.lt.speedlinesMode = 1;
-        sc05.lt.speedlinesStrength = 0.65;
-        sc05.lt.backdropMode = 1;
-        const auto propOut = win.panel3DManager()->renderPanelScene(sc05, 960, 720, false);
-        if (propOut.success && !propOut.compositePreview.isNull()) {
-            Render3D::WicImageCodec::savePng(propOut.compositePreview, outDir + QStringLiteral("/05_3d_prop_stage.png"));
-        }
-    }
-
-    /* 06: 2x2 Dark-Theme Asset Library Gallery Showcase (Templates / Screentones / Cast / SFX) */
-    {
-        PanelTemplateLibrary tplLib;
-        tplLib.load();
-        ScreentoneLibrary toneLib;
-        toneLib.load();
-        CastLibrary castLib;
-        castLib.load();
-        SfxLibrary sfxLib;
-        sfxLib.load();
-
-        PanelTemplateDialog tplDlg(&tplLib, &win);
-        ScreentoneDialog toneDlg(&toneLib, &win);
-        CastDialog castDlg(&castLib, &win);
-        SfxDialog sfxDlg(&sfxLib, &win);
-
-        const auto grabDialog = [](QWidget &dlg) -> QImage {
-            dlg.resize(636, 404);
-            dlg.show();
-            for (int i = 0; i < 3; ++i) QApplication::processEvents();
-            const QImage shot = dlg.grab().toImage();
-            dlg.close();
-            return shot;
-        };
-
-        const QImage imgs[4] = {
-            grabDialog(tplDlg),
-            grabDialog(toneDlg),
-            grabDialog(castDlg),
-            grabDialog(sfxDlg)
-        };
-        const QString titles[4] = {
-            QStringLiteral("PANEL TEMPLATES LIBRARY"),
-            QStringLiteral("SCREENTONE LIBRARY (12+ PATTERNS)"),
-            QStringLiteral("CAST LIBRARY (OBSIDIAN PORTRAITS)"),
-            QStringLiteral("VECTOR MANGA SFX LIBRARY")
-        };
-
-        QImage gallery(1320, 880, QImage::Format_RGBA8888);
-        gallery.fill(QColor(QStringLiteral("#0d1016")));
-        QPainter gp(&gallery);
-        gp.setRenderHint(QPainter::Antialiasing, true);
-        QFont hdrFont = gp.font();
-        hdrFont.setPointSize(9);
-        hdrFont.setBold(true);
-        gp.setFont(hdrFont);
-
-        for (int i = 0; i < 4; ++i) {
-            const int col = i % 2;
-            const int row = i / 2;
-            const int x = 16 + col * 652;
-            const int y = 16 + row * 432;
-            gp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
-            gp.setBrush(QColor(QStringLiteral("#151922")));
-            gp.drawRoundedRect(x, y, 640, 420, 6, 6);
-            gp.setPen(Qt::NoPen);
-            gp.setBrush(QColor(QStringLiteral("#dc3d34")));
-            gp.drawEllipse(QPointF(x + 14, y + 12), 4.0, 4.0);
-            gp.setPen(QColor(QStringLiteral("#dfe4ee")));
-            gp.drawText(QRect(x + 24, y + 3, 600, 18), Qt::AlignLeft | Qt::AlignVCenter, titles[i]);
-            if (!imgs[i].isNull()) {
-                gp.drawImage(QRect(x + 2, y + 22, 636, 396), imgs[i]);
-            }
-        }
-        gp.end();
-        Render3D::WicImageCodec::savePng(gallery, outDir + QStringLiteral("/06_asset_gallery_showcase.png"));
-    }
-
-    /* 07: Local AI Story Director Generated 3D Manga Page */
-    {
-        const QString leadVrm = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
-            ? optionalVrmPath
-            : QStringLiteral("builtin://anime/shonen_hero");
-        const CrowAi::StoryDirectionResult dirRes = CrowAi::LocalStoryDirector::directMangaPage(
-            QStringLiteral("Hero stands on the school rooftop facing the rival with a katana at sunset. \"We finish this now!\" Lightning slash clashes beneath the sky."),
-            QString(),
-            leadVrm,
-            QStringLiteral("builtin://anime/cyber_rival"),
-            0);
-        if (dirRes.success) {
-            QImage aiPageImg(960, 1360, QImage::Format_RGBA8888);
-            aiPageImg.fill(Qt::white);
-            QPainter ap(&aiPageImg);
-            ap.setRenderHint(QPainter::Antialiasing, true);
-            PageRenderOptions popts;
-            popts.panel3DManager = win.panel3DManager();
-            popts.forExport = true;
-            popts.burnText = true;
-            popts.showGuidesAndMeta = false;
-            PageRenderer::renderPage(ap, dirRes.generatedPage, aiPageImg.rect(), popts);
-            ap.end();
-            Render3D::WicImageCodec::savePng(aiPageImg, outDir + QStringLiteral("/07_ai_story_director_page.png"));
-        }
-    }
-
-    /* 08: Real ONNX Neural MangaColorizationV2 + Real-ESRGAN 4x Super-Res Showcase */
-    {
-        Render3D::D3D11Context aiCtx;
-        Render3D::LtMangaRenderer aiRend;
-        if (aiCtx.init(false) && aiRend.initialize(&aiCtx)) {
-            const auto *heroMdl = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
-                ? win.panel3DManager()->loadOrGetModel(optionalVrmPath)
-                : win.panel3DManager()->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
-            Render3D::PosedCharacterInstance inst;
-            inst.model = heroMdl;
-            inst.posePreset = QStringLiteral("Hero Confident");
-            Render3D::Camera3DParams bCam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Bust"));
-            bCam.yawDeg = 14.0f;
-            Render3D::LtRenderParams ltBw;
-            ltBw.width = 416;
-            ltBw.height = 512;
-            ltBw.styleMode = Render3D::LtStyleMode::MangaScreentone;
-            ltBw.backdropMode = 1;
-            const auto bwOut = aiRend.renderScene({inst}, bCam, ltBw);
-            if (bwOut.success && !bwOut.compositePreview.isNull()) {
-                const CrowAi::NeuralImageResult colOut = CrowAi::OnnxAiEngine::colorizeMangaPanel(bwOut.compositePreview, true);
-                const QImage crop160 = bwOut.compositePreview.copy(128, 80, 160, 160);
-                const CrowAi::NeuralImageResult upOut = CrowAi::OnnxAiEngine::upscaleImage4x(crop160);
-
-                QImage board(1320, 580, QImage::Format_RGBA8888);
-                board.fill(QColor(QStringLiteral("#0d1016")));
-                QPainter bp(&board);
-                bp.setRenderHint(QPainter::Antialiasing, true);
-                QFont fTitle = bp.font();
-                fTitle.setPointSize(9);
-                fTitle.setBold(true);
-                bp.setFont(fTitle);
-
-                const QImage colImg = colOut.success ? colOut.outputImage : bwOut.compositePreview;
-                const QImage upImg = upOut.success ? upOut.outputImage : crop160;
-                const QImage cols[3] = {bwOut.compositePreview, colImg, upImg};
-                const QString hdrs[3] = {
-                    QStringLiteral("1. INPUT: B&W 3D MANGA LT RENDER"),
-                    QStringLiteral("2. ONNX MANGACOLORIZATION V2 (%1ms, IoU %2)")
-                        .arg(colOut.elapsedMs).arg(colOut.edgeIoU, 0, 'f', 2),
-                    QStringLiteral("3. ONNX REAL-ESRGAN 4X UPSCALE (%1x%2, %3ms)")
-                        .arg(upImg.width()).arg(upImg.height()).arg(upOut.elapsedMs)
-                };
-                for (int i = 0; i < 3; ++i) {
-                    const int x = 18 + i * 432;
-                    bp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
-                    bp.setBrush(QColor(QStringLiteral("#151922")));
-                    bp.drawRoundedRect(x, 18, 418, 544, 6, 6);
-                    bp.setPen(QColor(QStringLiteral("#eef1f6")));
-                    bp.drawText(QRect(x + 12, 24, 394, 24), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
-                    const QImage scaled = cols[i].scaled(398, 496, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    bp.drawImage(x + 10 + (398 - scaled.width()) / 2, 54 + (496 - scaled.height()) / 2, scaled);
-                }
-                bp.end();
-                Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/08_ai_neural_colorize_upscale.png"));
-            }
-        }
-    }
-
-    /* 09: Real ONNX MoveNet Thunder + KalidoPoseSolver Photo-to-3D-Pose VRM Showcase */
-    {
-        Render3D::D3D11Context pkCtx;
-        Render3D::LtMangaRenderer pkRend;
-        if (pkCtx.init(false) && pkRend.initialize(&pkCtx)) {
-            const auto *heroMdl = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
-                ? win.panel3DManager()->loadOrGetModel(optionalVrmPath)
-                : win.panel3DManager()->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
-            Render3D::PosedCharacterInstance refInst;
-            refInst.model = heroMdl;
-            refInst.posePreset = QStringLiteral("Action Punch");
-            Render3D::Camera3DParams cam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Full Body"));
-            Render3D::LtRenderParams ltColor;
-            ltColor.width = 420;
-            ltColor.height = 512;
-            ltColor.styleMode = Render3D::LtStyleMode::WebtoonColor;
-            const auto refOut = pkRend.renderScene({refInst}, cam, ltColor);
-
-            const CrowAi::PoseEstimationResult pEst = CrowAi::OnnxAiEngine::estimatePoseFromImage(refOut.compositePreview);
-            Render3D::PosedCharacterInstance solvedInst;
-            solvedInst.model = heroMdl;
-            solvedInst.posePreset = QStringLiteral("T-Pose");
-            for (const Panel3DBoneRotation &br : pEst.boneRotations) {
-                Render3D::PoseBoneRotation r;
-                r.boneName = br.boneName;
-                r.pitchDeg = static_cast<float>(br.pitchDeg);
-                r.yawDeg = static_cast<float>(br.yawDeg);
-                r.rollDeg = static_cast<float>(br.rollDeg);
-                solvedInst.boneOverrides.append(r);
-            }
-            ltColor.styleMode = Render3D::LtStyleMode::MangaScreentone;
-            ltColor.backdropMode = 3;
-            const auto solvedOut = pkRend.renderScene({solvedInst}, cam, ltColor);
-
-            QImage board(920, 580, QImage::Format_RGBA8888);
-            board.fill(QColor(QStringLiteral("#0d1016")));
-            QPainter bp(&board);
-            bp.setRenderHint(QPainter::Antialiasing, true);
-            QFont fTitle = bp.font();
-            fTitle.setPointSize(9);
-            fTitle.setBold(true);
-            bp.setFont(fTitle);
-
-            const QImage leftImg = pEst.overlayImage.isNull() ? refOut.compositePreview : pEst.overlayImage;
-            const QImage rightImg = solvedOut.compositePreview;
-            const QImage imgs[2] = {leftImg, rightImg};
-            const QString hdrs[2] = {
-                QStringLiteral("1. MOVENET THUNDER 17-JOINT SKELETON (%1ms)").arg(pEst.elapsedMs),
-                QStringLiteral("2. KALIDOPOSESOLVER -> 3D VRM AVATAR (%1 BONES)").arg(pEst.boneRotations.size())
-            };
-            for (int i = 0; i < 2; ++i) {
-                const int x = 18 + i * 448;
-                bp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
-                bp.setBrush(QColor(QStringLiteral("#151922")));
-                bp.drawRoundedRect(x, 18, 434, 544, 6, 6);
-                bp.setPen(QColor(QStringLiteral("#eef1f6")));
-                bp.drawText(QRect(x + 12, 24, 410, 24), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
-                if (!imgs[i].isNull()) {
-                    bp.drawImage(x + 10, 52, imgs[i].scaled(414, 502, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                }
-            }
-            bp.end();
-            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/09_photo_to_3d_pose_vrm.png"));
-        }
-
-        /* 10. Wave 8 Showcase — 2-Point Perspective Ruler + Snapped Strokes + W3C JLREQ Tategumi Balloons */
-        Panel3DManager *mgr = win.panel3DManager();
-        if (mgr) {
-            mgr->ensureInitialized(false);
-        }
-        {
-            PageNode tPage;
-            tPage.id = QStringLiteral("wave8-tategumi-page");
-            tPage.title = QStringLiteral("Tokyo Rooftop Confrontation");
-            tPage.templateLabel = QStringLiteral("Tategumi & 2-Pt Perspective");
-            tPage.perspectiveRuler.enabled = true;
-            tPage.perspectiveRuler.pointCount = 2;
-            tPage.perspectiveRuler.horizonY = 0.40;
-            tPage.perspectiveRuler.vp1 = QPointF(0.08, 0.40);
-            tPage.perspectiveRuler.vp2 = QPointF(0.92, 0.40);
-
-            PanelNode p1;
-            p1.id = QStringLiteral("p-top");
-            p1.label = QStringLiteral("Panel 1");
-            p1.normalizedRect = QRectF(0.08, 0.06, 0.84, 0.40);
-            p1.scene3d.enabled = true;
-            p1.scene3d.renderState = PanelRenderState::Live;
-            p1.scene3d.camera.preset = QStringLiteral("Wide Establishing");
-            p1.scene3d.camera.distance = 2.65;
-            p1.scene3d.lt.backdropMode = 1;
-            Panel3DCharacter ch1;
-            ch1.id = QStringLiteral("hero-tate");
-            ch1.vrmFilePath = QStringLiteral("builtin://anime/ronin");
-            ch1.posePreset = QStringLiteral("Katana Draw");
-            ch1.handPoseRight = QStringLiteral("Sword Grip");
-            ch1.handPoseLeft = QStringLiteral("Open Palm");
-            p1.scene3d.characters.append(ch1);
-            StagePropItem katTate;
-            katTate.id = QStringLiteral("kat-tate");
-            katTate.propKey = QStringLiteral("katana");
-            katTate.characterId = ch1.id;
-            katTate.socketBone = QStringLiteral("rightHand");
-            katTate.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
-            p1.scene3d.props.append(katTate);
-
-            /* Add magnetic perspective-snapped rooftop parapet line cleanly along lower-left (never spearing hero!) */
-            int ax = -1;
-            const QPointF origA(0.09, 0.43);
-            const QPointF rawA(0.28, 0.415);
-            const QPointF snapA = PageCanvas::snapPointToPerspectiveRay(origA, rawA, tPage.perspectiveRuler, &ax);
-            StrokeNode st1;
-            st1.id = QStringLiteral("persp-snap-1");
-            st1.tool = QStringLiteral("Ink");
-            st1.color = QColor(QStringLiteral("#141210"));
-            st1.baseWidth = 2.4;
-            st1.points = {{origA, 1.0}, {snapA, 1.0}};
-            p1.strokes.append(st1);
-
-            SpeechBalloonNode vb1;
-            vb1.id = QStringLiteral("vb1");
-            vb1.text = QString::fromUtf8(u8"「第99話・[決着|けっちゃく]」\nここから先へは[行|い]かせない!!");
-            vb1.verticalText = true;
-            vb1.rubyEnabled = false;
-            vb1.rubyText.clear();
-            vb1.normalizedRect = QRectF(0.66, 0.08, 0.23, 0.32);
-            vb1.tailAnchor = QPointF(0.58, 0.24);
-            vb1.styleName = QStringLiteral("Dialogue oval");
-            p1.balloons.append(vb1);
-
-            PanelNode p2;
-            p2.id = QStringLiteral("p-bot");
-            p2.label = QStringLiteral("Panel 2");
-            p2.normalizedRect = QRectF(0.08, 0.49, 0.84, 0.44);
-            p2.scene3d.enabled = true;
-            p2.scene3d.renderState = PanelRenderState::Live;
-            p2.scene3d.camera.preset = QStringLiteral("Close-Up");
-            p2.scene3d.camera.yawDeg = -20.0;
-            p2.scene3d.camera.pitchDeg = 4.0;
-            p2.scene3d.camera.distance = 1.25;
-            p2.scene3d.lt.styleMode = 0;
-            p2.scene3d.lt.speedlinesMode = 1;
-            p2.scene3d.lt.speedlinesStrength = 0.78;
-            Panel3DCharacter ch2;
-            ch2.id = QStringLiteral("rival-tate");
-            ch2.vrmFilePath = QStringLiteral("builtin://anime/cyber_rival");
-            ch2.posePreset = QStringLiteral("Dramatic Guard");
-            ch2.expressionPreset = QStringLiteral("angry");
-            ch2.expressionWeight = 0.85;
-            ch2.posX = 0.16;
-            p2.scene3d.characters.append(ch2);
-            SpeechBalloonNode vb2;
-            vb2.id = QStringLiteral("vb2");
-            vb2.text = QString::fromUtf8(u8"勝負だ、カラス!?今夜の風は止まらない。");
-            vb2.verticalText = true;
-            vb2.normalizedRect = QRectF(0.11, 0.53, 0.25, 0.35);
-            vb2.tailAnchor = QPointF(0.42, 0.71);
-            vb2.styleName = QStringLiteral("SFX burst");
-            p2.balloons.append(vb2);
-
-            tPage.panels = {p1, p2};
-
-            QImage img(900, 1260, QImage::Format_RGBA8888);
-            img.fill(Qt::white);
-            QPainter tp(&img);
-            tp.setRenderHint(QPainter::Antialiasing, true);
-            const QRectF pr(35.0, 35.0, 830.0, 1190.0);
-            PageRenderOptions ro;
-            ro.forExport = false;
-            ro.burnText = true;
-            ro.showGuidesAndMeta = false;
-            ro.panel3DManager = mgr;
-            PageRenderer::renderPage(tp, tPage, pr, ro);
-
-            /* Overlay crisp 2-Point Perspective Ruler cyan/violet guide rays */
-            auto toPx = [&pr](const QPointF &n) {
-                return QPointF(pr.left() + n.x() * pr.width(), pr.top() + n.y() * pr.height());
-            };
-            const qreal hy = pr.top() + tPage.perspectiveRuler.horizonY * pr.height();
-            tp.setPen(QPen(QColor(56, 189, 248, 220), 1.8, Qt::DashDotLine));
-            tp.drawLine(QPointF(pr.left(), hy), QPointF(pr.right(), hy));
-            for (const auto &vpPair : {std::pair{tPage.perspectiveRuler.vp1, QColor("#22d3ee")}, std::pair{tPage.perspectiveRuler.vp2, QColor("#a855f7")}}) {
-                const QPointF vp = toPx(vpPair.first);
-                QColor rc = vpPair.second;
-                rc.setAlpha(95);
-                tp.setPen(QPen(rc, 1.2));
-                for (int k = 0; k < 14; ++k) {
-                    const qreal ang = (2.0 * M_PI * k) / 14.0;
-                    tp.drawLine(vp, QPointF(vp.x() + 1400.0 * std::cos(ang), vp.y() + 1400.0 * std::sin(ang)));
-                }
-                tp.setPen(QPen(QColor("#0f131b"), 2.0));
-                tp.setBrush(vpPair.second);
-                tp.drawEllipse(vp, 9.0, 9.0);
-            }
-            tp.end();
-            Render3D::WicImageCodec::savePng(img, outDir + QStringLiteral("/10_tategumi_perspective_page.png"));
-        }
-
-        /* 11. Wave 8 Showcase — SpringBone Verlet Wind Physics & Hand Grips (3-Panel Comparison) */
-        Render3D::D3D11Context windCtx;
-        Render3D::LtMangaRenderer windRend;
-        if (mgr && windCtx.init(false) && windRend.initialize(&windCtx)) {
-            const Render3D::VrmModel *heroMdl = mgr->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
-            Render3D::Camera3DParams cam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Three-Quarter"));
-            cam.yawDeg = -62.0f; // Side-3/4 view so HeroScarf wind sweep & torso silhouette are ultra clear!
-            cam.distance = 2.05f;
-            Render3D::LtRenderParams lt;
-            lt.width = 410;
-            lt.height = 510;
-            lt.styleMode = Render3D::LtStyleMode::WebtoonColor;
-            lt.backdropMode = 1;
-
-            Render3D::PosedCharacterInstance calm;
-            calm.model = heroMdl;
-            calm.posePreset = QStringLiteral("Hero Confident");
-            calm.handPoseLeft = QStringLiteral("Open Palm");
-            calm.windEnabled = false;
-
-            Render3D::PosedCharacterInstance eastWind = calm;
-            eastWind.posePreset = QStringLiteral("Katana Draw");
-            eastWind.handPoseRight = QStringLiteral("Sword Grip");
-            eastWind.windEnabled = true;
-            eastWind.windStrength = 0.95f;
-            eastWind.windAzimuthDeg = 180.0f; // Sweeps back & upward dramatizing action!
-
-            Render3D::PosedCharacterInstance galeWind = calm;
-            galeWind.posePreset = QStringLiteral("Action Punch");
-            galeWind.handPoseRight = QStringLiteral("Dramatic Claw");
-            galeWind.windEnabled = true;
-            galeWind.windStrength = 1.0f;
-            galeWind.windAzimuthDeg = 35.0f;
-            galeWind.windGustPhase = 1.2f;
-
-            const auto o1 = windRend.renderScene({calm}, cam, lt);
-            const auto o2 = windRend.renderScene({eastWind}, cam, lt);
-            const auto o3 = windRend.renderScene({galeWind}, cam, lt);
-
-            QImage board(1300, 580, QImage::Format_RGBA8888);
-            board.fill(QColor(QStringLiteral("#0d1016")));
-            QPainter bp(&board);
-            bp.setRenderHint(QPainter::Antialiasing, true);
-            QFont fTitle = bp.font();
-            fTitle.setPointSize(9);
-            fTitle.setBold(true);
-            bp.setFont(fTitle);
-            const QImage panels[3] = {o1.compositePreview, o2.compositePreview, o3.compositePreview};
-            const QString titles[3] = {
-                QStringLiteral("1. CALM REST + OPEN PALM (0% WIND)"),
-                QStringLiteral("2. KATANA DRAW + SWORD GRIP (95% TAILWIND)"),
-                QStringLiteral("3. ACTION CLAW + 100% GUSTY CROSSWIND")
-            };
-            for (int i = 0; i < 3; ++i) {
-                const int x = 16 + i * 428;
-                bp.setPen(QPen(QColor(QStringLiteral("#262c3a")), 1.5));
-                bp.setBrush(QColor(QStringLiteral("#151922")));
-                bp.drawRoundedRect(QRect(x, 16, 414, 548), 8.0, 8.0);
-                bp.setPen(QColor(QStringLiteral("#eef1f6")));
-                bp.drawText(QRect(x + 12, 24, 390, 22), Qt::AlignLeft | Qt::AlignVCenter, titles[i]);
-                if (!panels[i].isNull()) {
-                    bp.drawImage(x + 12, 52, panels[i].scaled(390, 496, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                }
-            }
-            bp.end();
-            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/11_springbone_wind_handposes.png"));
-        }
-
-        /* 12. Wave 8 Showcase — Live Smartphone Webtoon Pacing Simulator */
-        {
-            WebtoonPreviewDialog phoneDlg(win.session(), mgr, &win);
-            phoneDlg.show();
-            for (int i = 0; i < 3; ++i) QApplication::processEvents();
-            const QImage shot = phoneDlg.grab().toImage();
-            phoneDlg.close();
-            if (!shot.isNull()) {
-                Render3D::WicImageCodec::savePng(shot, outDir + QStringLiteral("/12_webtoon_phone_simulator.png"));
-            }
-        }
-
-        /* 13. Wave 9 Showcase — Action Slant-Split Polygonal Panels + Directional Gradient + Solid Fill */
-        {
-            StudioSession s;
-            s.loadCrowStudioStarterChapter();
-            s.selectPanel(0);
-            s.slantSplitActivePanel(0.08);
-            s.selectPanel(0);
-            s.addGradientToActivePanel(QPointF(0.0, 0.0), QPointF(0.0, 1.0), QColor(QStringLiteral("#dc3d34")));
-            s.selectPanel(1);
-            s.addGradientToActivePanel(QPointF(1.0, 0.0), QPointF(0.0, 0.8), QColor(QStringLiteral("#1d4ed8")));
-            QImage sImg(900, 1260, QImage::Format_RGBA8888);
-            sImg.fill(Qt::white);
-            QPainter sp(&sImg);
-            sp.setRenderHint(QPainter::Antialiasing, true);
-            PageRenderOptions ro;
-            ro.forExport = true;
-            ro.burnText = true;
-            ro.panel3DManager = mgr;
-            ro.screentoneLibrary = win.session() ? win.session()->screentoneLibrary() : nullptr;
-            ro.balloonStyleLibrary = win.session() ? win.session()->balloonStyleLibrary() : nullptr;
-            ro.textStyleLibrary = win.session() ? win.session()->textStyleLibrary() : nullptr;
-            PageRenderer::renderPage(sp, *s.activePage(), QRectF(35.0, 35.0, 830.0, 1190.0), ro);
-            sp.end();
-            Render3D::WicImageCodec::savePng(sImg, outDir + QStringLiteral("/13_slant_panels_gradient_action.png"));
-        }
-
-        /* 14. Wave 9 Showcase — Navigator Minimap Dock & Floating Reference Image Window */
-        {
-            NavigatorDock *nav = win.findChild<NavigatorDock *>(QStringLiteral("navigatorDock"));
-            ReferenceWindow refWin(win.session(), mgr, &win);
-            if (mgr && win.session() && win.session()->activePanel()) {
-                const auto refOut = mgr->renderPanelScene(win.session()->activePanel()->scene3d, 360, 420, false);
-                if (refOut.success) {
-                    refWin.loadReferenceImage(refOut.compositePreview);
-                }
-            }
-            refWin.grayscaleValueCheck()->setChecked(true);
-            refWin.resize(360, 440);
-            refWin.show();
-            for (int i = 0; i < 3; ++i) QApplication::processEvents();
-            const QImage refShot = refWin.grab().toImage();
-            refWin.close();
-
-            QImage navShot;
-            if (nav) {
-                nav->raise();
-                nav->resize(360, 260);
-                for (int i = 0; i < 2; ++i) QApplication::processEvents();
-                navShot = nav->grab().toImage();
-            }
-
-            QImage board(840, 520, QImage::Format_RGBA8888);
-            board.fill(QColor(QStringLiteral("#0d1016")));
-            QPainter bp(&board);
-            bp.setRenderHint(QPainter::Antialiasing, true);
-            QFont fTitle = bp.font();
-            fTitle.setPointSize(9);
-            fTitle.setBold(true);
-            bp.setFont(fTitle);
-            const QImage cards[2] = {navShot, refShot};
-            const QString hdrs[2] = {
-                QStringLiteral("1. LIVE NAVIGATOR MINIMAP DOCK (CLICK-PAN & ZOOM)"),
-                QStringLiteral("2. ALWAYS-ON-TOP REFERENCE WINDOW (VALUE CHECK ON)")
-            };
-            for (int i = 0; i < 2; ++i) {
-                const int x = 16 + i * 408;
-                bp.setPen(QPen(QColor(QStringLiteral("#262c3a")), 1.5));
-                bp.setBrush(QColor(QStringLiteral("#151922")));
-                bp.drawRoundedRect(QRect(x, 16, 396, 488), 8.0, 8.0);
-                bp.setPen(QColor(QStringLiteral("#eef1f6")));
-                bp.drawText(QRect(x + 12, 24, 372, 22), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
-                if (!cards[i].isNull()) {
-                    const QImage scaled = cards[i].scaled(372, 438, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    bp.drawImage(x + 12 + (372 - scaled.width()) / 2, 54 + (438 - scaled.height()) / 2, scaled);
-                }
-            }
-            bp.end();
-            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/14_navigator_reference_workspace.png"));
-        }
-
-        /* 15. Wave 21 Showcase — Crow Character Forge v3.0 Cast (7 Presets: Face Close-Up / Bust Color / Bust Manga LT) */
-        if (mgr) {
+    Q_UNUSED(win);
             const QStringList castPresets = Render3D::AnimeCharacterBuilder::presetNames();
             const int cellW = 240;
             const int cellH = 290;
@@ -1424,6 +835,10 @@ int runCaptureShowcase(const QString &outDir, const QString &optionalVrmPath)
                 Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/22_v4_jolt_wholebody_importer.png"));
             }
 
+}
+
+static void captureShowcasePart3(MainWindow &win, Panel3DManager *mgr, const QString &outDir)
+{
             /* 23. Wave 33 Showcase — Flagship 8-Page / 30-Panel Autonomous Issue + Clean-Room vs Local Finish vs DirectML Colorizer */
             {
                 CrowAi::ChapterGenerationSpec chSpec;
@@ -2264,8 +1679,6 @@ int runCaptureShowcase(const QString &outDir, const QString &optionalVrmPath)
                 bp.end();
                 Render3D::WicImageCodec::savePng(board29, outDir + QStringLiteral("/29_v6_cinematic_sets_directml_flagship.png"));
             }
-        }
-
         /* 16. Wave 20 Showcase — Elite Flagship Dialogs Collage (Compliance Report / Reader Preview / Animatic / AI Dock) */
         {
             const CleanRoomCertificate cert16 = CompliancePreflight::auditDocument(win.session()->document(), TargetPlatform::WebtoonCanvas);
@@ -2355,9 +1768,614 @@ int runCaptureShowcase(const QString &outDir, const QString &optionalVrmPath)
             bp16.end();
             Render3D::WicImageCodec::savePng(board16, outDir + QStringLiteral("/16_elite_dialogs_showcase.png"));
         }
+}
+
+int runCaptureShowcase(const QString &outDir, const QString &optionalVrmPath)
+{
+    QDir().mkpath(outDir);
+    MainWindow win;
+    win.setSkipPersistOnCloseForDemo(true);
+    win.loadStarterShowcaseForDemo(optionalVrmPath);
+    win.resize(1600, 960);
+    win.show();
+    for (int i = 0; i < 4; ++i) {
+        QApplication::processEvents();
+    }
+
+    /* 01: Single Page Workstation */
+    win.setViewModeForDemo(0);
+    for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    const QImage shotSingle = win.grab().toImage();
+    Render3D::WicImageCodec::savePng(shotSingle, outDir + QStringLiteral("/01_main_window_single.png"));
+
+    /* 02: 2-Page Spread View */
+    win.setViewModeForDemo(1);
+    for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    const QImage shotSpread = win.grab().toImage();
+    Render3D::WicImageCodec::savePng(shotSpread, outDir + QStringLiteral("/02_main_window_spread.png"));
+
+    /* 03: Chapter Storyboard Wall View */
+    win.setViewModeForDemo(2);
+    for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    const QImage shotStoryboard = win.grab().toImage();
+    Render3D::WicImageCodec::savePng(shotStoryboard, outDir + QStringLiteral("/03_main_window_storyboard.png"));
+
+    /* 04: Real 800px Webtoon Vertical Slice */
+    const WebtoonExportResult wt = WebtoonExporter::exportVerticalStrip(win.session(), win.panel3DManager(), outDir);
+    if (wt.success && !wt.writtenFiles.isEmpty()) {
+        QFile::remove(outDir + QStringLiteral("/04_webtoon_slice_001.jpg"));
+        QFile::copy(wt.writtenFiles.first(), outDir + QStringLiteral("/04_webtoon_slice_001.jpg"));
+    }
+
+    /* 05: High-DPI 3D Prop + Character Showcase (Sculpted Ronin Anime Hero + Right-Hand Socketed Katana + Torii + Lantern) */
+    if (win.panel3DManager()) {
+        PanelScene3D sc05;
+        sc05.enabled = true;
+        sc05.renderState = PanelRenderState::Live;
+        Panel3DCharacter ch05;
+        ch05.id = QStringLiteral("ronin-05");
+        ch05.vrmFilePath = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
+            ? optionalVrmPath : QStringLiteral("builtin://anime/ronin");
+        ch05.posePreset = QStringLiteral("Katana Draw");
+        ch05.handPoseRight = QStringLiteral("Sword Grip");
+        ch05.yawDeg = 14.0;
+        sc05.characters = {ch05};
+
+        StagePropItem pKat;
+        pKat.id = QStringLiteral("kat-05");
+        pKat.propKey = QStringLiteral("katana");
+        pKat.characterId = ch05.id;
+        pKat.socketBone = QStringLiteral("rightHand");
+        pKat.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
+        StagePropItem pTorii;
+        pTorii.id = QStringLiteral("torii-05");
+        pTorii.propKey = QStringLiteral("torii_gate");
+        pTorii.socketBone = QStringLiteral("floor");
+        pTorii.worldPos = QVector3D(0.0f, 0.0f, -0.95f);
+        StagePropItem pLantern;
+        pLantern.id = QStringLiteral("lantern-05");
+        pLantern.propKey = QStringLiteral("shrine_lantern");
+        pLantern.socketBone = QStringLiteral("floor");
+        pLantern.worldPos = QVector3D(-0.92f, 0.0f, -0.52f);
+        sc05.props = {pKat, pTorii, pLantern};
+
+        sc05.camera.preset = QStringLiteral("Three-Quarter");
+        sc05.camera.distance = 2.55;
+        sc05.camera.yawDeg = 18.0;
+        sc05.camera.pitchDeg = 4.0;
+        sc05.lt.styleMode = 0; // Manga Screentone
+        sc05.lt.speedlinesMode = 1;
+        sc05.lt.speedlinesStrength = 0.65;
+        sc05.lt.backdropMode = 1;
+        const auto propOut = win.panel3DManager()->renderPanelScene(sc05, 960, 720, false);
+        if (propOut.success && !propOut.compositePreview.isNull()) {
+            Render3D::WicImageCodec::savePng(propOut.compositePreview, outDir + QStringLiteral("/05_3d_prop_stage.png"));
+        }
+    }
+
+    /* 06: 2x2 Dark-Theme Asset Library Gallery Showcase (Templates / Screentones / Cast / SFX) */
+    {
+        PanelTemplateLibrary tplLib;
+        tplLib.load();
+        ScreentoneLibrary toneLib;
+        toneLib.load();
+        CastLibrary castLib;
+        castLib.load();
+        SfxLibrary sfxLib;
+        sfxLib.load();
+
+        PanelTemplateDialog tplDlg(&tplLib, &win);
+        ScreentoneDialog toneDlg(&toneLib, &win);
+        CastDialog castDlg(&castLib, &win);
+        SfxDialog sfxDlg(&sfxLib, &win);
+
+        const auto grabDialog = [](QWidget &dlg) -> QImage {
+            dlg.resize(636, 404);
+            dlg.show();
+            for (int i = 0; i < 3; ++i) QApplication::processEvents();
+            const QImage shot = dlg.grab().toImage();
+            dlg.close();
+            return shot;
+        };
+
+        const QImage imgs[4] = {
+            grabDialog(tplDlg),
+            grabDialog(toneDlg),
+            grabDialog(castDlg),
+            grabDialog(sfxDlg)
+        };
+        const QString titles[4] = {
+            QStringLiteral("PANEL TEMPLATES LIBRARY"),
+            QStringLiteral("SCREENTONE LIBRARY (12+ PATTERNS)"),
+            QStringLiteral("CAST LIBRARY (OBSIDIAN PORTRAITS)"),
+            QStringLiteral("VECTOR MANGA SFX LIBRARY")
+        };
+
+        QImage gallery(1320, 880, QImage::Format_RGBA8888);
+        gallery.fill(QColor(QStringLiteral("#0d1016")));
+        QPainter gp(&gallery);
+        gp.setRenderHint(QPainter::Antialiasing, true);
+        QFont hdrFont = gp.font();
+        hdrFont.setPointSize(9);
+        hdrFont.setBold(true);
+        gp.setFont(hdrFont);
+
+        for (int i = 0; i < 4; ++i) {
+            const int col = i % 2;
+            const int row = i / 2;
+            const int x = 16 + col * 652;
+            const int y = 16 + row * 432;
+            gp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
+            gp.setBrush(QColor(QStringLiteral("#151922")));
+            gp.drawRoundedRect(x, y, 640, 420, 6, 6);
+            gp.setPen(Qt::NoPen);
+            gp.setBrush(QColor(QStringLiteral("#dc3d34")));
+            gp.drawEllipse(QPointF(x + 14, y + 12), 4.0, 4.0);
+            gp.setPen(QColor(QStringLiteral("#dfe4ee")));
+            gp.drawText(QRect(x + 24, y + 3, 600, 18), Qt::AlignLeft | Qt::AlignVCenter, titles[i]);
+            if (!imgs[i].isNull()) {
+                gp.drawImage(QRect(x + 2, y + 22, 636, 396), imgs[i]);
+            }
+        }
+        gp.end();
+        Render3D::WicImageCodec::savePng(gallery, outDir + QStringLiteral("/06_asset_gallery_showcase.png"));
+    }
+
+    /* 07: Local AI Story Director Generated 3D Manga Page */
+    {
+        const QString leadVrm = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
+            ? optionalVrmPath
+            : QStringLiteral("builtin://anime/shonen_hero");
+        const CrowAi::StoryDirectionResult dirRes = CrowAi::LocalStoryDirector::directMangaPage(
+            QStringLiteral("Hero stands on the school rooftop facing the rival with a katana at sunset. \"We finish this now!\" Lightning slash clashes beneath the sky."),
+            QString(),
+            leadVrm,
+            QStringLiteral("builtin://anime/cyber_rival"),
+            0);
+        if (dirRes.success) {
+            QImage aiPageImg(960, 1360, QImage::Format_RGBA8888);
+            aiPageImg.fill(Qt::white);
+            QPainter ap(&aiPageImg);
+            ap.setRenderHint(QPainter::Antialiasing, true);
+            PageRenderOptions popts;
+            popts.panel3DManager = win.panel3DManager();
+            popts.forExport = true;
+            popts.burnText = true;
+            popts.showGuidesAndMeta = false;
+            PageRenderer::renderPage(ap, dirRes.generatedPage, aiPageImg.rect(), popts);
+            ap.end();
+            Render3D::WicImageCodec::savePng(aiPageImg, outDir + QStringLiteral("/07_ai_story_director_page.png"));
+        }
+    }
+
+    /* 08: Real ONNX Neural MangaColorizationV2 + Real-ESRGAN 4x Super-Res Showcase */
+    {
+        Render3D::D3D11Context aiCtx;
+        Render3D::LtMangaRenderer aiRend;
+        if (aiCtx.init(false) && aiRend.initialize(&aiCtx)) {
+            const auto *heroMdl = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
+                ? win.panel3DManager()->loadOrGetModel(optionalVrmPath)
+                : win.panel3DManager()->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
+            Render3D::PosedCharacterInstance inst;
+            inst.model = heroMdl;
+            inst.posePreset = QStringLiteral("Hero Confident");
+            Render3D::Camera3DParams bCam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Bust"));
+            bCam.yawDeg = 14.0f;
+            Render3D::LtRenderParams ltBw;
+            ltBw.width = 416;
+            ltBw.height = 512;
+            ltBw.styleMode = Render3D::LtStyleMode::MangaScreentone;
+            ltBw.backdropMode = 1;
+            const auto bwOut = aiRend.renderScene({inst}, bCam, ltBw);
+            if (bwOut.success && !bwOut.compositePreview.isNull()) {
+                const CrowAi::NeuralImageResult colOut = CrowAi::OnnxAiEngine::colorizeMangaPanel(bwOut.compositePreview, true);
+                const QImage crop160 = bwOut.compositePreview.copy(128, 80, 160, 160);
+                const CrowAi::NeuralImageResult upOut = CrowAi::OnnxAiEngine::upscaleImage4x(crop160);
+
+                QImage board(1320, 580, QImage::Format_RGBA8888);
+                board.fill(QColor(QStringLiteral("#0d1016")));
+                QPainter bp(&board);
+                bp.setRenderHint(QPainter::Antialiasing, true);
+                QFont fTitle = bp.font();
+                fTitle.setPointSize(9);
+                fTitle.setBold(true);
+                bp.setFont(fTitle);
+
+                const QImage colImg = colOut.success ? colOut.outputImage : bwOut.compositePreview;
+                const QImage upImg = upOut.success ? upOut.outputImage : crop160;
+                const QImage cols[3] = {bwOut.compositePreview, colImg, upImg};
+                const QString hdrs[3] = {
+                    QStringLiteral("1. INPUT: B&W 3D MANGA LT RENDER"),
+                    QStringLiteral("2. ONNX MANGACOLORIZATION V2 (%1ms, IoU %2)")
+                        .arg(colOut.elapsedMs).arg(colOut.edgeIoU, 0, 'f', 2),
+                    QStringLiteral("3. ONNX REAL-ESRGAN 4X UPSCALE (%1x%2, %3ms)")
+                        .arg(upImg.width()).arg(upImg.height()).arg(upOut.elapsedMs)
+                };
+                for (int i = 0; i < 3; ++i) {
+                    const int x = 18 + i * 432;
+                    bp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
+                    bp.setBrush(QColor(QStringLiteral("#151922")));
+                    bp.drawRoundedRect(x, 18, 418, 544, 6, 6);
+                    bp.setPen(QColor(QStringLiteral("#eef1f6")));
+                    bp.drawText(QRect(x + 12, 24, 394, 24), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
+                    const QImage scaled = cols[i].scaled(398, 496, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    bp.drawImage(x + 10 + (398 - scaled.width()) / 2, 54 + (496 - scaled.height()) / 2, scaled);
+                }
+                bp.end();
+                Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/08_ai_neural_colorize_upscale.png"));
+            }
+        }
+    }
+
+    /* 09: Real ONNX MoveNet Thunder + KalidoPoseSolver Photo-to-3D-Pose VRM Showcase */
+    {
+        Render3D::D3D11Context pkCtx;
+        Render3D::LtMangaRenderer pkRend;
+        if (pkCtx.init(false) && pkRend.initialize(&pkCtx)) {
+            const auto *heroMdl = (!optionalVrmPath.isEmpty() && QFileInfo::exists(optionalVrmPath))
+                ? win.panel3DManager()->loadOrGetModel(optionalVrmPath)
+                : win.panel3DManager()->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
+            Render3D::PosedCharacterInstance refInst;
+            refInst.model = heroMdl;
+            refInst.posePreset = QStringLiteral("Action Punch");
+            Render3D::Camera3DParams cam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Full Body"));
+            Render3D::LtRenderParams ltColor;
+            ltColor.width = 420;
+            ltColor.height = 512;
+            ltColor.styleMode = Render3D::LtStyleMode::WebtoonColor;
+            const auto refOut = pkRend.renderScene({refInst}, cam, ltColor);
+
+            const CrowAi::PoseEstimationResult pEst = CrowAi::OnnxAiEngine::estimatePoseFromImage(refOut.compositePreview);
+            Render3D::PosedCharacterInstance solvedInst;
+            solvedInst.model = heroMdl;
+            solvedInst.posePreset = QStringLiteral("T-Pose");
+            for (const Panel3DBoneRotation &br : pEst.boneRotations) {
+                Render3D::PoseBoneRotation r;
+                r.boneName = br.boneName;
+                r.pitchDeg = static_cast<float>(br.pitchDeg);
+                r.yawDeg = static_cast<float>(br.yawDeg);
+                r.rollDeg = static_cast<float>(br.rollDeg);
+                solvedInst.boneOverrides.append(r);
+            }
+            ltColor.styleMode = Render3D::LtStyleMode::MangaScreentone;
+            ltColor.backdropMode = 3;
+            const auto solvedOut = pkRend.renderScene({solvedInst}, cam, ltColor);
+
+            QImage board(920, 580, QImage::Format_RGBA8888);
+            board.fill(QColor(QStringLiteral("#0d1016")));
+            QPainter bp(&board);
+            bp.setRenderHint(QPainter::Antialiasing, true);
+            QFont fTitle = bp.font();
+            fTitle.setPointSize(9);
+            fTitle.setBold(true);
+            bp.setFont(fTitle);
+
+            const QImage leftImg = pEst.overlayImage.isNull() ? refOut.compositePreview : pEst.overlayImage;
+            const QImage rightImg = solvedOut.compositePreview;
+            const QImage imgs[2] = {leftImg, rightImg};
+            const QString hdrs[2] = {
+                QStringLiteral("1. MOVENET THUNDER 17-JOINT SKELETON (%1ms)").arg(pEst.elapsedMs),
+                QStringLiteral("2. KALIDOPOSESOLVER -> 3D VRM AVATAR (%1 BONES)").arg(pEst.boneRotations.size())
+            };
+            for (int i = 0; i < 2; ++i) {
+                const int x = 18 + i * 448;
+                bp.setPen(QPen(QColor(QStringLiteral("#283040")), 1.0));
+                bp.setBrush(QColor(QStringLiteral("#151922")));
+                bp.drawRoundedRect(x, 18, 434, 544, 6, 6);
+                bp.setPen(QColor(QStringLiteral("#eef1f6")));
+                bp.drawText(QRect(x + 12, 24, 410, 24), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
+                if (!imgs[i].isNull()) {
+                    bp.drawImage(x + 10, 52, imgs[i].scaled(414, 502, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                }
+            }
+            bp.end();
+            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/09_photo_to_3d_pose_vrm.png"));
+        }
+
+        /* 10. Wave 8 Showcase — 2-Point Perspective Ruler + Snapped Strokes + W3C JLREQ Tategumi Balloons */
+        Panel3DManager *mgr = win.panel3DManager();
+        if (mgr) {
+            mgr->ensureInitialized(false);
+        }
+        {
+            PageNode tPage;
+            tPage.id = QStringLiteral("wave8-tategumi-page");
+            tPage.title = QStringLiteral("Tokyo Rooftop Confrontation");
+            tPage.templateLabel = QStringLiteral("Tategumi & 2-Pt Perspective");
+            tPage.perspectiveRuler.enabled = true;
+            tPage.perspectiveRuler.pointCount = 2;
+            tPage.perspectiveRuler.horizonY = 0.40;
+            tPage.perspectiveRuler.vp1 = QPointF(0.08, 0.40);
+            tPage.perspectiveRuler.vp2 = QPointF(0.92, 0.40);
+
+            PanelNode p1;
+            p1.id = QStringLiteral("p-top");
+            p1.label = QStringLiteral("Panel 1");
+            p1.normalizedRect = QRectF(0.08, 0.06, 0.84, 0.40);
+            p1.scene3d.enabled = true;
+            p1.scene3d.renderState = PanelRenderState::Live;
+            p1.scene3d.camera.preset = QStringLiteral("Wide Establishing");
+            p1.scene3d.camera.distance = 2.65;
+            p1.scene3d.lt.backdropMode = 1;
+            Panel3DCharacter ch1;
+            ch1.id = QStringLiteral("hero-tate");
+            ch1.vrmFilePath = QStringLiteral("builtin://anime/ronin");
+            ch1.posePreset = QStringLiteral("Katana Draw");
+            ch1.handPoseRight = QStringLiteral("Sword Grip");
+            ch1.handPoseLeft = QStringLiteral("Open Palm");
+            p1.scene3d.characters.append(ch1);
+            StagePropItem katTate;
+            katTate.id = QStringLiteral("kat-tate");
+            katTate.propKey = QStringLiteral("katana");
+            katTate.characterId = ch1.id;
+            katTate.socketBone = QStringLiteral("rightHand");
+            katTate.gripOffset = QVector3D(0.0f, 0.02f, 0.0f);
+            p1.scene3d.props.append(katTate);
+
+            /* Add magnetic perspective-snapped rooftop parapet line cleanly along lower-left (never spearing hero!) */
+            int ax = -1;
+            const QPointF origA(0.09, 0.43);
+            const QPointF rawA(0.28, 0.415);
+            const QPointF snapA = PageCanvas::snapPointToPerspectiveRay(origA, rawA, tPage.perspectiveRuler, &ax);
+            StrokeNode st1;
+            st1.id = QStringLiteral("persp-snap-1");
+            st1.tool = QStringLiteral("Ink");
+            st1.color = QColor(QStringLiteral("#141210"));
+            st1.baseWidth = 2.4;
+            st1.points = {{origA, 1.0}, {snapA, 1.0}};
+            p1.strokes.append(st1);
+
+            SpeechBalloonNode vb1;
+            vb1.id = QStringLiteral("vb1");
+            vb1.text = QString::fromUtf8(u8"「第99話・[決着|けっちゃく]」\nここから先へは[行|い]かせない!!");
+            vb1.verticalText = true;
+            vb1.rubyEnabled = false;
+            vb1.rubyText.clear();
+            vb1.normalizedRect = QRectF(0.66, 0.08, 0.23, 0.32);
+            vb1.tailAnchor = QPointF(0.58, 0.24);
+            vb1.styleName = QStringLiteral("Dialogue oval");
+            p1.balloons.append(vb1);
+
+            PanelNode p2;
+            p2.id = QStringLiteral("p-bot");
+            p2.label = QStringLiteral("Panel 2");
+            p2.normalizedRect = QRectF(0.08, 0.49, 0.84, 0.44);
+            p2.scene3d.enabled = true;
+            p2.scene3d.renderState = PanelRenderState::Live;
+            p2.scene3d.camera.preset = QStringLiteral("Close-Up");
+            p2.scene3d.camera.yawDeg = -20.0;
+            p2.scene3d.camera.pitchDeg = 4.0;
+            p2.scene3d.camera.distance = 1.25;
+            p2.scene3d.lt.styleMode = 0;
+            p2.scene3d.lt.speedlinesMode = 1;
+            p2.scene3d.lt.speedlinesStrength = 0.78;
+            Panel3DCharacter ch2;
+            ch2.id = QStringLiteral("rival-tate");
+            ch2.vrmFilePath = QStringLiteral("builtin://anime/cyber_rival");
+            ch2.posePreset = QStringLiteral("Dramatic Guard");
+            ch2.expressionPreset = QStringLiteral("angry");
+            ch2.expressionWeight = 0.85;
+            ch2.posX = 0.16;
+            p2.scene3d.characters.append(ch2);
+            SpeechBalloonNode vb2;
+            vb2.id = QStringLiteral("vb2");
+            vb2.text = QString::fromUtf8(u8"勝負だ、カラス!?今夜の風は止まらない。");
+            vb2.verticalText = true;
+            vb2.normalizedRect = QRectF(0.11, 0.53, 0.25, 0.35);
+            vb2.tailAnchor = QPointF(0.42, 0.71);
+            vb2.styleName = QStringLiteral("SFX burst");
+            p2.balloons.append(vb2);
+
+            tPage.panels = {p1, p2};
+
+            QImage img(900, 1260, QImage::Format_RGBA8888);
+            img.fill(Qt::white);
+            QPainter tp(&img);
+            tp.setRenderHint(QPainter::Antialiasing, true);
+            const QRectF pr(35.0, 35.0, 830.0, 1190.0);
+            PageRenderOptions ro;
+            ro.forExport = false;
+            ro.burnText = true;
+            ro.showGuidesAndMeta = false;
+            ro.panel3DManager = mgr;
+            PageRenderer::renderPage(tp, tPage, pr, ro);
+
+            /* Overlay crisp 2-Point Perspective Ruler cyan/violet guide rays */
+            auto toPx = [&pr](const QPointF &n) {
+                return QPointF(pr.left() + n.x() * pr.width(), pr.top() + n.y() * pr.height());
+            };
+            const qreal hy = pr.top() + tPage.perspectiveRuler.horizonY * pr.height();
+            tp.setPen(QPen(QColor(56, 189, 248, 220), 1.8, Qt::DashDotLine));
+            tp.drawLine(QPointF(pr.left(), hy), QPointF(pr.right(), hy));
+            for (const auto &vpPair : {std::pair{tPage.perspectiveRuler.vp1, QColor("#22d3ee")}, std::pair{tPage.perspectiveRuler.vp2, QColor("#a855f7")}}) {
+                const QPointF vp = toPx(vpPair.first);
+                QColor rc = vpPair.second;
+                rc.setAlpha(95);
+                tp.setPen(QPen(rc, 1.2));
+                for (int k = 0; k < 14; ++k) {
+                    const qreal ang = (2.0 * M_PI * k) / 14.0;
+                    tp.drawLine(vp, QPointF(vp.x() + 1400.0 * std::cos(ang), vp.y() + 1400.0 * std::sin(ang)));
+                }
+                tp.setPen(QPen(QColor("#0f131b"), 2.0));
+                tp.setBrush(vpPair.second);
+                tp.drawEllipse(vp, 9.0, 9.0);
+            }
+            tp.end();
+            Render3D::WicImageCodec::savePng(img, outDir + QStringLiteral("/10_tategumi_perspective_page.png"));
+        }
+
+        /* 11. Wave 8 Showcase — SpringBone Verlet Wind Physics & Hand Grips (3-Panel Comparison) */
+        Render3D::D3D11Context windCtx;
+        Render3D::LtMangaRenderer windRend;
+        if (mgr && windCtx.init(false) && windRend.initialize(&windCtx)) {
+            const Render3D::VrmModel *heroMdl = mgr->loadOrGetModel(QStringLiteral("builtin://anime/shonen_hero"));
+            Render3D::Camera3DParams cam = Render3D::PoseEngine::presetCameraDefaults(QStringLiteral("Three-Quarter"));
+            cam.yawDeg = -62.0f; // Side-3/4 view so HeroScarf wind sweep & torso silhouette are ultra clear!
+            cam.distance = 2.05f;
+            Render3D::LtRenderParams lt;
+            lt.width = 410;
+            lt.height = 510;
+            lt.styleMode = Render3D::LtStyleMode::WebtoonColor;
+            lt.backdropMode = 1;
+
+            Render3D::PosedCharacterInstance calm;
+            calm.model = heroMdl;
+            calm.posePreset = QStringLiteral("Hero Confident");
+            calm.handPoseLeft = QStringLiteral("Open Palm");
+            calm.windEnabled = false;
+
+            Render3D::PosedCharacterInstance eastWind = calm;
+            eastWind.posePreset = QStringLiteral("Katana Draw");
+            eastWind.handPoseRight = QStringLiteral("Sword Grip");
+            eastWind.windEnabled = true;
+            eastWind.windStrength = 0.95f;
+            eastWind.windAzimuthDeg = 180.0f; // Sweeps back & upward dramatizing action!
+
+            Render3D::PosedCharacterInstance galeWind = calm;
+            galeWind.posePreset = QStringLiteral("Action Punch");
+            galeWind.handPoseRight = QStringLiteral("Dramatic Claw");
+            galeWind.windEnabled = true;
+            galeWind.windStrength = 1.0f;
+            galeWind.windAzimuthDeg = 35.0f;
+            galeWind.windGustPhase = 1.2f;
+
+            const auto o1 = windRend.renderScene({calm}, cam, lt);
+            const auto o2 = windRend.renderScene({eastWind}, cam, lt);
+            const auto o3 = windRend.renderScene({galeWind}, cam, lt);
+
+            QImage board(1300, 580, QImage::Format_RGBA8888);
+            board.fill(QColor(QStringLiteral("#0d1016")));
+            QPainter bp(&board);
+            bp.setRenderHint(QPainter::Antialiasing, true);
+            QFont fTitle = bp.font();
+            fTitle.setPointSize(9);
+            fTitle.setBold(true);
+            bp.setFont(fTitle);
+            const QImage panels[3] = {o1.compositePreview, o2.compositePreview, o3.compositePreview};
+            const QString titles[3] = {
+                QStringLiteral("1. CALM REST + OPEN PALM (0% WIND)"),
+                QStringLiteral("2. KATANA DRAW + SWORD GRIP (95% TAILWIND)"),
+                QStringLiteral("3. ACTION CLAW + 100% GUSTY CROSSWIND")
+            };
+            for (int i = 0; i < 3; ++i) {
+                const int x = 16 + i * 428;
+                bp.setPen(QPen(QColor(QStringLiteral("#262c3a")), 1.5));
+                bp.setBrush(QColor(QStringLiteral("#151922")));
+                bp.drawRoundedRect(QRect(x, 16, 414, 548), 8.0, 8.0);
+                bp.setPen(QColor(QStringLiteral("#eef1f6")));
+                bp.drawText(QRect(x + 12, 24, 390, 22), Qt::AlignLeft | Qt::AlignVCenter, titles[i]);
+                if (!panels[i].isNull()) {
+                    bp.drawImage(x + 12, 52, panels[i].scaled(390, 496, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                }
+            }
+            bp.end();
+            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/11_springbone_wind_handposes.png"));
+        }
+
+        /* 12. Wave 8 Showcase — Live Smartphone Webtoon Pacing Simulator */
+        {
+            WebtoonPreviewDialog phoneDlg(win.session(), mgr, &win);
+            phoneDlg.show();
+            for (int i = 0; i < 3; ++i) QApplication::processEvents();
+            const QImage shot = phoneDlg.grab().toImage();
+            phoneDlg.close();
+            if (!shot.isNull()) {
+                Render3D::WicImageCodec::savePng(shot, outDir + QStringLiteral("/12_webtoon_phone_simulator.png"));
+            }
+        }
+
+        /* 13. Wave 9 Showcase — Action Slant-Split Polygonal Panels + Directional Gradient + Solid Fill */
+        {
+            StudioSession s;
+            s.loadCrowStudioStarterChapter();
+            s.selectPanel(0);
+            s.slantSplitActivePanel(0.08);
+            s.selectPanel(0);
+            s.addGradientToActivePanel(QPointF(0.0, 0.0), QPointF(0.0, 1.0), QColor(QStringLiteral("#dc3d34")));
+            s.selectPanel(1);
+            s.addGradientToActivePanel(QPointF(1.0, 0.0), QPointF(0.0, 0.8), QColor(QStringLiteral("#1d4ed8")));
+            QImage sImg(900, 1260, QImage::Format_RGBA8888);
+            sImg.fill(Qt::white);
+            QPainter sp(&sImg);
+            sp.setRenderHint(QPainter::Antialiasing, true);
+            PageRenderOptions ro;
+            ro.forExport = true;
+            ro.burnText = true;
+            ro.panel3DManager = mgr;
+            ro.screentoneLibrary = win.session() ? win.session()->screentoneLibrary() : nullptr;
+            ro.balloonStyleLibrary = win.session() ? win.session()->balloonStyleLibrary() : nullptr;
+            ro.textStyleLibrary = win.session() ? win.session()->textStyleLibrary() : nullptr;
+            PageRenderer::renderPage(sp, *s.activePage(), QRectF(35.0, 35.0, 830.0, 1190.0), ro);
+            sp.end();
+            Render3D::WicImageCodec::savePng(sImg, outDir + QStringLiteral("/13_slant_panels_gradient_action.png"));
+        }
+
+        /* 14. Wave 9 Showcase — Navigator Minimap Dock & Floating Reference Image Window */
+        {
+            NavigatorDock *nav = win.findChild<NavigatorDock *>(QStringLiteral("navigatorDock"));
+            ReferenceWindow refWin(win.session(), mgr, &win);
+            if (mgr && win.session() && win.session()->activePanel()) {
+                const auto refOut = mgr->renderPanelScene(win.session()->activePanel()->scene3d, 360, 420, false);
+                if (refOut.success) {
+                    refWin.loadReferenceImage(refOut.compositePreview);
+                }
+            }
+            refWin.grayscaleValueCheck()->setChecked(true);
+            refWin.resize(360, 440);
+            refWin.show();
+            for (int i = 0; i < 3; ++i) QApplication::processEvents();
+            const QImage refShot = refWin.grab().toImage();
+            refWin.close();
+
+            QImage navShot;
+            if (nav) {
+                nav->raise();
+                nav->resize(360, 260);
+                for (int i = 0; i < 2; ++i) QApplication::processEvents();
+                navShot = nav->grab().toImage();
+            }
+
+            QImage board(840, 520, QImage::Format_RGBA8888);
+            board.fill(QColor(QStringLiteral("#0d1016")));
+            QPainter bp(&board);
+            bp.setRenderHint(QPainter::Antialiasing, true);
+            QFont fTitle = bp.font();
+            fTitle.setPointSize(9);
+            fTitle.setBold(true);
+            bp.setFont(fTitle);
+            const QImage cards[2] = {navShot, refShot};
+            const QString hdrs[2] = {
+                QStringLiteral("1. LIVE NAVIGATOR MINIMAP DOCK (CLICK-PAN & ZOOM)"),
+                QStringLiteral("2. ALWAYS-ON-TOP REFERENCE WINDOW (VALUE CHECK ON)")
+            };
+            for (int i = 0; i < 2; ++i) {
+                const int x = 16 + i * 408;
+                bp.setPen(QPen(QColor(QStringLiteral("#262c3a")), 1.5));
+                bp.setBrush(QColor(QStringLiteral("#151922")));
+                bp.drawRoundedRect(QRect(x, 16, 396, 488), 8.0, 8.0);
+                bp.setPen(QColor(QStringLiteral("#eef1f6")));
+                bp.drawText(QRect(x + 12, 24, 372, 22), Qt::AlignLeft | Qt::AlignVCenter, hdrs[i]);
+                if (!cards[i].isNull()) {
+                    const QImage scaled = cards[i].scaled(372, 438, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    bp.drawImage(x + 12 + (372 - scaled.width()) / 2, 54 + (438 - scaled.height()) / 2, scaled);
+                }
+            }
+            bp.end();
+            Render3D::WicImageCodec::savePng(board, outDir + QStringLiteral("/14_navigator_reference_workspace.png"));
+        }
+
+        /* 15. Wave 21 Showcase — Crow Character Forge v3.0 Cast (7 Presets: Face Close-Up / Bust Color / Bust Manga LT) */
+        if (mgr) {
+            captureShowcasePart2(win, mgr, outDir);
+        }
+        captureShowcasePart3(win, mgr, outDir);
     }
 
     win.close();
     StudioLog::writeLine(StudioLog::Level::Info, QStringLiteral("Showcase capture complete: %1").arg(outDir));
     return 0;
 }
+
+#ifdef _MSC_VER
+#pragma optimize("", on)
+#endif

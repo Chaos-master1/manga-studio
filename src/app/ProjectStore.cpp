@@ -746,6 +746,14 @@ QJsonObject serializePage(const PageNode &page)
         {"gridDensity", page.perspectiveRuler.gridDensity}
     };
 
+    QJsonObject symJson{
+        {"enabled", page.symmetryRuler.enabled},
+        {"mode", page.symmetryRuler.mode},
+        {"centerX", page.symmetryRuler.center.x()},
+        {"centerY", page.symmetryRuler.center.y()},
+        {"axisAngleDeg", page.symmetryRuler.axisAngleDeg}
+    };
+
     return {
         {"id", page.id},
         {"title", page.title},
@@ -758,6 +766,7 @@ QJsonObject serializePage(const PageNode &page)
         {"looseStrokes", looseStrokes},
         {"looseBalloons", looseBalloons},
         {"perspectiveRuler", perspJson},
+        {"symmetryRuler", symJson},
         {"layerGroups", groupArr}
     };
 }
@@ -818,6 +827,13 @@ PageNode deserializePage(const QJsonObject &json)
         page.perspectiveRuler.vp2 = QPointF(p["vp2X"].toDouble(0.90), p["vp2Y"].toDouble(0.42));
         page.perspectiveRuler.vp3 = QPointF(p["vp3X"].toDouble(0.50), p["vp3Y"].toDouble(1.38));
         page.perspectiveRuler.gridDensity = std::clamp(p["gridDensity"].toInt(12), 4, 24);
+    }
+    if (json.contains("symmetryRuler")) {
+        const QJsonObject s = json["symmetryRuler"].toObject();
+        page.symmetryRuler.enabled = s["enabled"].toBool(false);
+        page.symmetryRuler.mode = std::clamp(s["mode"].toInt(1), 1, 5);
+        page.symmetryRuler.center = QPointF(s["centerX"].toDouble(0.50), s["centerY"].toDouble(0.50));
+        page.symmetryRuler.axisAngleDeg = s["axisAngleDeg"].toDouble(0.0);
     }
     ensureUniqueLayerIds(page);
     return page;

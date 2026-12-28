@@ -908,6 +908,32 @@ bool StudioSession::movePage(int fromIndex, int toIndex)
     return true;
 }
 
+bool StudioSession::deletePage(int index)
+{
+    const int n = static_cast<int>(m_document.pages.size());
+    if (n <= 1 || index < 0 || index >= n) {
+        return false;
+    }
+    mutateWithUndo([&](ProjectDocument &doc) {
+        const QString title = doc.pages[index].title;
+        doc.pages.removeAt(index);
+        doc.history.append(QStringLiteral("Deleted %1").arg(title));
+    });
+    m_activePageIndex = qBound(0, m_activePageIndex >= index && m_activePageIndex > 0 ? m_activePageIndex - 1 : m_activePageIndex,
+                               qMax(0, static_cast<int>(m_document.pages.size()) - 1));
+    m_activePanelIndex = m_document.pages[m_activePageIndex].panels.isEmpty() ? -1 : 0;
+    m_activeBalloonIndex = -1;
+    m_activeObjectIndex = -1;
+    Q_EMIT documentChanged();
+    Q_EMIT selectionChanged();
+    return true;
+}
+
+bool StudioSession::deleteActivePage()
+{
+    return deletePage(m_activePageIndex);
+}
+
 void StudioSession::splitActivePanel()
 {
     const PageNode *pageCheck = activePage();
@@ -1006,6 +1032,366 @@ bool StudioSession::slantSplitActivePanel(qreal slantOffset)
     Q_EMIT documentChanged();
     Q_EMIT selectionChanged();
     return true;
+}
+
+int StudioSession::knifeSplitPanelsAlongLine(const QPointF &p0PageNorm, const QPointF &p1PageNorm, qreal gutterNorm)
+{
+    const PageNode *pageCheck = activePage();
+    if (!pageCheck || pageCheck->panels.isEmpty()) {
+        return 0;
+    }
+    if (QLineF(p0PageNorm, p1PageNorm).length() < 0.03) {
+        return 0;
+    }
+
+    const qreal trimW = (m_document.pageSpec.trimWidthMm > 1.0) ? m_document.pageSpec.trimWidthMm : 127.0;
+    const qreal trimH = (m_document.pageSpec.trimHeightMm > 1.0) ? m_document.pageSpec.trimHeightMm : 182.0;
+    const qreal ax = trimW / trimH;
+    auto toPhys = [ax](const QPointF &p) -> QPointF { return QPointF(p.x() * ax, p.y()); };
+    auto fromPhys = [ax](const QPointF &q) -> QPointF { return QPointF(q.x() / ax, q.y()); };
+
+    const QPointF p0Phys = toPhys(p0PageNorm);
+    const QPointF p1Phys = toPhys(p1PageNorm);
+    const QPointF segVec = p1Phys - p0Phys;
+    const qreal segLen = std::hypot(segVec.x(), segVec.y());
+    if (segLen < 1.0e-4) {
+        return 0;
+    }
+    const QPointF d = segVec / segLen;
+    const QPointF n(-d.y(), d.x());
+    const qreal halfG = std::clamp(gutterNorm, 0.004, 0.06) * 0.5;
+
+    auto signedDist = [&](const QPointF &ptPhys) -> qreal {
+        return QPointF::dotProduct(ptPhys - p0Phys, n);
+    };
+
+    auto clipHalfPlane = [&](const QList<QPointF> &poly, qreal sign, qreal offset) -> QList<QPointF> {
+        QList<QPointF> out;
+        const int m = static_cast<int>(poly.size());
+        if (m < 3) {
+            return out;
+        }
+        auto eval = [&](const QPointF &pt) -> qreal {
+            return sign * (signedDist(pt) - offset);
+        };
+        for (int i = 0; i < m; ++i) {
+            const QPointF &cur = poly[i];
+            const QPointF &prev = poly[(i + m - 1) % m];
+            const qreal fCur = eval(cur);
+            const qreal fPrev = eval(prev);
+            const bool curIn = (fCur >= 0.0);
+            const bool prevIn = (fPrev >= 0.0);
+            if (curIn != prevIn) {
+                const qreal denom = fPrev - fCur;
+                if (std::abs(denom) > 1.0e-9) {
+                    const qreal t = std::clamp(fPrev / denom, 0.0, 1.0);
+                    out.append(prev + t * (cur - prev));
+                }
+            }
+            if (curIn) {
+                out.append(cur);
+            }
+        }
+        return out;
+    };
+
+    auto polygonAreaNorm = [](const QList<QPointF> &poly) -> qreal {
+        const int m = static_cast<int>(poly.size());
+        if (m < 3) {
+            return 0.0;
+        }
+        qreal sum = 0.0;
+        for (int i = 0; i < m; ++i) {
+            const QPointF &a = poly[i];
+            const QPointF &b = poly[(i + 1) % m];
+            sum += (a.x() * b.y() - b.x() * a.y());
+        }
+        return std::abs(sum) * 0.5;
+    };
+
+    auto isAxisAlignedRect = [](const QList<QPointF> &poly, const QRectF &bbox) -> bool {
+        if (poly.size() != 4) {
+            return false;
+        }
+        for (const QPointF &pt : poly) {
+            const bool onX = (std::abs(pt.x() - bbox.left()) < 1.0e-4) || (std::abs(pt.x() - bbox.right()) < 1.0e-4);
+            const bool onY = (std::abs(pt.y() - bbox.top()) < 1.0e-4) || (std::abs(pt.y() - bbox.bottom()) < 1.0e-4);
+            if (!onX || !onY) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    QList<PanelNode> nextPanels;
+    int splitCount = 0;
+    int firstSplitIdx = -1;
+
+    for (const PanelNode &original : pageCheck->panels) {
+        QList<QPointF> ringNorm = original.polygonCorners;
+        if (ringNorm.size() < 3) {
+            const QRectF &r = original.normalizedRect;
+            ringNorm = { r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
+        }
+
+        QList<QPointF> ringPhys;
+        ringPhys.reserve(ringNorm.size());
+        qreal minDist = 1.0e9;
+        qreal maxDist = -1.0e9;
+        for (const QPointF &v : ringNorm) {
+            const QPointF vp = toPhys(v);
+            ringPhys.append(vp);
+            const qreal sd = signedDist(vp);
+            minDist = std::min(minDist, sd);
+            maxDist = std::max(maxDist, sd);
+        }
+
+        const bool crossesPlane = (minDist < -halfG) && (maxDist > halfG);
+        if (!crossesPlane) {
+            nextPanels.append(original);
+            continue;
+        }
+        // Exact intersection interval of the cut line (signedDist == 0) with the polygon edges
+        qreal hitMinProj = 1.0e9;
+        qreal hitMaxProj = -1.0e9;
+        const int rn = static_cast<int>(ringPhys.size());
+        for (int i = 0; i < rn; ++i) {
+            const QPointF &a = ringPhys[i];
+            const QPointF &b = ringPhys[(i + 1) % rn];
+            const qreal da = signedDist(a);
+            const qreal db = signedDist(b);
+            if ((da <= 0.0 && db >= 0.0) || (da >= 0.0 && db <= 0.0)) {
+                const qreal denom = db - da;
+                const QPointF hit = (std::abs(denom) > 1.0e-9)
+                    ? (a + (std::clamp(-da / denom, 0.0, 1.0)) * (b - a))
+                    : a;
+                const qreal pj = QPointF::dotProduct(hit - p0Phys, d);
+                hitMinProj = std::min(hitMinProj, pj);
+                hitMaxProj = std::max(hitMaxProj, pj);
+            }
+        }
+        const bool overlapsSeg = (hitMaxProj >= -0.005) && (hitMinProj <= segLen + 0.005);
+        if (!overlapsSeg) {
+            nextPanels.append(original);
+            continue;
+        }
+
+        const QList<QPointF> polyAPhys = clipHalfPlane(ringPhys, -1.0, -halfG); // sd <= -halfG
+        const QList<QPointF> polyBPhys = clipHalfPlane(ringPhys, +1.0, +halfG); // sd >= +halfG
+        if (polyAPhys.size() < 3 || polyBPhys.size() < 3) {
+            nextPanels.append(original);
+            continue;
+        }
+
+        QList<QPointF> polyANorm;
+        QList<QPointF> polyBNorm;
+        for (const QPointF &vp : polyAPhys) {
+            const QPointF vn = fromPhys(vp);
+            polyANorm.append(QPointF(std::clamp(vn.x(), 0.0, 1.0), std::clamp(vn.y(), 0.0, 1.0)));
+        }
+        for (const QPointF &vp : polyBPhys) {
+            const QPointF vn = fromPhys(vp);
+            polyBNorm.append(QPointF(std::clamp(vn.x(), 0.0, 1.0), std::clamp(vn.y(), 0.0, 1.0)));
+        }
+
+        if (polygonAreaNorm(polyANorm) < 0.0025 || polygonAreaNorm(polyBNorm) < 0.0025) {
+            nextPanels.append(original);
+            continue;
+        }
+
+        const QRectF bboxA = QPolygonF(polyANorm).boundingRect();
+        const QRectF bboxB = QPolygonF(polyBNorm).boundingRect();
+        if (bboxA.width() < 0.02 || bboxA.height() < 0.02 || bboxB.width() < 0.02 || bboxB.height() < 0.02) {
+            nextPanels.append(original);
+            continue;
+        }
+
+        PanelNode childA = original;
+        PanelNode childB = original;
+        childA.id = QStringLiteral("panel-knife-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(10);
+        childB.id = QStringLiteral("panel-knife-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(10);
+        childA.normalizedRect = bboxA;
+        childB.normalizedRect = bboxB;
+        childA.polygonCorners = isAxisAlignedRect(polyANorm, bboxA) ? QList<QPointF>{} : polyANorm;
+        childB.polygonCorners = isAxisAlignedRect(polyBNorm, bboxB) ? QList<QPointF>{} : polyBNorm;
+        childB.beat = original.beat + QStringLiteral(" (cut B)");
+        childB.scene3d.bakedInkBlobPath.clear();
+        childB.scene3d.bakedToneBlobPath.clear();
+        childB.scene3d.bakedCompositeBlobPath.clear();
+        childB.scene3d.bakedSceneHash.clear();
+        if (childB.scene3d.enabled && childB.scene3d.renderState == PanelRenderState::Baked) {
+            childB.scene3d.renderState = PanelRenderState::Live;
+        }
+
+        childA.balloons.clear();
+        childB.balloons.clear();
+        for (const SpeechBalloonNode &bn : original.balloons) {
+            if (signedDist(toPhys(bn.normalizedRect.center())) < 0.0) {
+                childA.balloons.append(bn);
+            } else {
+                childB.balloons.append(bn);
+            }
+        }
+        childA.objects.clear();
+        childB.objects.clear();
+        for (const SceneObjectNode &ob : original.objects) {
+            if (signedDist(toPhys(ob.normalizedRect.center())) < 0.0) {
+                childA.objects.append(ob);
+            } else {
+                childB.objects.append(ob);
+            }
+        }
+        childA.strokes.clear();
+        childB.strokes.clear();
+        for (const StrokeNode &st : original.strokes) {
+            QPointF centroid(0.0, 0.0);
+            if (!st.points.isEmpty()) {
+                for (const StrokePoint &sp : st.points) {
+                    centroid += StrokeGeometry::panelLocalToPageNorm(sp.position, original.normalizedRect);
+                }
+                centroid /= static_cast<qreal>(st.points.size());
+            } else {
+                centroid = StrokeGeometry::panelLocalToPageNorm(st.normalizedRect.center(), original.normalizedRect);
+            }
+            const bool toA = (signedDist(toPhys(centroid)) < 0.0);
+            PanelNode &dst = toA ? childA : childB;
+            StrokeNode remapped = st;
+            for (StrokePoint &sp : remapped.points) {
+                const QPointF pgPt = StrokeGeometry::panelLocalToPageNorm(sp.position, original.normalizedRect);
+                sp.position = StrokeGeometry::pageNormToPanelLocal(pgPt, dst.normalizedRect);
+            }
+            remapped.normalizedRect = StrokeGeometry::localBBoxFromPoints(remapped.points, 0.005, 0.005);
+            dst.strokes.append(remapped);
+        }
+
+        renumberBalloons(childA);
+        renumberBalloons(childB);
+        if (firstSplitIdx < 0) {
+            firstSplitIdx = static_cast<int>(nextPanels.size());
+        }
+        nextPanels.append(childA);
+        nextPanels.append(childB);
+        ++splitCount;
+    }
+
+    if (splitCount == 0) {
+        return 0;
+    }
+
+    mutateActivePageWithDeltaUndo([&](PageNode &pg) {
+        pg.panels = nextPanels;
+        renumberPanels(pg);
+    });
+    m_activePanelIndex = firstSplitIdx >= 0 ? firstSplitIdx : 0;
+    m_activeBalloonIndex = -1;
+    m_activeObjectIndex = -1;
+    Q_EMIT documentChanged();
+    Q_EMIT selectionChanged();
+    return splitCount;
+}
+
+SymmetryRulerConfig StudioSession::activePageSymmetryRuler() const
+{
+    const PageNode *p = activePage();
+    return p ? p->symmetryRuler : SymmetryRulerConfig{};
+}
+
+void StudioSession::setActivePageSymmetryRuler(const SymmetryRulerConfig &cfg, bool recordUndo)
+{
+    if (m_activePageIndex < 0 || m_activePageIndex >= m_document.pages.size()) {
+        return;
+    }
+    SymmetryRulerConfig clean = cfg;
+    clean.mode = std::clamp(clean.mode, 1, 5);
+    clean.center = QPointF(std::clamp(clean.center.x(), 0.0, 1.0), std::clamp(clean.center.y(), 0.0, 1.0));
+    mutateActivePageWithDeltaUndo([&](PageNode &pg) {
+        pg.symmetryRuler = clean;
+    }, recordUndo);
+    Q_EMIT documentChanged();
+}
+
+void StudioSession::toggleSymmetryRuler(int mode)
+{
+    SymmetryRulerConfig cur = activePageSymmetryRuler();
+    const int m = std::clamp(mode, 1, 5);
+    if (cur.enabled && cur.mode == m) {
+        cur.enabled = false;
+    } else {
+        if (!cur.enabled) {
+            if (const PanelNode *pn = activePanel()) {
+                cur.center = pn->normalizedRect.center();
+            }
+        }
+        cur.enabled = true;
+        cur.mode = m;
+    }
+    setActivePageSymmetryRuler(cur, true);
+}
+
+QList<QList<StrokePoint>> StudioSession::buildSymmetryStrokes(
+    const QList<StrokePoint> &panelLocalPts,
+    const QRectF &panelRectNorm,
+    const SymmetryRulerConfig &cfg,
+    qreal pageAspect)
+{
+    QList<QList<StrokePoint>> out;
+    if (!cfg.enabled || panelLocalPts.isEmpty()) {
+        return out;
+    }
+    const qreal ax = (pageAspect > 0.05) ? pageAspect : (127.0 / 182.0);
+    const qreal angRad = qDegreesToRadians(cfg.axisAngleDeg);
+    const qreal cA = std::cos(angRad);
+    const qreal sA = std::sin(angRad);
+
+    auto reflectLine = [&](const QPointF &dv, qreal ux, qreal uy) -> QPointF {
+        const qreal proj = dv.x() * ux + dv.y() * uy;
+        return QPointF(2.0 * proj * ux - dv.x(), 2.0 * proj * uy - dv.y());
+    };
+    auto rotateVec = [&](const QPointF &dv, qreal theta) -> QPointF {
+        const qreal ct = std::cos(theta);
+        const qreal st = std::sin(theta);
+        return QPointF(dv.x() * ct - dv.y() * st, dv.x() * st + dv.y() * ct);
+    };
+
+    auto pushTransformed = [&](const std::function<QPointF(const QPointF &)> &fn) {
+        QList<StrokePoint> copy;
+        copy.reserve(panelLocalPts.size());
+        for (const StrokePoint &sp : panelLocalPts) {
+            const QPointF pgPt = StrokeGeometry::panelLocalToPageNorm(sp.position, panelRectNorm);
+            const QPointF dv((pgPt.x() - cfg.center.x()) * ax, pgPt.y() - cfg.center.y());
+            const QPointF rv = fn(dv);
+            const QPointF outPg(cfg.center.x() + rv.x() / ax, cfg.center.y() + rv.y());
+            copy.append(StrokePoint(StrokeGeometry::pageNormToPanelLocal(outPg, panelRectNorm), sp.pressure));
+        }
+        out.append(copy);
+    };
+
+    switch (std::clamp(cfg.mode, 1, 5)) {
+    case 1:
+        pushTransformed([&](const QPointF &dv) { return reflectLine(dv, -sA, cA); });
+        break;
+    case 2:
+        pushTransformed([&](const QPointF &dv) { return reflectLine(dv, cA, sA); });
+        break;
+    case 3:
+        pushTransformed([&](const QPointF &dv) { return reflectLine(dv, -sA, cA); });
+        pushTransformed([&](const QPointF &dv) { return reflectLine(dv, cA, sA); });
+        pushTransformed([&](const QPointF &dv) { return QPointF(-dv.x(), -dv.y()); });
+        break;
+    case 4:
+        for (int k = 1; k < 6; ++k) {
+            const qreal theta = (2.0 * M_PI * k) / 6.0;
+            pushTransformed([&](const QPointF &dv) { return rotateVec(dv, theta); });
+        }
+        break;
+    case 5:
+        for (int k = 1; k < 8; ++k) {
+            const qreal theta = (2.0 * M_PI * k) / 8.0;
+            pushTransformed([&](const QPointF &dv) { return rotateVec(dv, theta); });
+        }
+        break;
+    }
+    return out;
 }
 
 void StudioSession::addBalloonToActivePanel(const QPointF &normalizedPoint)
@@ -2705,8 +3091,15 @@ StrokeNode StudioSession::endStroke()
         return working;
     }
 
-    mutateWithUndo([&](ProjectDocument &doc) {
-        PageNode &page = doc.pages[m_activePageIndex];
+    const qreal trimW = (m_document.pageSpec.trimWidthMm > 1.0) ? m_document.pageSpec.trimWidthMm : 127.0;
+    const qreal trimH = (m_document.pageSpec.trimHeightMm > 1.0) ? m_document.pageSpec.trimHeightMm : 182.0;
+    const qreal pageAspect = trimW / trimH;
+    const SymmetryRulerConfig symCfg = pageCheck->symmetryRuler;
+    const QList<QList<StrokePoint>> mirrorPtLists = (symCfg.enabled && working.tool != QLatin1String("Eraser"))
+        ? buildSymmetryStrokes(working.points, panelConst.normalizedRect, symCfg, pageAspect)
+        : QList<QList<StrokePoint>>{};
+
+    mutateActivePageWithDeltaUndo([&](PageNode &page) {
         bool layerExists = false;
         QString foundLayerId;
         for (const LayerNode &layer : page.layers) {
@@ -2728,15 +3121,19 @@ StrokeNode StudioSession::endStroke()
         StrokeNode toAdd = working;
         toAdd.layerId = foundLayerId;
         toAdd.coordSpace = QStringLiteral("panelNorm");
-        const qreal panelMmW = panel.normalizedRect.width() * doc.pageSpec.trimWidthMm;
-        const qreal panelMmH = panel.normalizedRect.height() * doc.pageSpec.trimHeightMm;
+        const qreal panelMmW = panel.normalizedRect.width() * trimW;
+        const qreal panelMmH = panel.normalizedRect.height() * trimH;
         const qreal padX = (toAdd.widthMm > 0.0 && panelMmW > 1e-4) ? (0.5 * toAdd.widthMm / panelMmW) : 0.005;
         const qreal padY = (toAdd.widthMm > 0.0 && panelMmH > 1e-4) ? (0.5 * toAdd.widthMm / panelMmH) : 0.005;
         toAdd.normalizedRect = StrokeGeometry::localBBoxFromPoints(toAdd.points, padX, padY);
         panel.strokes.append(toAdd);
-        doc.history.append(QString("Drew %1 stroke on %2 with %3 (%4 pts)")
-            .arg(toAdd.tool, panel.label, toAdd.layerName)
-            .arg(toAdd.points.size()));
+        for (const QList<StrokePoint> &mPts : mirrorPtLists) {
+            StrokeNode mirror = toAdd;
+            mirror.id = QStringLiteral("stroke-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
+            mirror.points = mPts;
+            mirror.normalizedRect = StrokeGeometry::localBBoxFromPoints(mirror.points, padX, padY);
+            panel.strokes.append(mirror);
+        }
     });
     m_inProgressStroke = StrokeNode{};
     Q_EMIT documentChanged();

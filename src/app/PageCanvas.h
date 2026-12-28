@@ -126,6 +126,8 @@ private:
         PerspectiveVp1,
         PerspectiveVp2,
         PerspectiveVp3,
+        SymmetryCenter,
+        PanelKnifeDraft,
         StrokeNode,
         FreeTransformMove,
         FreeTransformScale,
@@ -183,6 +185,8 @@ private:
     int m_perspLockedAxis = -1;
     QPointF m_gradStartNorm;
     QPointF m_gradCurrentNorm;
+    QPointF m_knifeStartNorm;
+    QPointF m_knifeCurrentNorm;
     int m_selectedStrokePanel = -1;
     int m_selectedStrokeIndex = -1;
     int m_hoveredStrokePanel = -1;

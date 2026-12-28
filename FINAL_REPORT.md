@@ -242,3 +242,22 @@ Maintenance, correctness, and responsiveness hardening pass (full details in [`C
 | `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
 
 Key highlights: fixed the gesture delta-undo overwrite bug and added `upgradeLastDeltaSnapshotToFull()` plus 24 O(1-page) delta-undo conversions in `StudioSession`; split `StudioSession.cpp` (6,463 lines) into `StudioSession.cpp` (4,607 lines), `StudioSessionCastAssist.cpp` (934 lines), and `StudioSession3DWorld.cpp` (971 lines); moved the remaining 7 blocking DirectML ONNX handlers in `LocalAiDock` onto background workers with button gating; added Winsock `WSAPoll` fast loopback probing (`50–120 ms` + `WINHTTP_OPTION_CONNECT_RETRIES=0`, linked `ws2_32`) in `LocalHttpClient.cpp`, cutting 3-port AI runtime probes from ~6.1 s to `400 ms` and accelerating `#314`/`#315`/`#347`/`#359` by `3.8×`–`16.5×`; made `PageCanvas`'s 120 ms marching-ants timer demand-driven; fixed `16_elite_dialogs_showcase.png` Panel 4 `"Probing..."` capture race; and added `#382` and `G46`.
+
+---
+
+## 10. Crow Studio v8.0 — Free-Angle Panel Knife, Aspect-Corrected Symmetry Ruler, GIF89a/MP4 Animatic 2.0, Command Palette & Shortcuts Editor, Storyboard 2.0 & MainWindow Modularization (`2026-12-28`)
+
+Major feature and workstation architecture release (full details in [`CLAUDE.md`](CLAUDE.md) §76):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Headless Suite (`--selftest`, thread `32192`) | **PASS (`390/390`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#383`–`#387`)** |
+| GUI Suite (`--selftest-gui`, thread `48316`) | **PASS (`56/56`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G47`–`G50`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| 100-Page Live 3D Benchmark (`#316`) | **PASS (`save=125ms`, `load=29ms`, `cold5Pages=30ms`, `cachedVp=3.30ms/f`, `hiRes3D=19ms`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v80`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v80`) | **PASS (`EXIT 0`, 30 PNGs; `01`, `03`, `16` visually audited clean)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
+
+Key highlights: free-angle `PanelKnife` (`K`) with physical aspect-corrected polygon clipping, uniform physical gutter, exact segment-edge intersection interval, content partitioning, margin-start drag support (`G49`), and O(1-page) delta-undo (`#383`, `#387`); 5-mode aspect-corrected `SymmetryRuler` with draggable center handle, live mirrored preview, single-step delta-undo, and JSON round-trip (`#384`, `G49`); pure-C++ `GifEncoder` (fixed 256-color palette, Bayer dithering, Netscape 2.0 loop, LZW) + `AnimaticDialog` 2.0 (animated GIF89a, FFmpeg MP4, per-clip zoom/ease/reorder, FPS/res) (`#385`); `CommandPaletteDialog` (`Ctrl+K`, `124` indexed actions), `ShortcutEditorDialog` (`77` rows, conflict highlight, JSON persistence), 4 Workspace Presets, Recent Projects MRU, and wired `actionGenerateMissingAsset` (`#386`, `G47`–`G48`); `StoryboardWallWidget` 2.0 with SHA-1 thumbnail cache, drag-and-drop reorder, `Delete Page`, and live stats (`G50`); and 3-way `MainWindow.cpp` split (`MainWindow.cpp` `2,704` + `MainWindowDocks.cpp` `2,019` + `MainWindowLibraries.cpp` `1,110` lines) with `-Jobs` flag and MSVC `C1060` hardening.

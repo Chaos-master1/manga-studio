@@ -354,6 +354,8 @@ set(CROW_STUDIO_SOURCES
     src/app/SelfTestExtra.h
     src/app/SelfTestV7.cpp
     src/app/SelfTestV7.h
+    src/app/SelfTestV8.cpp
+    src/app/SelfTestV8.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h
@@ -371,6 +373,12 @@ set(CROW_STUDIO_SOURCES
     src/app/StudioSession3DWorld.cpp
     src/app/StudioSession.h
     src/app/MainWindow.cpp
+    src/app/MainWindowDocks.cpp
+    src/app/MainWindowLibraries.cpp
+    src/app/CommandPaletteDialog.cpp
+    src/app/CommandPaletteDialog.h
+    src/app/ShortcutEditorDialog.cpp
+    src/app/ShortcutEditorDialog.h
     src/app/MainWindow.h
     src/app/PageCanvas.cpp
     src/app/PageCanvas.h
@@ -444,6 +452,8 @@ set(CROW_STUDIO_SOURCES
     src/app/io/PngMetadata.h
     src/app/io/PdfPageBoxPatch.cpp
     src/app/io/PdfPageBoxPatch.h
+    src/app/io/GifEncoder.cpp
+    src/app/io/GifEncoder.h
     src/app/io/ZipWriter.cpp
     src/app/io/ZipWriter.h
     src/app/io/BookPublisher.cpp

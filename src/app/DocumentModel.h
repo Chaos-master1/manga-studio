@@ -28,7 +28,8 @@ enum class StudioTool
     Fill,
     Gradient,
     Lasso,
-    RectSelect
+    RectSelect,
+    PanelKnife
 };
 
 struct SpeechBalloonNode
@@ -591,6 +592,14 @@ struct PerspectiveRulerConfig
     int gridDensity = 12;
 };
 
+struct SymmetryRulerConfig
+{
+    bool enabled = false;
+    int mode = 1; // 1=Vertical, 2=Horizontal, 3=Quad, 4=Radial6, 5=Radial8
+    QPointF center = QPointF(0.50, 0.50);
+    qreal axisAngleDeg = 0.0;
+};
+
 struct PageNode
 {
     QString id;
@@ -604,6 +613,7 @@ struct PageNode
     QList<StrokeNode> looseStrokes;
     QList<SpeechBalloonNode> looseBalloons;
     PerspectiveRulerConfig perspectiveRuler;
+    SymmetryRulerConfig symmetryRuler;
     QList<LayerGroup> layerGroups;
 };
 

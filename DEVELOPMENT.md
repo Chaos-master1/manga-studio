@@ -23,10 +23,10 @@ Architecture & product specifications live in [`CLAUDE.md`](CLAUDE.md) and [`doc
 ## Common Commands (PowerShell)
 
 ```powershell
-# 1. Build Release (quick preset)
-powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action build
+# 1. Build Release (quick preset; pass -Jobs 2 on tight commit memory)
+powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action build -Jobs 2
 
-# 2. Run headless + GUI self-tests (do NOT set QT_QPA_PLATFORM=offscreen; this Qt build omits offscreen)
+# 2. Run headless + GUI self-tests (`390/390` headless + `56/56` GUI; do NOT set QT_QPA_PLATFORM=offscreen)
 powershell -ExecutionPolicy Bypass -File scripts\build-quick.ps1 -Action selftest
 
 # 3. Clean stale quick CMake cache if repo paths change
@@ -68,7 +68,7 @@ python scripts\verify_exports.py out\export_verify
 
 - **Compiled at `/W0` / `/w` (isolated from first-party `/W4 /permissive-`):** `clipper2_bundled`, `sqlite3_bundled`, `sqlitecpp_bundled`, `tinygizmo_bundled`, `meshoptimizer_bundled`, `lcms2_bundled`, `freetype_bundled`, `harfbuzz_bundled`, `Jolt` (`5.7.0`, `/MD`), `blend2d` (`0.21.3` + `asmjit`), `ozz_animation` / `ozz_base`, `simdjson_bundled`, `simdutf_bundled` (`9.3.3`), `fastgltf` (`1.0.1`), and `libmypaint_bundled`.
 - **Header/Import libs:** `third_party/minipsd/include`, `third_party/tinybvh`, `third_party/onnxruntime` (`onnxruntime.lib` + `bin/*.dll` post-build copy with `CONFIGURE_DEPENDS`), `ZLIB::ZLIB`, `Qt6::Core/Gui/GuiPrivate/Widgets/PrintSupport`.
-- **Modular domain, CLI & test translation units (`src/app/`):** `StudioSession.cpp` / `StudioSessionCastAssist.cpp` / `StudioSession3DWorld.cpp`, `main.cpp` (lean entry point), `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestPart1b.cpp`, `SelfTestExtra.cpp`, `SelfTestGui.cpp`, `SelfTestV7.cpp`, `ShowcaseCapture.cpp`, and `CliAuditCommands.cpp`.
+- **Modular shell, domain, CLI & test translation units (`src/app/`):** `MainWindow.cpp` (`2,704` lines) / `MainWindowDocks.cpp` (`2,019` lines) / `MainWindowLibraries.cpp` (`1,110` lines), `StudioSession.cpp` / `StudioSessionCastAssist.cpp` / `StudioSession3DWorld.cpp`, `CommandPaletteDialog`, `ShortcutEditorDialog`, `io/GifEncoder`, `main.cpp` (lean entry point), `CliCommands.h`, `SelfTestCore.cpp`, `SelfTestPart1b.cpp` (split `_A`/`_B`/`_C` + flattened `#303` literal for MSVC `C1060` safety), `SelfTestExtra.cpp`, `SelfTestGui.cpp`, `SelfTestV7.cpp`, `SelfTestV8.cpp`, `ShowcaseCapture.cpp` (split `captureShowcasePart2`/`Part3`), and `CliAuditCommands.cpp`. Large test/capture TUs wrap `#pragma optimize("", off/on)` to keep MSVC frontend heap usage bounded under `-Jobs 2`.
 - See [`docs/research/2026-12-25-github-repo-deep-research.md`](docs/research/2026-12-25-github-repo-deep-research.md) and [`docs/research/2026-12-27-starred-full-technical-scan.md`](docs/research/2026-12-27-starred-full-technical-scan.md) for active, queued, and rejected repos.
 
 ---
@@ -101,4 +101,4 @@ python scripts\verify_exports.py out\export_verify
 2. Wire serialization & deserialization in `src/app/ProjectStore.cpp` preserving backward migration from `v1` without breaking existing `.crow` / JSON files.
 3. Update `Panel3DManager::computeSceneHash()` if the field affects 3D LT rendering.
 4. Keep mutations routed through `StudioSession::mutateWithUndo()` (respecting `beginUndoGesture()`/`endUndoGesture()`).
-5. Add round-trip and undo-equivalence coverage in `src/app/SelfTestV7.cpp` (or `SelfTestExtra.cpp`).
+5. Add round-trip and undo-equivalence coverage in `src/app/SelfTestV8.cpp` (or `SelfTestV7.cpp` / `SelfTestExtra.cpp`).

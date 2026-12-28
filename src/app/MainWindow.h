@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProjectStore.h"
+#include "core/shortcuts/ShortcutManager.h"
 #include "library/PanelTemplateDialog.h"
 #include "library/PanelTemplateLibrary.h"
 #include "library/BalloonStyleLibrary.h"
@@ -64,6 +65,15 @@ public:
     QString activeCrowPath() const { return m_activeProjectCrowPath; }
     bool isDirty() const { return m_isDirty; }
 
+    /* Crow Studio v8.0: Command Palette, Shortcut Editor, Workspace Presets, Recent Projects */
+    void showCommandPalette();
+    void showShortcutEditorDialog();
+    void applyWorkspacePreset(const QString &presetId);
+    void recordRecentProject(const QString &path);
+    QStringList recentProjects() const;
+    QString shortcutsFilePath() const;
+    void applyShortcutsFromManager();
+
     bool startAsyncExport(const QList<int> &pageIndices, const ExportProfile &profile, const QString &pdfDocumentPath = QString());
     void cancelAsyncExport();
     bool isAsyncExportRunning() const;
@@ -75,6 +85,13 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    static QString makeInfoText(const QString &title, const QString &body);
+    static QString toolLabel(StudioTool tool);
+    static QString selectionLabel(const StudioSession *session);
+    static QString snapshotStateForFile(const QString &filePath);
+    static int layerRowModelIndex(const QListWidget *list, int row, const StudioSession *session);
+
+    void rebuildRecentProjectsMenu();
     void polishDockTabBars();
     void shutdownAsyncExport();
     void handleExportBatchFinished(bool allOk, int succeededCount, int totalCount);
@@ -246,6 +263,16 @@ private:
     QAction *m_persp2PtAction = nullptr;
     QAction *m_persp3PtAction = nullptr;
     QAction *m_perspSnapAction = nullptr;
+    QAction *m_symOffAction = nullptr;
+    QAction *m_symVertAction = nullptr;
+    QAction *m_symHorizAction = nullptr;
+    QAction *m_symQuadAction = nullptr;
+    QAction *m_symRadial6Action = nullptr;
+    QAction *m_symRadial8Action = nullptr;
+    QMenu *m_recentProjectsMenu = nullptr;
+    QAction *m_localPropAction = nullptr;
+    QAction *m_generateMissingAssetAction = nullptr;
+    ShortcutManager m_shortcutManager;
     QAction *m_applyTemplateAction = nullptr;
     QAction *m_customizeLayoutAction = nullptr;
     QAction *m_enterTemplateEditAction = nullptr;
@@ -386,6 +413,15 @@ private:
     QDockWidget *m_pagesDock = nullptr;
     QDockWidget *m_inspectorDock = nullptr;
     QDockWidget *m_historyDock = nullptr;
+    QDockWidget *m_castDock = nullptr;
+    QDockWidget *m_materialsDock = nullptr;
+    QDockWidget *m_storyDock = nullptr;
+    QDockWidget *m_layersDock = nullptr;
+    QDockWidget *m_brushesDock = nullptr;
+    QDockWidget *m_snapshotsDock = nullptr;
+    QDockWidget *m_projectDock = nullptr;
+    QDockWidget *m_textDock = nullptr;
+    QDockWidget *m_polishDock = nullptr;
     QHash<int, QAction *> m_toolActions;
     int m_selectedLayerIndex = 0;
 };

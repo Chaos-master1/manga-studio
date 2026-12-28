@@ -331,6 +331,24 @@ void drawVectorGlyph(QPainter &p, StudioIconId id, const QColor &strokeColor, co
         p.drawRoundedRect(QRectF(3.5, 5.0, 17.0, 14.0), 2.0, 2.0);
         break;
     }
+    case StudioIconId::PanelKnife: {
+        // Two polygon panel halves separated by a diagonal blade gutter
+        QPolygonF topHalf;
+        topHalf << QPointF(3.5, 4.0) << QPointF(17.5, 4.0) << QPointF(3.5, 16.5);
+        QPolygonF botHalf;
+        botHalf << QPointF(20.5, 7.5) << QPointF(20.5, 20.0) << QPointF(6.5, 20.0);
+        p.setBrush(QColor(strokeColor.red(), strokeColor.green(), strokeColor.blue(), 26));
+        p.setPen(pen);
+        p.drawPolygon(topHalf);
+        p.drawPolygon(botHalf);
+        // Crimson diagonal blade line
+        p.setPen(accentPen);
+        p.drawLine(QPointF(2.5, 19.5), QPointF(21.5, 4.5));
+        p.setBrush(accentColor);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(21.0, 5.0), 1.6, 1.6);
+        break;
+    }
     }
 }
 

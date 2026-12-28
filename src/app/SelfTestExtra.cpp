@@ -1,5 +1,6 @@
 #include "SelfTestExtra.h"
 #include "SelfTestV7.h"
+#include "SelfTestV8.h"
 
 #include "MainWindow.h"
 
@@ -150,6 +151,10 @@
 #include <cstring>
 #include <functional>
 #include <thread>
+
+#ifdef _MSC_VER
+#pragma optimize("", off)
+#endif
 
 int runSelfTestPart2(int &verifiedAssertions)
 {
@@ -4965,6 +4970,9 @@ int runSelfTestPart3(int &verifiedAssertions)
     if (const int v7Rc = runSelfTestV7(verifiedAssertions); v7Rc != 0) {
         return v7Rc;
     }
+    if (const int v8Rc = runSelfTestV8(verifiedAssertions); v8Rc != 0) {
+        return v8Rc;
+    }
 
     StudioLog::writeLine(StudioLog::Level::Info,
         QStringLiteral("Self-test PASS (%1/%1 assertions verified).").arg(verifiedAssertions));
@@ -5059,6 +5067,13 @@ int runSelfTestGuiV61(int &guiVerified)
     if (const int v7GuiRc = runSelfTestGuiV7(guiVerified); v7GuiRc != 0) {
         return v7GuiRc;
     }
+    if (const int v8GuiRc = runSelfTestGuiV8(guiVerified); v8GuiRc != 0) {
+        return v8GuiRc;
+    }
     return 0;
 }
+
+#ifdef _MSC_VER
+#pragma optimize("", on)
+#endif
 

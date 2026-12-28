@@ -59,11 +59,14 @@ public:
     void replaceDocument(const ProjectDocument &document, int activePageIndex = 0, int activePanelIndex = 0);
     void addPage();
     bool movePage(int fromIndex, int toIndex);
+    bool deletePage(int index);
+    bool deleteActivePage();
     int appendDirectedPage(const PageNode &page);
     void addPanelToActivePage(const QRectF &normalizedRect);
     void duplicateActivePage();
     void splitActivePanel();
     bool slantSplitActivePanel(qreal slantOffset = 0.07);
+    int knifeSplitPanelsAlongLine(const QPointF &p0PageNorm, const QPointF &p1PageNorm, qreal gutterNorm = 0.016);
     void addBalloonToActivePanel(const QPointF &normalizedPoint);
     void cycleToneOnPanel(int panelIndex);
     void setActiveTool(StudioTool tool);
@@ -360,6 +363,16 @@ public:
     void setActivePagePerspectiveRuler(const PerspectiveRulerConfig &cfg, bool pushUndo = true);
     void togglePerspectiveRuler(int pointCount);
     bool syncPerspectiveRulerTo3DCamera(Panel3DManager *mgr);
+
+    /* Crow Studio v8.0: Interactive Symmetry Ruler (aspect-corrected on physical page mm) */
+    SymmetryRulerConfig activePageSymmetryRuler() const;
+    void setActivePageSymmetryRuler(const SymmetryRulerConfig &cfg, bool recordUndo = true);
+    void toggleSymmetryRuler(int mode = 1);
+    static QList<QList<StrokePoint>> buildSymmetryStrokes(
+        const QList<StrokePoint> &panelLocalPts,
+        const QRectF &panelRectNorm,
+        const SymmetryRulerConfig &cfg,
+        qreal pageAspect);
 
     static QList<StyleFormPack> availableStyleFormPacks();
     StyleFormPack activeStyleFormPack() const { return m_document.styleFormPack; }

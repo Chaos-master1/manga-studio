@@ -1183,3 +1183,57 @@ Deep maintenance, responsiveness, and architecture hardening pass covering undo 
   - `--selftest-gui`: **`52/52 assertions verified` (`EXIT 0`)** (`G46`: `idleOff=1 activeOn=1 clearedOff=1 probeMs=400 OK`; GUI thread `49588`: `0` `unique connections require`, `0` `[WARN]`, `0` `[ERROR]`).
   - `--export-verify-samples out\verify_v72` + `python scripts\verify_exports.py out\verify_v72`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\showcase_v72`: **`EXIT 0`, 30 PNGs**; `16_elite_dialogs_showcase.png` visually audited clean — Panel 4 displays `Story: Clause Director · Diffusion: ONNX Built-In` (zero `"Probing..."`).
+
+---
+
+## §76. Crow Studio v8.0 — Free-Angle Panel Knife, Aspect-Corrected Symmetry Ruler, Native GIF89a/MP4 Animatic 2.0, Command Palette & Shortcuts Editor, Storyboard 2.0 & MainWindow Modularization (2026-12-28)
+
+Major feature & workstation architecture milestone introducing pro-grade interactive authoring tools, native animated export, shell ergonomics, Storyboard 2.0, and 3-way `MainWindow` modularization with MSVC `C1060` heap hardening:
+
+- **Pillar 1 — Free-Angle Panel Knife (`StudioTool::PanelKnife`, `K`):**
+  - Added `StudioTool::PanelKnife` (`DocumentModel.h`), 2× vector glyph (`StudioIcons.h/.cpp`), and `deletePage(int)` / `deleteActivePage()` / `knifeSplitPanelsAlongLine(p0, p1, gutterNorm=0.016)` (`StudioSession.h/.cpp`) using aspect-corrected Sutherland-Hodgman polygon clipping, uniform physical gutter spacing, exact edge-crossing intersection interval `[hitMinProj, hitMaxProj]` for finite-segment vs polygon tests, balloon/object/stroke partitioning, fresh UUIDs, cleared baked cache on child B, and O(1-page) delta-undo (removed `m_document.history.append(...)` for exact full-doc SHA-256 undo/redo parity).
+  - Wired `DragTarget::PanelKnifeDraft`, Shift 15° angle snap, crimson-gold gutter preview band + dashed cut line, and `Qt::CrossCursor` in `PageCanvas.h/.cpp`. Handled `StudioTool::PanelKnife` **before** the `panelIndex < 0` early return in `mousePressEvent` so slashes can begin in page margins outside panels (fixing `G49`).
+- **Pillar 2 — Interactive 5-Mode Symmetry Ruler:**
+  - Added `SymmetryRulerConfig` (`enabled`, `mode` 1–5: Vertical / Horizontal / Quad / Radial6 / Radial8, `center`, `axisAngleDeg`) on `PageNode` with JSON round-trip (`DocumentModel.h`, `ProjectStore.cpp`).
+  - Added `activePageSymmetryRuler()`, `setActivePageSymmetryRuler()`, `toggleSymmetryRuler(int)`, and static `buildSymmetryStrokes(...)` with aspect-corrected physical circularity (`StudioSession.h/.cpp`). Updated `endStroke()` to commit primary + mirrored strokes in **one** O(1-page) delta-undo step (removed `m_document.history.append(...)` to preserve `#274` undo parity).
+  - Wired draggable diamond handle `DragTarget::SymmetryCenter`, violet dashed axes, and live mirrored stroke preview (`PageCanvas.h/.cpp`), plus `View -> Symmetry Ruler` submenu (`MainWindow`).
+- **Pillar 3 — Pure-C++ Animated GIF89a & FFmpeg MP4 Animatic Timeline 2.0:**
+  - Added `src/app/io/GifEncoder.h/.cpp` (`300` lines): fixed 256-color manga palette (6×6×6 RGB + 40-level grayscale), 4×4 Bayer dithering, Netscape 2.0 loop, variable-width LZW, atomic `QSaveFile`.
+  - Upgraded `src/app/AnimaticDialog.h/.cpp`: `exportAnimatedGif()`, `exportMp4ViaFfmpeg()`, per-clip `Zoom Start`/`Zoom End`, `Smooth Ease In/Out`, `Move Up`/`Move Down`, `FPS` (`8`/`12`/`15`/`24`), `Resolution` (`640x360`/`960x540`/`1280x720`), `animaticExportGifBtn`, and `animaticExportMp4Btn`.
+- **Pillar 4 — Command Palette (`Ctrl+K`), Keyboard Shortcuts Editor, Workspace Presets, Recent MRU & Dead Action Fix:**
+  - Added `src/app/CommandPaletteDialog.h/.cpp` (`245` lines, fuzzy menu indexer + keyboard navigation) and `src/app/ShortcutEditorDialog.h/.cpp` (`155` lines, searchable `ShortcutManager` UI with conflict highlighting & reset).
+  - Wired `ShortcutManager m_shortcutManager`, `Window -> Command Palette...` (`Ctrl+K`, `actionCommandPalette`), `Edit -> Keyboard Shortcuts...` (`actionKeyboardShortcuts`), `Window -> Workspace Presets` (`full`/`inking`/`staging3d`/`storyboard`), `File -> Open Recent` (`QSettings("CrowStudio", "MangaStudio")`, up to 8 paths), left-rail `Panel Knife` (`K`, `toolPanelKnifeAction`), and wired `Materials -> Generate Missing Asset` (`actionGenerateMissingAsset`) to `localPropAction->trigger()`.
+- **Pillar 5 — `StoryboardWallWidget` 2.0 (`443` lines):**
+  - Added SHA-1 content-hash `QPixmap` thumbnail caching (`cachedThumbnailCount()`, `lastCacheHits()`), drag-and-drop page card reordering (`application/x-crow-page-index`) + double-click open, `Delete Page` button (`storyboardDeletePageBtn`), and live chapter stats label (`storyboardStatsLabel`).
+- **Pillar 6 — 3-Way `MainWindow.cpp` Modularization & MSVC `C1060` Hardening:**
+  - Split `MainWindow.cpp` (`5,616` lines) into `MainWindow.cpp` (`2,704` lines), `MainWindowDocks.cpp` (`2,019` lines), and `MainWindowLibraries.cpp` (`1,110` lines).
+  - Added `[int]$Jobs = 4` (`--parallel $Jobs`) to `scripts/build-quick.ps1`; wrapped `#pragma optimize("", off/on)` around `SelfTestPart1b.cpp`, `SelfTestExtra.cpp`, and `ShowcaseCapture.cpp`; split `runSelfTestPart1b()` into `_A`/`_B`/`_C` (flattened 9-level `#303` `QJsonObject` literal, hoisted `mkTestLayer`/`mkTestStroke`); split `runCaptureShowcase()` into `captureShowcasePart2`/`Part3`; registered all new TUs in `CMakeLists.txt`.
+- **Pillar 7 — `SelfTestV8` (`src/app/SelfTestV8.h/.cpp`, `511` lines):**
+  - Headless `#383`–`#387`: diagonal PanelKnife recursive split + partitioning + delta-undo SHA-256 (`#383`), 5-mode SymmetryRuler physical circularity + single undo + JSON (`#384`), pure-C++ GIF89a export & `QImageReader` decode (`#385`), CommandPalette fuzzy ranking (`#386`, headless-safe), and multi-panel swipe uniform physical gutter (`#387`).
+  - GUI `G47`–`G50`: CommandPalette indexing (`124` actions) + `actionGenerateMissingAsset` wired (`G47`), 4 Workspace Presets + `ShortcutManager`/`ShortcutEditorDialog` (`77` rows) + MRU (`G48`), live `PageCanvas` mouse drags for `PanelKnife` (starting in page margin!) & Radial6 SymmetryRuler (`G49`), and Storyboard 2.0 SHA-1 cache & reorder (`G50`).
+- **Verified Final v8.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `--selftest` (thread `32192`): **`390/390 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#316`: `pages=100 (100 3D panels), save=125ms, load=29ms, cold5Pages=30ms, cachedVp=3.30ms/frame, hiRes3D=19ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4021KB time=3312ms OK`
+    - `#351`: `Blend2D 0.21.3 · x86_64 AVX2 JIT (16T) | b2d=1.78ms qp=17.61ms speedup=9.88x nz=413427 OK`
+    - `#353`: `fastgltf SIMD | fg=0.682ms leg=36.581ms speedup=53.6x (2240MB/s) OK`
+    - `#355`: `tinybvh Raytracer | tris=21770 build=9.59ms hitT=2.010 aoOcc=7502 OK`
+    - `#359`: `sets=3608/918/1260 slant=6 cont=0 avgCritic=98.8/100 OK`
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#381`: `pages=2->3 undo=2 redo=3 OK`
+    - `#382`: `gesture=1(10deg) upgrade=OK expanded=5/5 SHA256=OK`
+    - `#383`: `diag 1->2->3 poly=OK part=OK deltaUndo=1 SHA256=OK`
+    - `#384`: `5/5 modes radialCirc=OK commit=1+5 undo=1 json=OK`
+    - `#385`: `GIF89a 9469B frames=4 decoded=4 size=320x180 OK`
+    - `#386`: `fuzzy=779>92>-1 OK`
+    - `#387`: `swipe 2->4 hG=0.0200 vG=0.0200 OK`
+  - `--selftest-gui` (thread `48316`): **`56/56 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `G46`: `idleOff=1 activeOn=1 clearedOff=1 probeMs=393 OK`
+    - `G47`: `indexed=124 cfTop=1 ssTop=1 genAsset=wired OK`
+    - `G48`: `4 presets scRows=77 mru=OK`
+    - `G49`: `knife=1->2 radial6=6 undo=0 OK`
+    - `G50`: `cached=4 hits=4 reorder=OK`
+  - `--export-verify-samples out\verify_v80` + `python scripts\verify_exports.py out\verify_v80`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v80`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png`, `03_main_window_storyboard.png`, and `16_elite_dialogs_showcase.png` visually audited clean (left-rail Panel Knife icon, Storyboard 2.0 live stats + `Delete Page`, Animatic Timeline 2.0 GIF/MP4/ease/zoom/FPS/res controls, and AI Studio Dock `ONNX: 6/7` / `Story: Clause Director · Diffusion: ONNX Built-In` with zero clipping or overlap).

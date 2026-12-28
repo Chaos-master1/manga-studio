@@ -1429,6 +1429,19 @@ void PageCanvas::paintEvent(QPaintEvent *event)
                     painter.drawPath(ep);
                 } else {
                     StrokeEngine::paintTo(painter, inProgress, panelCanvasRect, pxPerMmCanvas);
+                    if (activePage->symmetryRuler.enabled) {
+                        const qreal trimW = (m_session->document().pageSpec.trimWidthMm > 1.0)
+                            ? m_session->document().pageSpec.trimWidthMm : 127.0;
+                        const qreal trimH = (m_session->document().pageSpec.trimHeightMm > 1.0)
+                            ? m_session->document().pageSpec.trimHeightMm : 182.0;
+                        const auto mirrorLists = StudioSession::buildSymmetryStrokes(
+                            inProgress.points, panel.normalizedRect, activePage->symmetryRuler, trimW / trimH);
+                        for (const auto &mPts : mirrorLists) {
+                            StrokeNode mirror = inProgress;
+                            mirror.points = mPts;
+                            StrokeEngine::paintTo(painter, mirror, panelCanvasRect, pxPerMmCanvas);
+                        }
+                    }
                 }
                 painter.restore();
             }
@@ -1619,6 +1632,61 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         if (pr.pointCount == 3) {
             drawVpFan(pr.vp3, QColor("#f59e0b"), QStringLiteral("VP3"));
         }
+        painter.restore();
+    }
+
+    if (activePage != nullptr && activePage->symmetryRuler.enabled) {
+        const SymmetryRulerConfig &sr = activePage->symmetryRuler;
+        const QPointF ctr(page.left() + sr.center.x() * page.width(), page.top() + sr.center.y() * page.height());
+        const qreal rayLen = std::hypot(page.width(), page.height()) * 1.15;
+        const qreal baseRad = qDegreesToRadians(sr.axisAngleDeg);
+        auto drawSymAxis = [&](qreal rad) {
+            const qreal dx = std::cos(rad) * rayLen;
+            const qreal dy = std::sin(rad) * rayLen;
+            painter.drawLine(QPointF(ctr.x() - dx, ctr.y() - dy), QPointF(ctr.x() + dx, ctr.y() + dy));
+        };
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor(179, 102, 255, 200), 1.5, Qt::DashLine));
+        switch (sr.mode) {
+        case 1: drawSymAxis(baseRad + M_PI_2); break;
+        case 2: drawSymAxis(baseRad); break;
+        case 3:
+            drawSymAxis(baseRad);
+            drawSymAxis(baseRad + M_PI_2);
+            break;
+        case 4:
+            for (int k = 0; k < 3; ++k) drawSymAxis(baseRad + (M_PI * k) / 3.0);
+            break;
+        case 5:
+            for (int k = 0; k < 4; ++k) drawSymAxis(baseRad + (M_PI * k) / 4.0);
+            break;
+        default: break;
+        }
+        QPolygonF diamond;
+        diamond << QPointF(ctr.x(), ctr.y() - 7.5) << QPointF(ctr.x() + 7.5, ctr.y())
+                << QPointF(ctr.x(), ctr.y() + 7.5) << QPointF(ctr.x() - 7.5, ctr.y());
+        painter.setPen(QPen(QColor("#11131a"), 1.6));
+        painter.setBrush(QColor("#b366ff"));
+        painter.drawPolygon(diamond);
+        painter.restore();
+    }
+
+    if (m_dragTarget == DragTarget::PanelKnifeDraft) {
+        const QPointF a(page.left() + m_knifeStartNorm.x() * page.width(), page.top() + m_knifeStartNorm.y() * page.height());
+        const QPointF b(page.left() + m_knifeCurrentNorm.x() * page.width(), page.top() + m_knifeCurrentNorm.y() * page.height());
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const qreal bandPx = qMax(4.0, 0.016 * page.height());
+        painter.setPen(QPen(QColor(220, 61, 52, 72), bandPx, Qt::SolidLine, Qt::FlatCap));
+        painter.drawLine(a, b);
+        painter.setPen(QPen(QColor(255, 200, 96, 235), 2.0, Qt::DashLine));
+        painter.drawLine(a, b);
+        painter.setPen(QPen(QColor("#14171f"), 1.5));
+        painter.setBrush(QColor("#dc3d34"));
+        painter.drawEllipse(a, 5.0, 5.0);
+        painter.setBrush(QColor("#ffc860"));
+        painter.drawEllipse(b, 5.0, 5.0);
         painter.restore();
     }
 
@@ -1996,6 +2064,15 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         return;
     }
 
+    if (m_session->activeTool() == StudioTool::PanelKnife) {
+        const QPointF normalizedPoint = normalizedPagePoint(event->position());
+        m_dragTarget = DragTarget::PanelKnifeDraft;
+        m_knifeStartNorm = normalizedPoint;
+        m_knifeCurrentNorm = normalizedPoint;
+        event->accept();
+        return;
+    }
+
     if (m_session->activeTool() == StudioTool::Fill) {
         const QPointF normPt = normalizedPagePoint(event->position());
         const QColor color = m_session->strokeColor().isValid() ? m_session->strokeColor() : m_session->fillConfig().color;
@@ -2054,6 +2131,22 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
 
     if (m_session->activeTool() == StudioTool::Select) {
         const PageNode *activePage = m_session->activePage();
+        if (activePage != nullptr && activePage->symmetryRuler.enabled) {
+            const QPointF layoutPt = toLayoutCoords(event->position());
+            const QPointF ctrPt(
+                page.left() + activePage->symmetryRuler.center.x() * page.width(),
+                page.top() + activePage->symmetryRuler.center.y() * page.height());
+            if (QLineF(layoutPt, ctrPt).length() <= 14.0) {
+                if (m_session && !m_dragGestureOpen) {
+                    m_session->beginUndoGesture();
+                    m_dragGestureOpen = true;
+                }
+                m_session->captureUndoPoint();
+                m_dragTarget = DragTarget::SymmetryCenter;
+                m_lastDragPoint = normalizedPoint;
+                return;
+            }
+        }
         if (activePage != nullptr && activePage->perspectiveRuler.enabled) {
             const PerspectiveRulerConfig &pr = activePage->perspectiveRuler;
             const QPointF layoutPt = toLayoutCoords(event->position());
@@ -2216,6 +2309,8 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         m_panelDraftStart = snapNormalizedPoint(normalizedPoint);
         m_panelDraftCurrent = snapNormalizedPoint(normalizedPoint);
         break;
+    case StudioTool::PanelKnife:
+        break; // Handled before panelIndex < 0 so slashes can start in page margins.
     case StudioTool::Balloon:
         if (balloonIndex < 0) {
             m_session->addBalloonToActivePanel(normalizedPoint);
@@ -2306,6 +2401,28 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
         m_gradCurrentNorm = currentNormalized;
         update();
         break;
+    case DragTarget::PanelKnifeDraft: {
+        QPointF endPt = currentNormalized;
+        if (event->modifiers() & Qt::ShiftModifier) {
+            const QPointF d = currentNormalized - m_knifeStartNorm;
+            const qreal len = std::hypot(d.x(), d.y());
+            if (len > 1.0e-4) {
+                const qreal snapRad = qDegreesToRadians(15.0);
+                const qreal ang = std::round(std::atan2(d.y(), d.x()) / snapRad) * snapRad;
+                endPt = m_knifeStartNorm + QPointF(len * std::cos(ang), len * std::sin(ang));
+            }
+        }
+        m_knifeCurrentNorm = endPt;
+        update();
+        break;
+    }
+    case DragTarget::SymmetryCenter: {
+        SymmetryRulerConfig sr = m_session->activePageSymmetryRuler();
+        sr.center = QPointF(std::clamp(currentNormalized.x(), 0.0, 1.0), std::clamp(currentNormalized.y(), 0.0, 1.0));
+        m_session->setActivePageSymmetryRuler(sr, false);
+        update();
+        break;
+    }
     case DragTarget::ResizePanel:
         m_session->resizeSelectedPanelTo(resizedRectFromDrag(currentNormalized));
         break;
@@ -2411,6 +2528,17 @@ void PageCanvas::mouseReleaseEvent(QMouseEvent *event)
             m_session->addGradientToActivePanel(sLocal, eLocal, gCol);
         }
         m_dragTarget = DragTarget::None;
+        update();
+        event->accept();
+        return;
+    }
+    if (m_dragTarget == DragTarget::PanelKnifeDraft) {
+        const QPointF p0 = m_knifeStartNorm;
+        const QPointF p1 = m_knifeCurrentNorm;
+        m_dragTarget = DragTarget::None;
+        if (m_session) {
+            m_session->knifeSplitPanelsAlongLine(p0, p1, 0.016);
+        }
         update();
         event->accept();
         return;
@@ -2547,6 +2675,10 @@ void PageCanvas::updateCursor()
 {
     if (m_session == nullptr) {
         setCursor(m_cursorManager.cursorFor(CursorType::Default));
+        return;
+    }
+    if (m_session->activeTool() == StudioTool::PanelKnife) {
+        setCursor(Qt::CrossCursor);
         return;
     }
     const int toolIndex = static_cast<int>(m_session->activeTool());

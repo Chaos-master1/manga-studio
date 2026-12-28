@@ -2,7 +2,8 @@ param(
     [ValidateSet("build", "selftest", "launch", "demo", "audit", "clean")]
     [string]$Action = "build",
     [string]$VrmPath = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [int]$Jobs = 4
 )
 
 $ErrorActionPreference = "Stop"
@@ -99,8 +100,8 @@ if ($Action -eq "build") {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    $buildCmd = ('"{0}" -arch=x64 >nul && "{1}" --build "{2}" --config Release --target mangastudio_native' -f $vsDevCmd, $cmakeExe, $buildDir)
-    Write-Host "Building Crow Studio (mangastudio_native)..."
+    $buildCmd = ('"{0}" -arch=x64 >nul && "{1}" --build "{2}" --config Release --target mangastudio_native --parallel {3}' -f $vsDevCmd, $cmakeExe, $buildDir, $Jobs)
+    Write-Host "Building Crow Studio (mangastudio_native, -j $Jobs)..."
     & cmd.exe /c $buildCmd
     exit $LASTEXITCODE
 }

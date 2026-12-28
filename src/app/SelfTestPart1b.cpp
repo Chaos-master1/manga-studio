@@ -149,7 +149,39 @@
 #include <functional>
 #include <thread>
 
-int runSelfTestPart1b(int &verifiedAssertions)
+#ifdef _MSC_VER
+#pragma optimize("", off)
+#endif
+
+static LayerNode mkTestLayer(const QString &id, const QString &name)
+{
+    LayerNode l;
+    l.id = id;
+    l.name = name;
+    l.visible = true;
+    l.opacity = 1.0;
+    l.blendMode = LayerBlendMode::Normal;
+    return l;
+}
+
+static StrokeNode mkTestStroke(const QString &layerId, const QString &layerName, QPointF p0, QPointF p1, qreal wPx, QColor col)
+{
+    StrokeNode st;
+    st.id = QStringLiteral("t-st-") + layerId;
+    st.tool = QStringLiteral("Ink");
+    st.layerId = layerId;
+    st.layerName = layerName;
+    st.coordSpace = QStringLiteral("panelNorm");
+    st.baseWidth = wPx;
+    st.widthMm = 0.0;
+    st.color = col;
+    st.points.append(StrokePoint(p0, 1.0));
+    st.points.append(StrokePoint(p1, 1.0));
+    st.normalizedRect = QRectF(p0, p1).normalized();
+    return st;
+}
+
+static int runSelfTestPart1b_A(int &verifiedAssertions)
 {
     /* 271: Wave 10 — Complete persistence round-trip (no silent field loss on save/load) */
     {
@@ -671,31 +703,6 @@ int runSelfTestPart1b(int &verifiedAssertions)
         ++verifiedAssertions;
 
     }
-
-    auto mkTestLayer = [](const QString &id, const QString &name) {
-        LayerNode l;
-        l.id = id;
-        l.name = name;
-        l.visible = true;
-        l.opacity = 1.0;
-        l.blendMode = LayerBlendMode::Normal;
-        return l;
-    };
-    auto mkTestStroke = [](const QString &layerId, const QString &layerName, QPointF p0, QPointF p1, qreal wPx, QColor col) {
-        StrokeNode st;
-        st.id = QStringLiteral("t-st-") + layerId;
-        st.tool = QStringLiteral("Ink");
-        st.layerId = layerId;
-        st.layerName = layerName;
-        st.coordSpace = QStringLiteral("panelNorm");
-        st.baseWidth = wPx;
-        st.widthMm = 0.0;
-        st.color = col;
-        st.points.append(StrokePoint(p0, 1.0));
-        st.points.append(StrokePoint(p1, 1.0));
-        st.normalizedRect = QRectF(p0, p1).normalized();
-        return st;
-    };
 
     /* 277: Wave 10 — Layer blend modes, non-beading layer opacity, and visibility */
     {
@@ -1513,7 +1520,11 @@ int runSelfTestPart1b(int &verifiedAssertions)
         ++verifiedAssertions;
 
     }
+    return 0;
+}
 
+static int runSelfTestPart1b_B(int &verifiedAssertions)
+{
     /* 287: Wave 10 — .crow portable blob folder beside DB & SHA-256 blob manifest verification on load */
     {
         QTemporaryDir baseDir;
@@ -2465,7 +2476,11 @@ int runSelfTestPart1b(int &verifiedAssertions)
         ++verifiedAssertions;
 
     }
+    return 0;
+}
 
+static int runSelfTestPart1b_C(int &verifiedAssertions)
+{
     /* #300: Wave 11 Task 1 — Pure #000 ink, lit paper-white calibration, per-instance ID edge,
      * isolated effectLayer speedlines + focus bone, depth-sorted Pass 1.5 BLEND, morph VB cache */
     {
@@ -2944,65 +2959,89 @@ int runSelfTestPart1b(int &verifiedAssertions)
         const int bvImgLen = embPngBytes.size();
         pad4();
 
-        QJsonObject root303{
-            {"asset", QJsonObject{{"version", "2.0"}}},
-            {"scene", 0},
-            {"scenes", QJsonArray{QJsonObject{{"nodes", QJsonArray{0}}}}},
-            {"nodes", QJsonArray{QJsonObject{{"name", "HeadMesh"}, {"mesh", 0}}}},
-            {"buffers", QJsonArray{QJsonObject{{"byteLength", bin.size()}}}},
-            {"bufferViews", QJsonArray{
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvPosOff}, {"byteLength", bvPosLen}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvJntOff}, {"byteLength", bvJntLen}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvWgtOff}, {"byteLength", bvWgtLen}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvIdxOff}, {"byteLength", bvIdxLen}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvM0Off},  {"byteLength", bvM0Len}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvM1Off},  {"byteLength", bvM1Len}},
-                QJsonObject{{"buffer", 0}, {"byteOffset", bvImgOff}, {"byteLength", bvImgLen}}
-            }},
-            {"accessors", QJsonArray{
-                QJsonObject{{"bufferView", 0}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}},
-                QJsonObject{{"bufferView", 1}, {"componentType", 5123}, {"count", 3}, {"type", "VEC4"}},
-                QJsonObject{{"bufferView", 2}, {"componentType", 5126}, {"count", 3}, {"type", "VEC4"}},
-                QJsonObject{{"bufferView", 3}, {"componentType", 5125}, {"count", 3}, {"type", "SCALAR"}},
-                QJsonObject{{"bufferView", 4}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}},
-                QJsonObject{{"bufferView", 5}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}}
-            }},
-            {"images", QJsonArray{
-                QJsonObject{{"bufferView", 6}, {"mimeType", "image/png"}},
-                QJsonObject{{"uri", "sidecar_tex.png"}},
-                QJsonObject{{"uri", "missing_tex_999.png"}}
-            }},
-            {"textures", QJsonArray{
-                QJsonObject{{"name", "webpExtTex"}, {"extensions", QJsonObject{{"EXT_texture_webp", QJsonObject{{"source", 0}}}}}},
-                QJsonObject{{"name", "sidecarTex"}, {"source", 1}},
-                QJsonObject{{"name", "missingTex"}, {"source", 2}}
-            }},
-            {"materials", QJsonArray{QJsonObject{{"name", "Face"}}}},
-            {"meshes", QJsonArray{QJsonObject{
-                {"name", "M0"},
-                {"primitives", QJsonArray{QJsonObject{
-                    {"attributes", QJsonObject{{"POSITION", 0}, {"JOINTS_0", 1}, {"WEIGHTS_0", 2}}},
-                    {"indices", 3},
-                    {"material", 0},
-                    {"targets", QJsonArray{QJsonObject{{"POSITION", 4}}, QJsonObject{{"POSITION", 5}}}}
-                }}}
-            }}},
-            {"extensions", QJsonObject{
-                {"VRMC_vrm", QJsonObject{
-                    {"specVersion", "1.0"},
-                    {"meta", QJsonObject{{"name", "Vrm1CustomExprTest"}}},
-                    {"humanoid", QJsonObject{{"humanBones", QJsonObject{{"hips", QJsonObject{{"node", 0}}}}}}},
-                    {"expressions", QJsonObject{
-                        {"preset", QJsonObject{
-                            {"happy", QJsonObject{{"morphTargetBinds", QJsonArray{QJsonObject{{"node", 0}, {"index", 0}, {"weight", 1.0}}}}}}
-                        }},
-                        {"custom", QJsonObject{
-                            {"smirk_custom", QJsonObject{{"morphTargetBinds", QJsonArray{QJsonObject{{"node", 0}, {"index", 1}, {"weight", 1.0}}}}}}
-                        }}
-                    }}
-                }}
-            }}
-        };
+        QJsonObject root303;
+        root303[QStringLiteral("asset")] = QJsonObject{{QStringLiteral("version"), QStringLiteral("2.0")}};
+        root303[QStringLiteral("scene")] = 0;
+        root303[QStringLiteral("scenes")] = QJsonArray{QJsonObject{{QStringLiteral("nodes"), QJsonArray{0}}}};
+        root303[QStringLiteral("nodes")] = QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("HeadMesh")}, {QStringLiteral("mesh"), 0}}};
+        root303[QStringLiteral("buffers")] = QJsonArray{QJsonObject{{QStringLiteral("byteLength"), bin.size()}}};
+
+        QJsonArray bvs303;
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvPosOff}, {QStringLiteral("byteLength"), bvPosLen}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvJntOff}, {QStringLiteral("byteLength"), bvJntLen}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvWgtOff}, {QStringLiteral("byteLength"), bvWgtLen}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvIdxOff}, {QStringLiteral("byteLength"), bvIdxLen}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvM0Off},  {QStringLiteral("byteLength"), bvM0Len}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvM1Off},  {QStringLiteral("byteLength"), bvM1Len}});
+        bvs303.append(QJsonObject{{QStringLiteral("buffer"), 0}, {QStringLiteral("byteOffset"), bvImgOff}, {QStringLiteral("byteLength"), bvImgLen}});
+        root303[QStringLiteral("bufferViews")] = bvs303;
+
+        QJsonArray acc303;
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 0}, {QStringLiteral("componentType"), 5126}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("VEC3")}});
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 1}, {QStringLiteral("componentType"), 5123}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("VEC4")}});
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 2}, {QStringLiteral("componentType"), 5126}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("VEC4")}});
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 3}, {QStringLiteral("componentType"), 5125}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("SCALAR")}});
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 4}, {QStringLiteral("componentType"), 5126}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("VEC3")}});
+        acc303.append(QJsonObject{{QStringLiteral("bufferView"), 5}, {QStringLiteral("componentType"), 5126}, {QStringLiteral("count"), 3}, {QStringLiteral("type"), QStringLiteral("VEC3")}});
+        root303[QStringLiteral("accessors")] = acc303;
+
+        QJsonArray imgs303;
+        imgs303.append(QJsonObject{{QStringLiteral("bufferView"), 6}, {QStringLiteral("mimeType"), QStringLiteral("image/png")}});
+        imgs303.append(QJsonObject{{QStringLiteral("uri"), QStringLiteral("sidecar_tex.png")}});
+        imgs303.append(QJsonObject{{QStringLiteral("uri"), QStringLiteral("missing_tex_999.png")}});
+        root303[QStringLiteral("images")] = imgs303;
+
+        QJsonObject tex0Ext;
+        tex0Ext[QStringLiteral("EXT_texture_webp")] = QJsonObject{{QStringLiteral("source"), 0}};
+        QJsonArray tex303;
+        tex303.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("webpExtTex")}, {QStringLiteral("extensions"), tex0Ext}});
+        tex303.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("sidecarTex")}, {QStringLiteral("source"), 1}});
+        tex303.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("missingTex")}, {QStringLiteral("source"), 2}});
+        root303[QStringLiteral("textures")] = tex303;
+        root303[QStringLiteral("materials")] = QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Face")}}};
+
+        QJsonObject attrs303;
+        attrs303[QStringLiteral("POSITION")] = 0;
+        attrs303[QStringLiteral("JOINTS_0")] = 1;
+        attrs303[QStringLiteral("WEIGHTS_0")] = 2;
+        QJsonArray targets303;
+        targets303.append(QJsonObject{{QStringLiteral("POSITION"), 4}});
+        targets303.append(QJsonObject{{QStringLiteral("POSITION"), 5}});
+        QJsonObject prim303;
+        prim303[QStringLiteral("attributes")] = attrs303;
+        prim303[QStringLiteral("indices")] = 3;
+        prim303[QStringLiteral("material")] = 0;
+        prim303[QStringLiteral("targets")] = targets303;
+        QJsonObject mesh303;
+        mesh303[QStringLiteral("name")] = QStringLiteral("M0");
+        mesh303[QStringLiteral("primitives")] = QJsonArray{prim303};
+        root303[QStringLiteral("meshes")] = QJsonArray{mesh303};
+
+        QJsonObject bindHappy;
+        bindHappy[QStringLiteral("node")] = 0;
+        bindHappy[QStringLiteral("index")] = 0;
+        bindHappy[QStringLiteral("weight")] = 1.0;
+        QJsonObject bindSmirk;
+        bindSmirk[QStringLiteral("node")] = 0;
+        bindSmirk[QStringLiteral("index")] = 1;
+        bindSmirk[QStringLiteral("weight")] = 1.0;
+        QJsonObject presetExprs;
+        presetExprs[QStringLiteral("happy")] = QJsonObject{{QStringLiteral("morphTargetBinds"), QJsonArray{bindHappy}}};
+        QJsonObject customExprs;
+        customExprs[QStringLiteral("smirk_custom")] = QJsonObject{{QStringLiteral("morphTargetBinds"), QJsonArray{bindSmirk}}};
+        QJsonObject exprs303;
+        exprs303[QStringLiteral("preset")] = presetExprs;
+        exprs303[QStringLiteral("custom")] = customExprs;
+        QJsonObject humanoid303;
+        humanoid303[QStringLiteral("humanBones")] = QJsonObject{{QStringLiteral("hips"), QJsonObject{{QStringLiteral("node"), 0}}}};
+        QJsonObject vrmc303;
+        vrmc303[QStringLiteral("specVersion")] = QStringLiteral("1.0");
+        vrmc303[QStringLiteral("meta")] = QJsonObject{{QStringLiteral("name"), QStringLiteral("Vrm1CustomExprTest")}};
+        vrmc303[QStringLiteral("humanoid")] = humanoid303;
+        vrmc303[QStringLiteral("expressions")] = exprs303;
+        QJsonObject exts303;
+        exts303[QStringLiteral("VRMC_vrm")] = vrmc303;
+        root303[QStringLiteral("extensions")] = exts303;
         QByteArray jsonBytes = QJsonDocument(root303).toJson(QJsonDocument::Compact);
         while (jsonBytes.size() % 4 != 0) jsonBytes.append(' ');
         QByteArray glb;
@@ -3073,4 +3112,15 @@ int runSelfTestPart1b(int &verifiedAssertions)
 
     return 0;
 }
+
+int runSelfTestPart1b(int &verifiedAssertions)
+{
+    if (const int rc = runSelfTestPart1b_A(verifiedAssertions); rc != 0) return rc;
+    if (const int rc = runSelfTestPart1b_B(verifiedAssertions); rc != 0) return rc;
+    return runSelfTestPart1b_C(verifiedAssertions);
+}
+
+#ifdef _MSC_VER
+#pragma optimize("", on)
+#endif
 
