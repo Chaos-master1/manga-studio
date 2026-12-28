@@ -11,6 +11,7 @@
 #include "CharacterForgeDialog.h"
 #include "CommandPaletteDialog.h"
 #include "ModelManagerDialog.h"
+#include "ScriptEditorDialog.h"
 #include "ShortcutEditorDialog.h"
 #include "../ai/AssistGateways.h"
 #include "../ai/MangaWorldEngine.h"
@@ -439,6 +440,8 @@ void MainWindow::buildMenus()
     auto *exportPsdAction = fileMenu->addAction("Export Multi-Layer PSD (.psd)");
     auto *exportEpubAction = fileMenu->addAction("Export EPUB 3 (Fixed-Layout)...");
     auto *exportBoothAction = fileMenu->addAction("Export Booth.pm Digital ZIP...");
+    auto *exportCbzAction = fileMenu->addAction("Export CBZ Comic Archive (.cbz)...");
+    exportCbzAction->setObjectName(QStringLiteral("actionExportCbz"));
     auto *exportCrowPackAction = fileMenu->addAction("Export Signed .crowpack Asset Bundle...");
     auto *installCrowPackAction = fileMenu->addAction("Install .crowpack Asset Bundle...");
     connect(exportCrowPackAction, &QAction::triggered, this, [this]() {
@@ -658,6 +661,30 @@ void MainWindow::buildMenus()
             QMessageBox::warning(this, QStringLiteral("Booth.pm Export"), res.errorMessage);
         }
     });
+    connect(exportCbzAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        const QString outPath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Export CBZ Comic Archive"),
+            m_projectRootPath + QStringLiteral("/exports/chapter.cbz"),
+            QStringLiteral("CBZ Comic Archive (*.cbz)"));
+        if (outPath.isEmpty()) return;
+        BookPublishOptions opts;
+        opts.dpi = 200;
+        opts.includeCleanRoomCert = true;
+        opts.panel3DManager = m_panel3DManager.get();
+        opts.screentoneLibrary = m_screentoneLibrary;
+        opts.balloonStyleLibrary = m_balloonStyleLibrary;
+        opts.textStyleLibrary = m_textStyleLibrary;
+        opts.blobsRootPath = QDir(m_projectRootPath).filePath(QStringLiteral("blobs"));
+        const BookPublishResult res = BookPublisher::exportCbz(m_session->document(), outPath, opts);
+        if (res.success) {
+            QMessageBox::information(this, QStringLiteral("CBZ Export"),
+                QStringLiteral("Exported %1-page CBZ archive (with ComicInfo.xml) to:\n%2")
+                    .arg(res.pageCount).arg(res.outputPath));
+        } else {
+            QMessageBox::warning(this, QStringLiteral("CBZ Export"), res.errorMessage);
+        }
+    });
     connect(exportWebtoonAction, &QAction::triggered, this, [this]() {
         if (!m_session) return;
         const QString outDir = QFileDialog::getExistingDirectory(
@@ -838,6 +865,10 @@ void MainWindow::buildMenus()
     auto *shortcutsAction = editMenu->addAction("Keyboard Shortcuts...");
     shortcutsAction->setObjectName(QStringLiteral("actionKeyboardShortcuts"));
     connect(shortcutsAction, &QAction::triggered, this, &MainWindow::showShortcutEditorDialog);
+    auto *scriptEditorAction = editMenu->addAction("Chapter Script && Lettering Editor...");
+    scriptEditorAction->setObjectName(QStringLiteral("actionScriptEditor"));
+    scriptEditorAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+L")));
+    connect(scriptEditorAction, &QAction::triggered, this, &MainWindow::showScriptEditorDialog);
 
     auto *pageMenu = menuBar()->addMenu("&Page");
     auto *addPageAction = pageMenu->addAction("Add Page");
@@ -847,6 +878,23 @@ void MainWindow::buildMenus()
     slantSplitAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
     connect(slantSplitAction, &QAction::triggered, this, [this]() {
         if (m_session) m_session->slantSplitActivePanel(0.07);
+    });
+    auto *convertPolyAction = pageMenu->addAction("Convert Panel to Slanted Polygon");
+    convertPolyAction->setObjectName(QStringLiteral("actionConvertPanelPolygon"));
+    connect(convertPolyAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->convertActivePanelToPolygon();
+    });
+    auto *borderlessAction = pageMenu->addAction("Toggle Panel Borderless (Tachikiri)");
+    borderlessAction->setObjectName(QStringLiteral("actionTogglePanelBorderless"));
+    connect(borderlessAction, &QAction::triggered, this, [this]() {
+        if (m_session && m_session->activePanel()) {
+            m_session->setActivePanelBorderless(!m_session->activePanel()->borderless);
+        }
+    });
+    auto *fullBleedAction = pageMenu->addAction("Toggle Panel Full-Bleed");
+    fullBleedAction->setObjectName(QStringLiteral("actionTogglePanelFullBleed"));
+    connect(fullBleedAction, &QAction::triggered, this, [this]() {
+        if (m_session) m_session->toggleActivePanelFullBleed();
     });
     pageMenu->addSeparator();
     m_applyTemplateAction = pageMenu->addAction("Apply Panel Template...");
@@ -1293,6 +1341,46 @@ void MainWindow::buildMenus()
         sr.center = m_session->activePanel()->normalizedRect.center();
         m_session->setActivePageSymmetryRuler(sr, true);
     });
+    auto *canvasXformMenu = viewMenu->addMenu("Canvas Transform");
+    m_flipCanvasHAction = canvasXformMenu->addAction("Flip Canvas Horizontal");
+    m_flipCanvasHAction->setObjectName(QStringLiteral("actionFlipCanvasH"));
+    m_flipCanvasHAction->setCheckable(true);
+    m_flipCanvasVAction = canvasXformMenu->addAction("Flip Canvas Vertical");
+    m_flipCanvasVAction->setObjectName(QStringLiteral("actionFlipCanvasV"));
+    m_flipCanvasVAction->setCheckable(true);
+    canvasXformMenu->addSeparator();
+    m_rotateCanvasLeftAction = canvasXformMenu->addAction("Rotate Canvas Left (-15°)");
+    m_rotateCanvasLeftAction->setObjectName(QStringLiteral("actionRotateCanvasLeft"));
+    m_rotateCanvasRightAction = canvasXformMenu->addAction("Rotate Canvas Right (+15°)");
+    m_rotateCanvasRightAction->setObjectName(QStringLiteral("actionRotateCanvasRight"));
+    m_resetCanvasTransformAction = canvasXformMenu->addAction("Reset Canvas Rotation && Flip");
+    m_resetCanvasTransformAction->setObjectName(QStringLiteral("actionResetCanvasTransform"));
+    connect(m_flipCanvasHAction, &QAction::toggled, this, [this](bool checked) {
+        if (m_session) m_session->setCanvasFlippedH(checked);
+    });
+    connect(m_flipCanvasVAction, &QAction::toggled, this, [this](bool checked) {
+        if (m_session) m_session->setCanvasFlippedV(checked);
+    });
+    connect(m_rotateCanvasLeftAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        qreal deg = std::fmod(m_session->document().view.canvasRotation - 15.0, 360.0);
+        if (deg > 180.0) deg -= 360.0;
+        if (deg < -180.0) deg += 360.0;
+        m_session->setCanvasRotation(deg);
+    });
+    connect(m_rotateCanvasRightAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        qreal deg = std::fmod(m_session->document().view.canvasRotation + 15.0, 360.0);
+        if (deg > 180.0) deg -= 360.0;
+        if (deg < -180.0) deg += 360.0;
+        m_session->setCanvasRotation(deg);
+    });
+    connect(m_resetCanvasTransformAction, &QAction::triggered, this, [this]() {
+        if (!m_session) return;
+        m_session->setCanvasRotation(0.0);
+        m_session->setCanvasFlippedH(false);
+        m_session->setCanvasFlippedV(false);
+    });
     viewMenu->addSeparator();
     auto *viewModeGroup = new QActionGroup(this);
     viewModeGroup->setExclusive(true);
@@ -1645,6 +1733,17 @@ void MainWindow::buildStatusBar()
     m_zoomLabel = new QLabel(QStringLiteral("Zoom: 100%"), this);
     m_zoomLabel->setMinimumWidth(110);
     statusBar()->addPermanentWidget(m_zoomLabel);
+
+    m_canvasTransformBtn = new QPushButton(QStringLiteral("View: 0°"), this);
+    m_canvasTransformBtn->setObjectName(QStringLiteral("statusCanvasTransformBtn"));
+    m_canvasTransformBtn->setToolTip(QStringLiteral("Click to reset canvas rotation & flip"));
+    m_canvasTransformBtn->setFlat(true);
+    m_canvasTransformBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { padding: 2px 8px; border-radius: 3px; color: #c7d0df; background: #1c212c; border: 1px solid #2d3446; font-size: 8.5pt; }"));
+    connect(m_canvasTransformBtn, &QPushButton::clicked, this, [this]() {
+        if (m_resetCanvasTransformAction) m_resetCanvasTransformAction->trigger();
+    });
+    statusBar()->addPermanentWidget(m_canvasTransformBtn);
 
     auto *brushSizeLabel = new QLabel(QStringLiteral("Brush:"), this);
     statusBar()->addPermanentWidget(brushSizeLabel);
@@ -2284,6 +2383,18 @@ void MainWindow::applyShortcutsFromManager()
     bindKey(m_toolActions.value(static_cast<int>(StudioTool::Lasso), nullptr), ShortcutAction::ToolLasso);
     bindKey(m_toolActions.value(static_cast<int>(StudioTool::Fill), nullptr), ShortcutAction::ToolFill);
     bindKey(m_toolActions.value(static_cast<int>(StudioTool::Gradient), nullptr), ShortcutAction::ToolGradient);
+    bindKey(m_rotateCanvasLeftAction, ShortcutAction::RotateCanvasLeft);
+    bindKey(m_rotateCanvasRightAction, ShortcutAction::RotateCanvasRight);
+    bindKey(m_flipCanvasHAction, ShortcutAction::FlipCanvasHorizontal);
+    bindKey(m_flipCanvasVAction, ShortcutAction::FlipCanvasVertical);
+    bindKey(m_resetCanvasTransformAction, ShortcutAction::ResetCanvasRotation);
+}
+
+void MainWindow::showScriptEditorDialog()
+{
+    if (!m_session) return;
+    ScriptEditorDialog dlg(m_session, this);
+    dlg.exec();
 }
 
 void MainWindow::showCommandPalette()

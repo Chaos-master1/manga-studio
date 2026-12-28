@@ -349,6 +349,8 @@ struct PanelNode
     QString compositionHint;
     PanelScene3D scene3d;
     QList<QPointF> polygonCorners; // Optional page-normalized vertices (>= 3) for slanted/polygonal panels
+    bool borderless = false;
+    qreal borderWidthScale = 1.0;
 };
 
 enum class PanelTemplateSource

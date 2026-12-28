@@ -1121,6 +1121,32 @@ void MainWindow::buildDockPanels()
     paletteTitle->setStyleSheet(QStringLiteral("font-size: 8pt; font-weight: 700; color: #9ca6b8; letter-spacing: 0.5px;"));
     brushesLayout->addWidget(paletteTitle);
 
+    auto *colorUtilRow = new QHBoxLayout();
+    auto *swapColorBtn = new QPushButton(QStringLiteral("Swap Ink / Paper (Shift+X)"), brushesContainer);
+    swapColorBtn->setObjectName(QStringLiteral("brushSwapColorBtn"));
+    swapColorBtn->setShortcut(QKeySequence(QStringLiteral("Shift+X")));
+    connect(swapColorBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session) return;
+        const QColor cur = m_session->strokeColor().isValid() ? m_session->strokeColor() : QColor(QStringLiteral("#111318"));
+        const QColor next = m_secondaryStrokeColor.isValid() ? m_secondaryStrokeColor : QColor(QStringLiteral("#ffffff"));
+        m_secondaryStrokeColor = cur;
+        m_session->setStrokeColor(next);
+        refreshBrushesDock();
+    });
+    auto *customColorBtn = new QPushButton(QStringLiteral("Custom Color..."), brushesContainer);
+    customColorBtn->setObjectName(QStringLiteral("brushCustomColorBtn"));
+    connect(customColorBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_session) return;
+        const QColor picked = QColorDialog::getColor(m_session->strokeColor(), this, QStringLiteral("Pick Ink Color"));
+        if (picked.isValid()) {
+            m_session->setStrokeColor(picked);
+            refreshBrushesDock();
+        }
+    });
+    colorUtilRow->addWidget(swapColorBtn, 1);
+    colorUtilRow->addWidget(customColorBtn, 0);
+    brushesLayout->addLayout(colorUtilRow);
+
     auto *swatchGrid = new QGridLayout();
     swatchGrid->setSpacing(6);
     struct SwatchSpec {
@@ -1469,6 +1495,26 @@ void MainWindow::refreshUi()
         m_symQuadAction->setChecked(sr.enabled && sr.mode == 3);
         m_symRadial6Action->setChecked(sr.enabled && sr.mode == 4);
         m_symRadial8Action->setChecked(sr.enabled && sr.mode == 5);
+    }
+    if (m_flipCanvasHAction && m_flipCanvasVAction) {
+        const QSignalBlocker bfH(m_flipCanvasHAction);
+        const QSignalBlocker bfV(m_flipCanvasVAction);
+        m_flipCanvasHAction->setChecked(document.view.canvasFlippedH);
+        m_flipCanvasVAction->setChecked(document.view.canvasFlippedV);
+    }
+    if (m_canvasTransformBtn) {
+        const qreal rot = document.view.canvasRotation;
+        const bool fh = document.view.canvasFlippedH;
+        const bool fv = document.view.canvasFlippedV;
+        const bool active = (std::abs(rot) > 0.05) || fh || fv;
+        QStringList parts;
+        parts << QStringLiteral("%1%2°").arg(rot > 0.05 ? QStringLiteral("+") : QString()).arg(qRound(rot));
+        if (fh) parts << QStringLiteral("FlipH");
+        if (fv) parts << QStringLiteral("FlipV");
+        m_canvasTransformBtn->setText(QStringLiteral("View: %1").arg(parts.join(QStringLiteral(" · "))));
+        m_canvasTransformBtn->setStyleSheet(active
+            ? QStringLiteral("QPushButton { padding: 2px 8px; border-radius: 3px; color: #fff8ed; background: #92400e; border: 1px solid #f59e0b; font-size: 8.5pt; font-weight: 600; }")
+            : QStringLiteral("QPushButton { padding: 2px 8px; border-radius: 3px; color: #c7d0df; background: #1c212c; border: 1px solid #2d3446; font-size: 8.5pt; }"));
     }
     if (m_stage3DDock) {
         m_stage3DDock->syncFromSession();

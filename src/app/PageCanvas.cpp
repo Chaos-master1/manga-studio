@@ -32,6 +32,7 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPen>
+#include <QPlainTextEdit>
 #include <QRectF>
 #include <QTimer>
 #include <QtMath>
@@ -162,6 +163,8 @@ void PageCanvas::setSession(StudioSession *session)
         return;
     }
 
+    cancelInlineBalloonEdit();
+
     if (m_session != nullptr) {
         disconnect(m_session, nullptr, this, nullptr);
     }
@@ -171,6 +174,10 @@ void PageCanvas::setSession(StudioSession *session)
     if (m_session != nullptr) {
         connect(m_session, &StudioSession::documentChanged, this, [this]() {
             if (m_session != nullptr) {
+                if (m_inlineBalloonEditor && m_inlineBalloonEditor->isVisible()
+                    && m_inlineEditPage != m_session->activePageIndex()) {
+                    cancelInlineBalloonEdit();
+                }
                 invalidateStrokeCacheForPage(m_session->activePageIndex());
                 const PageNode *pg = m_session->activePage();
                 if (!pg
@@ -1739,6 +1746,24 @@ void PageCanvas::paintEvent(QPaintEvent *event)
         if (selectedRect.isValid() && !selectedRect.isEmpty()) {
             drawResizeHandles(painter, selectedRect);
         }
+        const PanelNode *ap = m_session->activePanel();
+        if (ap != nullptr && ap->polygonCorners.size() >= 3
+            && m_session->activeBalloon() == nullptr && m_session->activeObject() == nullptr) {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            for (int k = 0; k < ap->polygonCorners.size(); ++k) {
+                const QPointF pt = mapPageNormalizedToWidget(ap->polygonCorners[k]);
+                const bool dragged = (m_dragTarget == DragTarget::PanelCorner && m_dragPanelCornerIdx == k);
+                const qreal r = 6.5;
+                QPolygonF diamond;
+                diamond << QPointF(pt.x(), pt.y() - r) << QPointF(pt.x() + r, pt.y())
+                        << QPointF(pt.x(), pt.y() + r) << QPointF(pt.x() - r, pt.y());
+                painter.setPen(QPen(QColor("#0f131b"), 1.6));
+                painter.setBrush(dragged ? QColor("#f59e0b") : QColor("#38bdf8"));
+                painter.drawPolygon(diamond);
+            }
+            painter.restore();
+        }
     }
 
     if (m_session != nullptr && m_session->activeTool() == StudioTool::Select) {
@@ -1976,6 +2001,9 @@ void PageCanvas::keyPressEvent(QKeyEvent *event)
 void PageCanvas::mousePressEvent(QMouseEvent *event)
 {
     QWidget::mousePressEvent(event);
+    if (isInlineBalloonEditing()) {
+        commitInlineBalloonEdit();
+    }
     setFocus();
 
     if (event->button() == Qt::MiddleButton) {
@@ -2193,6 +2221,25 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
     }
 
     if (m_session->activeTool() == StudioTool::Select) {
+        const PanelNode *ap = m_session->activePanel();
+        if (ap != nullptr && ap->polygonCorners.size() >= 3
+            && m_session->activeBalloon() == nullptr && m_session->activeObject() == nullptr) {
+            for (int k = 0; k < ap->polygonCorners.size(); ++k) {
+                const QPointF pt = mapPageNormalizedToWidget(ap->polygonCorners[k]);
+                if (QLineF(event->position(), pt).length() <= 12.0) {
+                    if (!m_dragGestureOpen) {
+                        m_session->beginUndoGesture();
+                        m_dragGestureOpen = true;
+                    }
+                    m_session->captureUndoPoint();
+                    m_dragTarget = DragTarget::PanelCorner;
+                    m_dragPanelCornerIdx = k;
+                    m_lastDragPoint = normalizedPoint;
+                    event->accept();
+                    return;
+                }
+            }
+        }
         const ResizeHandle handle = resizeHandleAt(event->position());
         if (handle != ResizeHandle::None) {
             if (m_session && !m_dragGestureOpen) {
@@ -2317,8 +2364,13 @@ void PageCanvas::mousePressEvent(QMouseEvent *event)
         }
         break;
     case StudioTool::Text:
-        if (balloonIndex < 0) {
-            m_session->selectPanel(panelIndex);
+        if (balloonIndex >= 0) {
+            startInlineBalloonEdit(panelIndex, balloonIndex);
+        } else {
+            m_session->addBalloonToActivePanel(normalizedPoint);
+            if (m_session->activeBalloonIndex() >= 0) {
+                startInlineBalloonEdit(panelIndex, m_session->activeBalloonIndex());
+            }
         }
         break;
     case StudioTool::Tone:
@@ -2425,6 +2477,10 @@ void PageCanvas::mouseMoveEvent(QMouseEvent *event)
     }
     case DragTarget::ResizePanel:
         m_session->resizeSelectedPanelTo(resizedRectFromDrag(currentNormalized));
+        break;
+    case DragTarget::PanelCorner:
+        m_session->moveActivePanelPolygonCorner(m_dragPanelCornerIdx, currentNormalized);
+        update();
         break;
     case DragTarget::ResizeBalloon:
         m_session->resizeSelectedBalloonTo(resizedRectFromDrag(currentNormalized));
@@ -2719,4 +2775,145 @@ QColor PageCanvas::sampleColorAt(const QPointF &canvasPoint) const
     const int px = qBound(0, qRound(pageNorm.x() * (rw - 1)), rw - 1);
     const int py = qBound(0, qRound(pageNorm.y() * (rh - 1)), rh - 1);
     return img.pixelColor(px, py);
+}
+
+bool PageCanvas::isInlineBalloonEditing() const
+{
+    return m_inlineBalloonEditor != nullptr && m_inlineBalloonEditor->isVisible();
+}
+
+bool PageCanvas::startInlineBalloonEdit(int panelIndex, int balloonIndex)
+{
+    if (m_session == nullptr) {
+        return false;
+    }
+    const PageNode *pg = m_session->activePage();
+    if (pg == nullptr || panelIndex < 0 || panelIndex >= pg->panels.size()) {
+        return false;
+    }
+    const PanelNode &panel = pg->panels[panelIndex];
+    if (balloonIndex < 0 || balloonIndex >= panel.balloons.size()) {
+        return false;
+    }
+    m_session->selectBalloon(panelIndex, balloonIndex);
+    const SpeechBalloonNode &bal = panel.balloons[balloonIndex];
+
+    if (!m_inlineBalloonEditor) {
+        m_inlineBalloonEditor = new QPlainTextEdit(this);
+        m_inlineBalloonEditor->setObjectName(QStringLiteral("inlineBalloonEditor"));
+        m_inlineBalloonEditor->setStyleSheet(QStringLiteral(
+            "QPlainTextEdit { background: #121620; color: #f1f5f9; border: 2px solid #dc3d34; "
+            "border-radius: 4px; padding: 4px 6px; font-size: 9.5pt; }"));
+        m_inlineBalloonEditor->installEventFilter(this);
+    }
+
+    QRect editorRect = widgetRectForPageNorm(bal.normalizedRect).toAlignedRect();
+    const int ew = std::max(160, editorRect.width());
+    const int eh = std::max(56, editorRect.height());
+    const int maxX = std::max(0, width() - ew);
+    const int maxY = std::max(0, height() - eh);
+    editorRect = QRect(std::clamp(editorRect.x(), 0, maxX), std::clamp(editorRect.y(), 0, maxY), ew, eh);
+
+    m_inlineEditPage = m_session->activePageIndex();
+    m_inlineEditPanel = panelIndex;
+    m_inlineEditBalloon = balloonIndex;
+    m_inlineBalloonEditor->setGeometry(editorRect);
+    m_inlineBalloonEditor->setPlainText(bal.text);
+    m_inlineBalloonEditor->selectAll();
+    m_inlineBalloonEditor->show();
+    m_inlineBalloonEditor->raise();
+    m_inlineBalloonEditor->setFocus(Qt::MouseFocusReason);
+    return true;
+}
+
+void PageCanvas::commitInlineBalloonEdit()
+{
+    if (m_committingInlineEdit || !m_inlineBalloonEditor || !m_inlineBalloonEditor->isVisible()) {
+        return;
+    }
+    m_committingInlineEdit = true;
+    const auto guard = qScopeGuard([this]() { m_committingInlineEdit = false; });
+    Q_UNUSED(guard);
+
+    const QString newText = m_inlineBalloonEditor->toPlainText();
+    const int editPage = m_inlineEditPage;
+    const int editPanel = m_inlineEditPanel;
+    const int editBalloon = m_inlineEditBalloon;
+    m_inlineBalloonEditor->hide();
+    m_inlineEditPage = -1;
+    m_inlineEditPanel = -1;
+    m_inlineEditBalloon = -1;
+
+    if (m_session == nullptr || editPage != m_session->activePageIndex()) {
+        return;
+    }
+    const PageNode *pg = m_session->activePage();
+    if (pg == nullptr || editPanel < 0 || editPanel >= pg->panels.size()) {
+        return;
+    }
+    const PanelNode &panel = pg->panels[editPanel];
+    if (editBalloon < 0 || editBalloon >= panel.balloons.size()) {
+        return;
+    }
+    if (panel.balloons[editBalloon].text != newText) {
+        m_session->selectBalloon(editPanel, editBalloon);
+        m_session->updateSelectedText(newText);
+    }
+}
+
+void PageCanvas::cancelInlineBalloonEdit()
+{
+    if (m_committingInlineEdit || !m_inlineBalloonEditor) {
+        return;
+    }
+    m_committingInlineEdit = true;
+    const auto guard = qScopeGuard([this]() { m_committingInlineEdit = false; });
+    Q_UNUSED(guard);
+    m_inlineBalloonEditor->hide();
+    m_inlineEditPage = -1;
+    m_inlineEditPanel = -1;
+    m_inlineEditBalloon = -1;
+}
+
+void PageCanvas::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (m_session != nullptr && event->button() == Qt::LeftButton) {
+        const StudioTool tool = m_session->activeTool();
+        if (tool == StudioTool::Select || tool == StudioTool::Text) {
+            const QPointF normalizedPoint = normalizedPagePoint(event->position());
+            const int panelIndex = m_session->panelIndexAt(normalizedPoint);
+            if (panelIndex >= 0) {
+                const int balloonIndex = m_session->balloonIndexAt(panelIndex, normalizedPoint);
+                if (balloonIndex >= 0) {
+                    startInlineBalloonEdit(panelIndex, balloonIndex);
+                    event->accept();
+                    return;
+                }
+            }
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+bool PageCanvas::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_inlineBalloonEditor && m_inlineBalloonEditor != nullptr) {
+        if (event->type() == QEvent::KeyPress) {
+            auto *ke = static_cast<QKeyEvent *>(event);
+            if (ke->key() == Qt::Key_Escape) {
+                cancelInlineBalloonEdit();
+                setFocus();
+                return true;
+            }
+            if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter)
+                && (ke->modifiers() & Qt::ControlModifier)) {
+                commitInlineBalloonEdit();
+                setFocus();
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            commitInlineBalloonEdit();
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }

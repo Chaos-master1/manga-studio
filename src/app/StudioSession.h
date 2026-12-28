@@ -67,6 +67,11 @@ public:
     void splitActivePanel();
     bool slantSplitActivePanel(qreal slantOffset = 0.07);
     int knifeSplitPanelsAlongLine(const QPointF &p0PageNorm, const QPointF &p1PageNorm, qreal gutterNorm = 0.016);
+    bool convertActivePanelToPolygon();
+    bool moveActivePanelPolygonCorner(int cornerIndex, const QPointF &normalizedPos);
+    void setActivePanelBorderless(bool borderless);
+    void setActivePanelBorderWidthScale(qreal scale);
+    void toggleActivePanelFullBleed();
     void addBalloonToActivePanel(const QPointF &normalizedPoint);
     void cycleToneOnPanel(int panelIndex);
     void setActiveTool(StudioTool tool);
@@ -158,6 +163,19 @@ public:
     void resetViewState();
 
     // Cross-page Find & Replace (dialogue balloons & SFX labels)
+    struct ScriptBalloonEdit
+    {
+        QString balloonId;
+        int pageIndex = -1;
+        int panelIndex = -1;
+        int balloonIndex = -1;
+        QString text;
+        QString styleName;
+        bool verticalText = false;
+        bool updateStyle = false;
+        bool updateVertical = false;
+    };
+    int applyChapterScriptEdits(const QList<ScriptBalloonEdit> &edits);
     int countTextMatches(const QString &query, bool caseSensitive = false) const;
     int findReplaceText(const QString &query, const QString &replacement, bool caseSensitive = false, bool replaceAll = true);
 

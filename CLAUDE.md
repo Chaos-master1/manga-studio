@@ -1237,3 +1237,55 @@ Major feature & workstation architecture milestone introducing pro-grade interac
     - `G50`: `cached=4 hits=4 reorder=OK`
   - `--export-verify-samples out\verify_v80` + `python scripts\verify_exports.py out\verify_v80`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
   - `--capture-showcase out\showcase_v80`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png`, `03_main_window_storyboard.png`, and `16_elite_dialogs_showcase.png` visually audited clean (left-rail Panel Knife icon, Storyboard 2.0 live stats + `Delete Page`, Animatic Timeline 2.0 GIF/MP4/ease/zoom/FPS/res controls, and AI Studio Dock `ONNX: 6/7` / `Story: Clause Director · Diffusion: ONNX Built-In` with zero clipping or overlap).
+
+---
+
+## §77. Crow Studio v9.0 — Direct On-Canvas Balloon Lettering, Slanted Polygon Vertex Editing & Tachikiri Bleed, Chapter Script Editor, Universal CBZ Exporter, Canvas Transform HUD & Monolith Splits (2026-12-28)
+
+High-leverage daily-driver manga workflow release paired with structural modularization across `StudioSession` and `SelfTestExtra`:
+
+- **Pillar 1 — Direct On-Canvas Inline Balloon Lettering (`PageCanvas.h/.cpp`):**
+  - Double-click on any speech balloon (`Select` or `Text` tool) or click with `StudioTool::Text` opens an inline `QPlainTextEdit` (`inlineBalloonEditor`) clamped over the balloon rect; `Ctrl+Enter` / focus-out commits as one undoable `updateSelectedText()` edit, `Esc` cancels, and session/page switches cancel cleanly.
+- **Pillar 2 — Interactive Slanted Polygon Vertex Editing, Borderless (`Tachikiri`) & Full-Bleed:**
+  - Added `PanelNode::borderless` (`false`) and `PanelNode::borderWidthScale` (`1.0`, clamped `0.25..4.0`) with minimal conditional JSON serialization (`DocumentModel.h`, `ProjectStore.cpp`).
+  - Updated `PageRenderer.cpp`: scales border stroke by `borderWidthScale`; when `borderless == true`, exports draw **zero** border pixels while editor view draws a crisp dashed guide outline.
+  - Added `convertActivePanelToPolygon()`, `moveActivePanelPolygonCorner()`, `setActivePanelBorderless()`, `setActivePanelBorderWidthScale()`, and `toggleActivePanelFullBleed()` (`StudioSessionDrawing.cpp`, all O(1-page) delta-undo).
+  - Wired `DragTarget::PanelCorner` draggable cyan-gold diamond handles on polygonal panels in `PageCanvas.h/.cpp`, plus `Convert Panel to Slanted Polygon`, `Toggle Panel Borderless (Tachikiri)`, and `Toggle Panel Full-Bleed` in `&Page` (`MainWindow.cpp`).
+- **Pillar 3 — Chapter Script & Lettering Editor (`ScriptEditorDialog.h/.cpp`, `480` lines):**
+  - Added `StudioSession::ScriptBalloonEdit` + `applyChapterScriptEdits()` (single undoable batch transaction; resolves by `(pageIndex, panelIndex, balloonIndex)` first with optional `balloonId` fallback because `renumberBalloons()` reuses `balloon-1` across panels/pages — caught by `#389`).
+  - Built filterable 6-column table UI (`Page`/`Panel`/`Style`/`Vert`/`Dialogue`/`Chars`), live stats, `Jump to Canvas`, active-page vertical/horizontal batch buttons, and headless-safe `.txt`/`.json` import/export wired to `Edit -> Chapter Script && Lettering Editor...` (`Ctrl+Alt+L`).
+- **Pillar 4 — Universal `.cbz` Comic Archive Exporter (`BookPublisher.h/.cpp`):**
+  - Added `BookPublisher::exportCbz()` bundling `001.png`..`NNN.png`, standards-compliant `ComicInfo.xml` (RTL `YesAndRightToLeft` / LTR `No` / Webtoon `Yes`, `FrontCover`, `PageCount`, `Notes` with `cert.certificateSha256`), and `CLEAN_ROOM_PROVENANCE.json`, wired to `&File -> Export CBZ Comic Archive (.cbz)...` (`actionExportCbz`).
+- **Pillar 5 — Canvas Transform HUD, Shortcut De-Conflict & Ink/Paper Swap:**
+  - Updated `ShortcutManager.cpp` defaults `RotateCanvasLeft`/`RotateCanvasRight` to `Alt+Left`/`Alt+Right` (removing `[` / `]` brush-size conflict; `ShortcutAction::Count` unchanged at `77`).
+  - Added `&View -> Canvas Transform` submenu (`Flip H`/`Flip V`/`Rotate ±15°`/`Reset`), clickable status bar `View: 0°` pill (`statusCanvasTransformBtn`, amber highlight when transformed), and Brushes dock `Swap Ink / Paper (Shift+X)` + `Custom Color...` (`MainWindow.h/.cpp`, `MainWindowDocks.cpp`).
+- **Pillar 6 — Structural Splits & `SelfTestV9` (`435` lines):**
+  - Split `StudioSession.cpp` (`5,004` → `3,511` lines + `StudioSessionDrawing.cpp` `1,739` lines) and `SelfTestExtra.cpp` (`5,079` → `3,211` lines + `SelfTestExtraPart2.cpp` `2,039` lines); registered all new TUs in `CMakeLists.txt` (`/bigobj` on `SelfTestExtraPart2.cpp`).
+  - Added headless `#388`–`#391` and GUI `G51`–`G54` in `src/app/SelfTestV9.h/.cpp`.
+- **Verified Final v9.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `--selftest` (thread `34996`): **`394/394 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical)
+    - `#316`: `pages=100 (100 3D panels), save=210ms, load=32ms, cold5Pages=37ms, cachedVp=4.20ms/frame, hiRes3D=42ms OK`
+    - `#347`: `pages=8 panels=30 cont=0 avgCritic=98/100 pdf=4021KB time=3694ms OK`
+    - `#351`: `Blend2D 0.21.3 · x86_64 AVX2 JIT (16T) | b2d=2.04ms qp=23.08ms speedup=11.30x nz=413427 OK`
+    - `#353`: `fastgltf SIMD | fg=0.854ms leg=37.357ms speedup=43.7x (1789MB/s) OK`
+    - `#355`: `tinybvh Raytracer | tris=21770 build=9.58ms hitT=2.010 aoOcc=7502 OK`
+    - `#359`: `sets=3608/918/1260 slant=6 cont=0 avgCritic=98.8/100 OK`
+    - `#375`: `face=happy/surprised overlayDiff=1020 live=[DirectML GPU (DWPose) hands=0 face=1]`
+    - `#388`: `corners=4 undo=SHA256 borderlessEdge=0 fullBleed=OK`
+    - `#389`: `text=291B batch=2 undo/redo=SHA256 OK`
+    - `#390`: `pages=2 entries=4 xml=OK p1=357x512 RTL/LTR=OK`
+    - `#391`: `rot=30 flipHV=1 json=OK reset=OK`
+  - `--selftest-gui` (thread `54360`): **`60/60 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `G46`: `idleOff=1 activeOn=1 clearedOff=1 probeMs=389 OK`
+    - `G47`: `indexed=136 cfTop=1 ssTop=1 genAsset=wired OK`
+    - `G48`: `4 presets scRows=77 mru=OK`
+    - `G49`: `knife=1->2 radial6=6 undo=0 OK`
+    - `G50`: `cached=4 hits=4 reorder=OK`
+    - `G51`: `dblClick=OK commit=OK undo=OK`
+    - `G52`: `drag=OK undo=OK`
+    - `G53`: `rows=4 filter=OK edit=OK`
+    - `G54`: `hud=OK reset=OK palette=CBZ/Script OK`
+  - `--export-verify-samples out\verify_v90` + `python scripts\verify_exports.py out\verify_v90`: **`ALL EXTERNAL CHECKS PASSED` (`EXIT 0`)**.
+  - `--capture-showcase out\showcase_v90`: **`EXIT 0`, 30 PNGs**; `01_main_window_single.png` (status bar `View: 0°` pill & clean layout) and `16_elite_dialogs_showcase.png` visually audited clean.

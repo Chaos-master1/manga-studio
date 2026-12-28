@@ -16,6 +16,7 @@ class QKeyEvent;
 class QMenu;
 class QMouseEvent;
 class QPaintEvent;
+class QPlainTextEdit;
 class QTabletEvent;
 class QTimer;
 class QWheelEvent;
@@ -78,6 +79,13 @@ public:
     bool useBlend2DCanvas() const { return m_useBlend2DCanvas; }
     bool isMarchingAntsTimerActive() const;
 
+    /* Crow Studio v9.0: Direct on-canvas inline speech balloon lettering */
+    bool startInlineBalloonEdit(int panelIndex, int balloonIndex);
+    void commitInlineBalloonEdit();
+    void cancelInlineBalloonEdit();
+    bool isInlineBalloonEditing() const;
+    QPlainTextEdit *inlineBalloonEditor() const { return m_inlineBalloonEditor; }
+
     /* Magnetic 1/2/3-point perspective ray snap in normalized page coords (shared between live ink & tests). */
     static QPointF snapPointToPerspectiveRay(
         const QPointF &originNorm,
@@ -99,6 +107,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -108,6 +117,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum class DragTarget
@@ -118,6 +128,7 @@ private:
         Object,
         PanelDraft,
         ResizePanel,
+        PanelCorner,
         ResizeBalloon,
         ResizeObject,
         Stroke,
@@ -215,6 +226,12 @@ private:
     qreal m_ftStartScaleX = 1.0;
     qreal m_ftStartScaleY = 1.0;
     int m_dragStrokeNodeIdx = -1;
+    int m_dragPanelCornerIdx = -1;
+    QPlainTextEdit *m_inlineBalloonEditor = nullptr;
+    int m_inlineEditPage = -1;
+    int m_inlineEditPanel = -1;
+    int m_inlineEditBalloon = -1;
+    bool m_committingInlineEdit = false;
     bool m_showRenderDiffOverlay = false;
     bool m_useBlend2DCanvas = true;
 

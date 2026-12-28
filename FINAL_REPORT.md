@@ -261,3 +261,22 @@ Major feature and workstation architecture release (full details in [`CLAUDE.md`
 | `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
 
 Key highlights: free-angle `PanelKnife` (`K`) with physical aspect-corrected polygon clipping, uniform physical gutter, exact segment-edge intersection interval, content partitioning, margin-start drag support (`G49`), and O(1-page) delta-undo (`#383`, `#387`); 5-mode aspect-corrected `SymmetryRuler` with draggable center handle, live mirrored preview, single-step delta-undo, and JSON round-trip (`#384`, `G49`); pure-C++ `GifEncoder` (fixed 256-color palette, Bayer dithering, Netscape 2.0 loop, LZW) + `AnimaticDialog` 2.0 (animated GIF89a, FFmpeg MP4, per-clip zoom/ease/reorder, FPS/res) (`#385`); `CommandPaletteDialog` (`Ctrl+K`, `124` indexed actions), `ShortcutEditorDialog` (`77` rows, conflict highlight, JSON persistence), 4 Workspace Presets, Recent Projects MRU, and wired `actionGenerateMissingAsset` (`#386`, `G47`–`G48`); `StoryboardWallWidget` 2.0 with SHA-1 thumbnail cache, drag-and-drop reorder, `Delete Page`, and live stats (`G50`); and 3-way `MainWindow.cpp` split (`MainWindow.cpp` `2,704` + `MainWindowDocks.cpp` `2,019` + `MainWindowLibraries.cpp` `1,110` lines) with `-Jobs` flag and MSVC `C1060` hardening.
+
+---
+
+## 11. Crow Studio v9.0 — Direct On-Canvas Balloon Lettering, Slanted Polygon Vertex Editing & Tachikiri Bleed, Chapter Script Editor, Universal CBZ Exporter, Canvas Transform HUD & Monolith Splits (`2026-12-28`)
+
+Daily-driver workflow and modularization release (full details in [`CLAUDE.md`](CLAUDE.md) §77):
+
+| Gate | Result |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Headless Suite (`--selftest`, thread `34996`) | **PASS (`394/394`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#388`–`#391`)** |
+| GUI Suite (`--selftest-gui`, thread `54360`) | **PASS (`60/60`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G51`–`G54`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| 100-Page Live 3D Benchmark (`#316`) | **PASS (`save=210ms`, `load=32ms`, `cold5Pages=37ms`, `cachedVp=4.20ms/f`, `hiRes3D=42ms`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v90`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| Showcase Regeneration (`--capture-showcase out\showcase_v90`) | **PASS (`EXIT 0`, 30 PNGs; `01` `View: 0°` pill & `16` visually audited clean)** |
+| `CLAUDE.md` Sync & Repo Hygiene | **Byte-for-byte SHA-256 synced; `crow_noir_p` absent** |
+
+Key highlights: direct on-canvas inline balloon lettering (`G51`); `PanelNode::borderless` / `borderWidthScale`, full-bleed toggle, and interactive slanted polygon corner handles (`#388`, `G52`); `ScriptEditorDialog` (`Ctrl+Alt+L`, filterable 6-column table, `.txt`/`.json` import/export, single-step multi-page undo fixing non-unique `balloon-1` ID collision) (`#389`, `G53`); `BookPublisher::exportCbz()` with `ComicInfo.xml` & Clean-Room provenance (`#390`); `&View -> Canvas Transform` (`Alt+Left/Right` de-conflicted from `[`/`]`, `H`/`V` flip, clickable `View: 0°` pill) + Brushes `Swap Ink / Paper (Shift+X)` & `Custom Color...` (`#391`, `G54`, `136` indexed palette actions); and monolith splits (`StudioSession.cpp` `5,004→3,511` + `StudioSessionDrawing.cpp` `1,739` lines; `SelfTestExtra.cpp` `5,079→3,211` + `SelfTestExtraPart2.cpp` `2,039` lines).

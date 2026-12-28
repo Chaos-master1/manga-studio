@@ -518,7 +518,7 @@ QJsonObject serializePanel(const PanelNode &panel)
         polyCorners.append(QJsonObject{{"x", pt.x()}, {"y", pt.y()}});
     }
 
-    return {
+    QJsonObject obj{
         {"id", panel.id},
         {"label", panel.label},
         {"x", panel.normalizedRect.x()},
@@ -544,6 +544,13 @@ QJsonObject serializePanel(const PanelNode &panel)
         {"compositionHint", panel.compositionHint},
         {"scene3d", serializePanelScene3D(panel.scene3d)}
     };
+    if (panel.borderless) {
+        obj.insert(QStringLiteral("borderless"), true);
+    }
+    if (std::abs(panel.borderWidthScale - 1.0) > 1.0e-6) {
+        obj.insert(QStringLiteral("borderWidthScale"), panel.borderWidthScale);
+    }
+    return obj;
 }
 
 PanelNode deserializePanel(const QJsonObject &json)
@@ -605,6 +612,8 @@ PanelNode deserializePanel(const QJsonObject &json)
     panel.notes = json["notes"].toString();
     panel.compositionHint = json["compositionHint"].toString();
     panel.scene3d = deserializePanelScene3D(json["scene3d"].toObject());
+    panel.borderless = json["borderless"].toBool(false);
+    panel.borderWidthScale = std::clamp(json["borderWidthScale"].toDouble(1.0), 0.25, 4.0);
     return panel;
 }
 

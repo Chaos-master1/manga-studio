@@ -352,10 +352,13 @@ set(CROW_STUDIO_SOURCES
     src/app/CliAuditCommands.cpp
     src/app/SelfTestExtra.cpp
     src/app/SelfTestExtra.h
+    src/app/SelfTestExtraPart2.cpp
     src/app/SelfTestV7.cpp
     src/app/SelfTestV7.h
     src/app/SelfTestV8.cpp
     src/app/SelfTestV8.h
+    src/app/SelfTestV9.cpp
+    src/app/SelfTestV9.h
     src/app/DocumentModel.cpp
     src/app/DocumentModel.h
     src/app/Theme.h
@@ -371,12 +374,15 @@ set(CROW_STUDIO_SOURCES
     src/app/StudioSession.cpp
     src/app/StudioSessionCastAssist.cpp
     src/app/StudioSession3DWorld.cpp
+    src/app/StudioSessionDrawing.cpp
     src/app/StudioSession.h
     src/app/MainWindow.cpp
     src/app/MainWindowDocks.cpp
     src/app/MainWindowLibraries.cpp
     src/app/CommandPaletteDialog.cpp
     src/app/CommandPaletteDialog.h
+    src/app/ScriptEditorDialog.cpp
+    src/app/ScriptEditorDialog.h
     src/app/ShortcutEditorDialog.cpp
     src/app/ShortcutEditorDialog.h
     src/app/MainWindow.h
@@ -608,7 +614,7 @@ target_include_directories(mangastudio_native PRIVATE
 
 if(MSVC)
     target_compile_options(mangastudio_native PRIVATE /W4 /permissive-)
-    set_source_files_properties(src/app/SelfTestCore.cpp src/app/SelfTestPart1b.cpp src/app/SelfTestExtra.cpp src/app/SelfTestGui.cpp src/app/SelfTestV7.cpp src/app/ShowcaseCapture.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+    set_source_files_properties(src/app/SelfTestCore.cpp src/app/SelfTestPart1b.cpp src/app/SelfTestExtra.cpp src/app/SelfTestExtraPart2.cpp src/app/SelfTestGui.cpp src/app/SelfTestV7.cpp src/app/ShowcaseCapture.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 else()
     target_compile_options(mangastudio_native PRIVATE -Wall -Wextra -Wpedantic)
 endif()

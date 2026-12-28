@@ -2201,14 +2201,27 @@ void PageRenderer::renderPage(
         painter.restore();
 
         if (drawFrames) {
-            const qreal borderPx = std::max(1.5, pageRect.width() * 0.0032);
+            const qreal widthScale = std::clamp(panel.borderWidthScale, 0.25, 4.0);
+            const qreal borderPx = std::max(1.5, pageRect.width() * 0.0032) * widthScale;
             const bool active = options.showGuidesAndMeta && (i == options.activePanelIndex);
-            painter.save();
-            painter.setRenderHint(QPainter::Antialiasing, panel.polygonCorners.size() >= 3);
-            painter.setPen(QPen(active ? QColor("#dc3d34") : QColor("#141210"), active ? borderPx + 1.0 : borderPx));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(panelPath);
-            painter.restore();
+            if (panel.borderless) {
+                if (options.showGuidesAndMeta) {
+                    painter.save();
+                    painter.setRenderHint(QPainter::Antialiasing, panel.polygonCorners.size() >= 3);
+                    QPen guidePen(active ? QColor("#dc3d34") : QColor("#556078"), 1.2, Qt::DashLine);
+                    painter.setPen(guidePen);
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPath(panelPath);
+                    painter.restore();
+                }
+            } else {
+                painter.save();
+                painter.setRenderHint(QPainter::Antialiasing, panel.polygonCorners.size() >= 3);
+                painter.setPen(QPen(active ? QColor("#dc3d34") : QColor("#141210"), active ? borderPx + 1.0 : borderPx));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPath(panelPath);
+                painter.restore();
+            }
         }
 
         if (drawBalloonsCategory) {

@@ -250,8 +250,8 @@ QKeySequence shortcutActionDefaultKey(ShortcutAction action)
     case ShortcutAction::ExportCurrentPage: return QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
     case ShortcutAction::ExportAllPages: return QKeySequence();
     case ShortcutAction::PanCanvas: return QKeySequence(Qt::Key_Space);
-    case ShortcutAction::RotateCanvasLeft: return QKeySequence(Qt::Key_BracketLeft);
-    case ShortcutAction::RotateCanvasRight: return QKeySequence(Qt::Key_BracketRight);
+    case ShortcutAction::RotateCanvasLeft: return QKeySequence(Qt::ALT | Qt::Key_Left);
+    case ShortcutAction::RotateCanvasRight: return QKeySequence(Qt::ALT | Qt::Key_Right);
     case ShortcutAction::FlipCanvasHorizontal: return QKeySequence(Qt::Key_H);
     case ShortcutAction::FlipCanvasVertical: return QKeySequence(Qt::Key_V);
     case ShortcutAction::ResetCanvasRotation: return QKeySequence(Qt::Key_0);

@@ -44,4 +44,9 @@ public:
         const ProjectDocument &document,
         const QString &zipFilePath,
         const BookPublishOptions &opts = BookPublishOptions{});
+
+    static BookPublishResult exportCbz(
+        const ProjectDocument &document,
+        const QString &cbzFilePath,
+        const BookPublishOptions &opts = BookPublishOptions{});
 };

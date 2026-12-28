@@ -68,6 +68,7 @@ public:
     /* Crow Studio v8.0: Command Palette, Shortcut Editor, Workspace Presets, Recent Projects */
     void showCommandPalette();
     void showShortcutEditorDialog();
+    void showScriptEditorDialog();
     void applyWorkspacePreset(const QString &presetId);
     void recordRecentProject(const QString &path);
     QStringList recentProjects() const;
@@ -218,6 +219,7 @@ private:
     BalloonStyleLibrary *m_balloonStyleLibrary = nullptr;
     QLabel *m_statusSummary = nullptr;
     QLabel *m_zoomLabel = nullptr;
+    QPushButton *m_canvasTransformBtn = nullptr;
     QDoubleSpinBox *m_brushSizeSpin = nullptr;
     QListWidget *m_pagesList = nullptr;
     QListWidget *m_castList = nullptr;
@@ -269,6 +271,12 @@ private:
     QAction *m_symQuadAction = nullptr;
     QAction *m_symRadial6Action = nullptr;
     QAction *m_symRadial8Action = nullptr;
+    QAction *m_flipCanvasHAction = nullptr;
+    QAction *m_flipCanvasVAction = nullptr;
+    QAction *m_rotateCanvasLeftAction = nullptr;
+    QAction *m_rotateCanvasRightAction = nullptr;
+    QAction *m_resetCanvasTransformAction = nullptr;
+    QColor m_secondaryStrokeColor = QColor(QStringLiteral("#ffffff"));
     QMenu *m_recentProjectsMenu = nullptr;
     QAction *m_localPropAction = nullptr;
     QAction *m_generateMissingAssetAction = nullptr;
