@@ -1580,26 +1580,204 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
         return bn;
     };
 
-    /* Custom Script One-Shot synthesis */
+    /* Custom Script One-Shot synthesis — Structured Manga Script Director (backward-compatible w/ plain prose) */
     if (useCustom && !spec.customScript.trimmed().isEmpty()) {
         doc.title = !spec.title.trimmed().isEmpty() ? spec.title.trimmed() : QStringLiteral("CUSTOM ONE-SHOT");
         doc.storyLogline = spec.customScript.trimmed().left(220);
         ws.storyArcTitle = doc.title;
+
+        auto setKeyFromText = [](const QString &t) -> QString {
+            const QString low = t.toLower();
+            if (low.contains(QLatin1String("alley")) || low.contains(QLatin1String("rain")) || low.contains(QLatin1String("street")))
+                return QStringLiteral("rainy_alley");
+            if (low.contains(QLatin1String("rooftop")) || low.contains(QLatin1String("skyline")) || low.contains(QLatin1String("train")) || low.contains(QLatin1String("roof")))
+                return QStringLiteral("tokyo_rooftop");
+            if (low.contains(QLatin1String("shrine")) || low.contains(QLatin1String("torii")) || low.contains(QLatin1String("dawn")) || low.contains(QLatin1String("sakura")))
+                return QStringLiteral("shrine_courtyard");
+            if (low.contains(QLatin1String("class")) || low.contains(QLatin1String("school")) || low.contains(QLatin1String("academy")))
+                return QStringLiteral("highschool_classroom");
+            if (low.contains(QLatin1String("dojo")) || low.contains(QLatin1String("hall")))
+                return QStringLiteral("dojo_hall");
+            if (low.contains(QLatin1String("office")) || low.contains(QLatin1String("desk")) || low.contains(QLatin1String("precinct")))
+                return QStringLiteral("detective_office");
+            return QString();
+        };
+        auto moodForSet = [](const QString &sk, QString &outMood, int &outWeather) {
+            if (sk == QLatin1String("rainy_alley")) { outMood = QStringLiteral("Rainy Night"); outWeather = 1; }
+            else if (sk == QLatin1String("tokyo_rooftop")) { outMood = QStringLiteral("Golden Sunset"); outWeather = 3; }
+            else if (sk == QLatin1String("shrine_courtyard")) { outMood = QStringLiteral("Shonen Daylight"); outWeather = 2; }
+            else if (sk == QLatin1String("highschool_classroom")) { outMood = QStringLiteral("Shonen Daylight"); outWeather = 0; }
+            else if (sk == QLatin1String("dojo_hall")) { outMood = QStringLiteral("Dramatic Rim"); outWeather = 3; }
+            else { outMood = QStringLiteral("Noir Detective"); outWeather = 4; }
+        };
+        auto resolveCast = [&](const QString &name) -> const CharacterCard * {
+            const QString low = name.trimmed().toLower();
+            if (low.isEmpty()) return nullptr;
+            for (const CharacterCard &card : doc.cast) {
+                const QString fullLow = card.name.toLower();
+                const QString firstLow = fullLow.section(QLatin1Char(' '), 0, 0);
+                if (low == fullLow || low == firstLow || fullLow.contains(low)) {
+                    return &card;
+                }
+            }
+            return nullptr;
+        };
+
+        struct ScriptPanelItem {
+            QString setKey = QStringLiteral("detective_office");
+            QString beat;
+            QString dialogue;
+            QString balloonStyle = QStringLiteral("Dialogue oval");
+            QString sfx;
+            bool isSilent = false;
+            int speakerIdx = -1; // -1 unspecified, 0..2 cast index
+            bool twoChar = false;
+            int secondCharIdx = 1;
+            QString poseHint;
+            QString exprHint;
+            bool equipKatana = false;
+            int speedlines = 0;
+        };
+
+        const bool hasStructuredMarkers = spec.customScript.contains(QRegularExpression(
+            QStringLiteral("(\\[SCENE:|\\[SILENT|\\[SFX:|^(?:INT\\.|EXT\\.|NARRATOR:|SFX:|[A-Z]{2,}(?:\\s*\\([^)]+\\))?:))"),
+            QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption));
+
+        QList<ScriptPanelItem> parsedItems;
+        if (hasStructuredMarkers) {
+            QString curSet = QStringLiteral("detective_office");
+            const QStringList lines = spec.customScript.split(QRegularExpression(QStringLiteral("[\\r\\n]+")), Qt::SkipEmptyParts);
+            const QRegularExpression reScene(QStringLiteral("^\\s*(?:\\[\\s*SCENE\\s*:\\s*([^\\]]+)\\]|(?:INT|EXT)\\.\\s*(.+))$"), QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpression reSilent(QStringLiteral("^\\s*\\[\\s*SILENT(?:\\s*:\\s*([^\\]]*))?\\]\\s*$"), QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpression reSfx(QStringLiteral("^\\s*(?:\\[\\s*SFX\\s*:\\s*([^\\]]+)\\]|SFX\\s*:\\s*(.+))$"), QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpression reSpeak(QStringLiteral("^\\s*([A-Za-z][A-Za-z0-9_ ]{0,24}?)(?:\\s*\\(([^)]+)\\))?\\s*:\\s*(.+)$"));
+
+            auto applyActionKeywords = [&](const QString &txt, ScriptPanelItem &it) {
+                const QString low = txt.toLower();
+                if (low.contains(QLatin1String("katana")) || low.contains(QLatin1String("blade")) || low.contains(QLatin1String("slash")) || low.contains(QLatin1String("sword"))) {
+                    it.poseHint = QStringLiteral("Katana Draw");
+                    it.equipKatana = true;
+                    it.speedlines = 1;
+                    if (it.exprHint.isEmpty()) it.exprHint = QStringLiteral("angry");
+                } else if (low.contains(QLatin1String("run")) || low.contains(QLatin1String("dash")) || low.contains(QLatin1String("sprint"))) {
+                    it.poseHint = QStringLiteral("Dynamic Run");
+                    it.speedlines = 1;
+                } else if (low.contains(QLatin1String("tears")) || low.contains(QLatin1String("grief")) || low.contains(QLatin1String("kneel")) || low.contains(QLatin1String("weep"))) {
+                    it.poseHint = QStringLiteral("Kneeling Despair");
+                    it.exprHint = QStringLiteral("sorrow");
+                }
+                int hitCount = 0;
+                int firstIdx = -1, secondIdx = -1;
+                for (int ci = 0; ci < doc.cast.size(); ++ci) {
+                    const QString first = doc.cast[ci].name.section(QLatin1Char(' '), 0, 0).toLower();
+                    if (low.contains(first)) {
+                        if (firstIdx < 0) firstIdx = ci;
+                        else if (secondIdx < 0) secondIdx = ci;
+                        ++hitCount;
+                    }
+                }
+                if (hitCount >= 2 && firstIdx >= 0 && secondIdx >= 0) {
+                    it.twoChar = true;
+                    it.speakerIdx = firstIdx;
+                    it.secondCharIdx = secondIdx;
+                } else if (it.speakerIdx < 0 && firstIdx >= 0) {
+                    it.speakerIdx = firstIdx;
+                }
+            };
+
+            for (const QString &rawLn : lines) {
+                const QString ln = rawLn.trimmed();
+                if (ln.isEmpty()) continue;
+
+                if (const auto m = reScene.match(ln); m.hasMatch()) {
+                    const QString desc = !m.captured(1).isEmpty() ? m.captured(1) : m.captured(2);
+                    const QString sk = setKeyFromText(desc);
+                    if (!sk.isEmpty()) curSet = sk;
+                    continue;
+                }
+                if (const auto m = reSilent.match(ln); m.hasMatch()) {
+                    ScriptPanelItem it;
+                    it.setKey = curSet;
+                    it.isSilent = true;
+                    it.beat = m.captured(1).trimmed().isEmpty()
+                        ? QStringLiteral("Quiet atmospheric pause.") : m.captured(1).trimmed();
+                    applyActionKeywords(it.beat, it);
+                    parsedItems.append(it);
+                    continue;
+                }
+                if (const auto m = reSfx.match(ln); m.hasMatch()) {
+                    const QString sfxVal = (!m.captured(1).isEmpty() ? m.captured(1) : m.captured(2)).trimmed();
+                    if (!parsedItems.isEmpty() && parsedItems.last().sfx.isEmpty()) {
+                        parsedItems.last().sfx = sfxVal;
+                    } else {
+                        ScriptPanelItem it;
+                        it.setKey = curSet;
+                        it.isSilent = true;
+                        it.sfx = sfxVal;
+                        it.beat = QStringLiteral("Impact moment: ") + sfxVal;
+                        parsedItems.append(it);
+                    }
+                    continue;
+                }
+                if (const auto m = reSpeak.match(ln); m.hasMatch()) {
+                    const QString spk = m.captured(1).trimmed();
+                    const QString emo = m.captured(2).trimmed().toLower();
+                    const QString lineText = m.captured(3).trimmed();
+                    ScriptPanelItem it;
+                    it.setKey = curSet;
+                    it.dialogue = lineText;
+                    it.beat = QStringLiteral("%1: %2").arg(spk, lineText);
+                    if (spk.compare(QLatin1String("NARRATOR"), Qt::CaseInsensitive) == 0
+                        || spk.compare(QLatin1String("CAPTION"), Qt::CaseInsensitive) == 0) {
+                        it.balloonStyle = QStringLiteral("Narration box");
+                    } else {
+                        if (const CharacterCard *cc = resolveCast(spk)) {
+                            for (int ci = 0; ci < doc.cast.size(); ++ci) {
+                                if (doc.cast[ci].id == cc->id) { it.speakerIdx = ci; break; }
+                            }
+                        }
+                        if (emo.contains(QLatin1String("whisper"))) {
+                            it.balloonStyle = QStringLiteral("Whisper");
+                            it.exprHint = QStringLiteral("somber");
+                        } else if (emo.contains(QLatin1String("shout")) || emo.contains(QLatin1String("yell")) || emo.contains(QLatin1String("scream"))) {
+                            it.balloonStyle = QStringLiteral("Shout burst");
+                            it.exprHint = QStringLiteral("angry");
+                            it.speedlines = 2;
+                        } else if (emo.contains(QLatin1String("thought")) || emo.contains(QLatin1String("think"))) {
+                            it.balloonStyle = QStringLiteral("Thought cloud");
+                            it.poseHint = QStringLiteral("Thinking Chin");
+                        } else {
+                            it.balloonStyle = QStringLiteral("Dialogue oval");
+                            if (!emo.isEmpty()) it.exprHint = emo;
+                        }
+                    }
+                    applyActionKeywords(lineText, it);
+                    parsedItems.append(it);
+                    continue;
+                }
+
+                ScriptPanelItem it;
+                it.setKey = curSet;
+                it.beat = ln;
+                const QString maybeSet = setKeyFromText(ln);
+                if (!maybeSet.isEmpty()) { curSet = maybeSet; it.setKey = curSet; }
+                applyActionKeywords(ln, it);
+                if (!it.twoChar && !it.equipKatana) {
+                    it.dialogue = ln;
+                    it.balloonStyle = QStringLiteral("Narration box");
+                } else {
+                    it.isSilent = true;
+                }
+                parsedItems.append(it);
+            }
+        }
+
         ws.activeLocationId = QStringLiteral("loc-detective_office");
         ws.characters = {
             {cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("left"), QStringLiteral("determined"), QStringLiteral("Hero Confident"), QString(), {QStringLiteral("glasses"), QStringLiteral("trenchcoat")}},
             {cReina.id, cReina.name, cReina.vrmFilePath, QStringLiteral("loc-detective_office"), QStringLiteral("right"), QStringLiteral("smirk"), QStringLiteral("Arms Crossed"), QString(), {QStringLiteral("crimson_scarf")}},
             {cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("loc-rainy_alley"), QStringLiteral("right"), QStringLiteral("angry"), QStringLiteral("Katana Draw"), QStringLiteral("katana"), {QStringLiteral("haori")}},
         };
-
-        const QStringList rawLines = spec.customScript.split(
-            QRegularExpression(QStringLiteral("[\\r\\n]+|(?<=[.!?])\\s+")), Qt::SkipEmptyParts);
-        QStringList beats;
-        for (const QString &ln : rawLines) {
-            const QString t = ln.trimmed();
-            if (!t.isEmpty()) beats.append(t);
-        }
-        if (beats.isEmpty()) beats.append(spec.customScript.trimmed());
 
         const QStringList setsCycle = {
             QStringLiteral("detective_office"), QStringLiteral("rainy_alley"),
@@ -1621,15 +1799,108 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             {QRectF(0.05, 0.04, 0.44, 0.36), QRectF(0.51, 0.04, 0.44, 0.36), QRectF(0.05, 0.42, 0.90, 0.53)}
         };
 
-        for (int sIdx = 0; sIdx < setsCycle.size(); ++sIdx) {
-            const QString sk = setsCycle[sIdx];
-            bool exists = false;
-            for (const auto &l : ws.locations) { if (l.stageSetKey == sk) { exists = true; break; } }
-            if (!exists) {
-                ws.locations.append({QStringLiteral("loc-") + sk, Render3D::StagePropFactory::displayNameForSetKey(sk), sk,
-                                     (sIdx == 5) ? QStringLiteral("Dawn") : QStringLiteral("Night"),
-                                     moodsCycle[sIdx], weatherCycle[sIdx], {QStringLiteral("Act ") + QString::number(sIdx + 1)}});
+        auto ensureLocation = [&](const QString &sk, const QString &mood, int wfx, const QString &note) {
+            for (const auto &l : ws.locations) { if (l.stageSetKey == sk) return; }
+            ws.locations.append({QStringLiteral("loc-") + sk, Render3D::StagePropFactory::displayNameForSetKey(sk), sk,
+                                 (sk == QLatin1String("shrine_courtyard")) ? QStringLiteral("Dawn") : QStringLiteral("Night"),
+                                 mood, wfx, {note}});
+        };
+
+        if (!parsedItems.isEmpty()) {
+            /* Ensure Renji always keeps katana only when in rainy_alley; match canonical WorldState to script */
+            int itemCursor = 0;
+            for (int pi = 0; pi < pageCount; ++pi) {
+                const QList<QRectF> &rects = layouts[pi % layouts.size()];
+                PageNode pg = makePage(pi, QStringLiteral("Page %1").arg(pi + 1),
+                                       QStringLiteral("Scripted Layout %1 (%2p)").arg(pi + 1).arg(rects.size()), rects);
+                QString pageFirstSetKey;
+                for (int ni = 0; ni < rects.size(); ++ni) {
+                    PanelNode &n = pg.panels[ni];
+                    const ScriptPanelItem &it = parsedItems[itemCursor % parsedItems.size()];
+                    ++itemCursor;
+                    if (ni == 0) pageFirstSetKey = it.setKey;
+                    QString mood;
+                    int wfx = 0;
+                    moodForSet(it.setKey, mood, wfx);
+                    ensureLocation(it.setKey, mood, wfx, QStringLiteral("Script scene"));
+                    setStageSetOnScene(n.scene3d, it.setKey);
+                    applyMoodToPanel(n.scene3d, mood, wfx, 0.14, ssaa);
+                    n.beat = it.beat;
+                    if (it.speedlines > 0) {
+                        n.scene3d.lt.speedlinesMode = it.speedlines;
+                        n.scene3d.lt.speedlinesStrength = 0.52;
+                    }
+                    if (it.twoChar && doc.cast.size() >= 2) {
+                        const int idxA = std::min(it.speakerIdx, it.secondCharIdx);
+                        const int idxB = std::max(it.speakerIdx, it.secondCharIdx);
+                        const CharacterCard &cA = doc.cast[std::clamp(idxA, 0, static_cast<int>(doc.cast.size()) - 1)];
+                        const CharacterCard &cB = doc.cast[std::clamp(idxB, 0, static_cast<int>(doc.cast.size()) - 1)];
+                        n.scene3d.characters = {
+                            makeActor(cA.id, cA.name, cA.vrmFilePath, QStringLiteral("Hero Confident"), QStringLiteral("determined"), 0.85, -0.55, 22.0),
+                            makeActor(cB.id, cB.name, cB.vrmFilePath, QStringLiteral("Arms Crossed"), QStringLiteral("smirk"), 0.85, 0.55, -22.0)
+                        };
+                        if (it.setKey == QLatin1String("rainy_alley") && (cA.id == cRenji.id || cB.id == cRenji.id)) {
+                            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("os-s-kat-%1-%2").arg(pi).arg(ni));
+                        }
+                        n.scene3d.camera = {QStringLiteral("Three-Quarter"), 6.0, 3.0, 3.10, 38.0, 0.0, 0.0, 0.0, 0.0};
+                    } else if (it.isSilent && it.speakerIdx < 0 && !it.equipKatana) {
+                        n.scene3d.camera = {QStringLiteral("Wide Establishing"), 6.0, 4.0, 3.20, 38.0, 0.0, 0.0, 0.0, 0.0};
+                    } else {
+                        const int cIdx = (it.speakerIdx >= 0 && it.speakerIdx < doc.cast.size())
+                            ? it.speakerIdx : ((ni % 2 == 0) ? 0 : 1);
+                        const CharacterCard &lead = doc.cast[cIdx];
+                        const QString pose = !it.poseHint.isEmpty() ? it.poseHint
+                            : ((lead.id == cRenji.id && it.setKey == QLatin1String("rainy_alley")) ? QStringLiteral("Katana Draw")
+                               : (ni == 0 ? QStringLiteral("Hero Confident") : QStringLiteral("Over Shoulder")));
+                        const QString expr = !it.exprHint.isEmpty() ? it.exprHint : QStringLiteral("determined");
+                        n.scene3d.characters = {makeActor(lead.id, lead.name, lead.vrmFilePath, pose, expr, 0.86, 0.0, (ni % 2 == 0) ? 10.0 : -12.0)};
+                        if ((it.equipKatana && lead.id == cRenji.id) || (lead.id == cRenji.id && it.setKey == QLatin1String("rainy_alley"))) {
+                            attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("os-s-kat-%1-%2").arg(pi).arg(ni));
+                        }
+                        const QString camPreset = (it.poseHint == QLatin1String("Kneeling Despair") || it.balloonStyle == QLatin1String("Thought cloud"))
+                            ? QStringLiteral("Close-Up") : QStringLiteral("Bust");
+                        n.scene3d.camera = {camPreset, 8.0, 2.0, (camPreset == QLatin1String("Close-Up")) ? 1.25 : 1.80, 35.0, 0.0, 0.0, 0.0, 0.0};
+                    }
+                    if (!it.sfx.isEmpty()) {
+                        const QString sfxText = (it.sfx.contains(QLatin1String("SHING"), Qt::CaseInsensitive)
+                                                 || it.sfx.contains(QLatin1String("ZASH"), Qt::CaseInsensitive))
+                            ? (QStringLiteral("slash:") + it.sfx)
+                            : it.sfx;
+                        n.objects.append(makeSfxObject(QStringLiteral("os-s-sfx-%1-%2").arg(pi).arg(ni), sfxText,
+                                                       n.normalizedRect, 0.62, 0.70, 0.34, 0.24));
+                    }
+                    if (!it.isSilent && !it.dialogue.isEmpty()) {
+                        n.balloons.append(makeWideBalloon(
+                            QStringLiteral("os-s-b-%1-%2").arg(pi).arg(ni),
+                            it.dialogue.left(120),
+                            n.normalizedRect,
+                            (ni % 2 == 0) ? 0.03 : 0.56,
+                            0.04,
+                            0.41,
+                            (it.balloonStyle == QLatin1String("Narration box")) ? 0.23 : 0.28,
+                            QPointF(0.50, 0.35),
+                            it.balloonStyle));
+                    }
+                }
+                doc.pages.append(pg);
+                ws.timeline.append({QStringLiteral("os-ev-%1").arg(pi + 1), pi, static_cast<int>(rects.size()),
+                                    QStringLiteral("loc-") + (pageFirstSetKey.isEmpty() ? QStringLiteral("detective_office") : pageFirstSetKey),
+                                    QStringLiteral("Structured script page %1").arg(pi + 1), {}});
             }
+            return doc;
+        }
+
+        const QStringList rawLines = spec.customScript.split(
+            QRegularExpression(QStringLiteral("[\\r\\n]+|(?<=[.!?])\\s+")), Qt::SkipEmptyParts);
+        QStringList beats;
+        for (const QString &ln : rawLines) {
+            const QString t = ln.trimmed();
+            if (!t.isEmpty()) beats.append(t);
+        }
+        if (beats.isEmpty()) beats.append(spec.customScript.trimmed());
+
+        for (int sIdx = 0; sIdx < setsCycle.size(); ++sIdx) {
+            ensureLocation(setsCycle[sIdx], moodsCycle[sIdx], weatherCycle[sIdx], QStringLiteral("Act ") + QString::number(sIdx + 1));
         }
 
         int beatCursor = 0;
@@ -1888,11 +2159,11 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
             n.beat = QStringLiteral("Kaito and Renji locked in a fierce close clash in the rainy alley.");
             setStageSetOnScene(n.scene3d, QStringLiteral("rainy_alley"));
             n.scene3d.characters = {
-                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Action Punch"), QStringLiteral("determined"), 0.92, -0.62, 24.0, QStringLiteral("Closed Fist"), QStringLiteral("Closed Fist")),
-                makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.92, 0.62, -24.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))
+                makeActor(cKaito.id, cKaito.name, cKaito.vrmFilePath, QStringLiteral("Action Punch"), QStringLiteral("determined"), 0.92, -0.48, 24.0, QStringLiteral("Closed Fist"), QStringLiteral("Closed Fist")),
+                makeActor(cRenji.id, cRenji.name, cRenji.vrmFilePath, QStringLiteral("Katana Draw"), QStringLiteral("gritTeeth"), 0.92, 0.48, -24.0, QStringLiteral("Relaxed"), QStringLiteral("Sword Grip"))
             };
             attachKatanaToActor(n.scene3d, cRenji.id, QStringLiteral("vw-kat-3-3"));
-            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 0.0, 4.0, 3.25, 38.0, 0.0, 0.0, 0.0, -3.0};
+            n.scene3d.camera = {QStringLiteral("Three-Quarter"), 0.0, 4.0, 3.05, 38.0, 0.0, 0.0, 0.0, -3.0};
             applyMoodToPanel(n.scene3d, QStringLiteral("Rainy Night"), 1, 0.15, ssaa);
             n.scene3d.lt.speedlinesMode = 1;
             n.scene3d.lt.speedlinesStrength = 0.52;
@@ -2072,6 +2343,106 @@ ProjectDocument MangaWorldEngine::generateOneShotManga(const OneShotSpec &spec)
         ws.timeline.append({QStringLiteral("vw-ev-6"), 5, 3, QStringLiteral("loc-shrine_courtyard"), QStringLiteral("Prosecutors seize the ledger at dawn; time ticks forward to 2:15."), {QStringLiteral("Case closed")}});
     }
 
+    return doc;
+}
+
+ProjectDocument MangaWorldEngine::generateCastReferenceSheetDoc(const ProjectDocument &sourceDoc)
+{
+    ProjectDocument src = sourceDoc;
+    if (src.cast.isEmpty()) {
+        OneShotSpec defSpec;
+        defSpec.storyPreset = QStringLiteral("vermilion_watch");
+        defSpec.targetPages = 6;
+        src = generateOneShotManga(defSpec);
+    }
+
+    ProjectDocument doc;
+    doc.schemaVersion = 2;
+    doc.title = QStringLiteral("VISUAL BIBLE — CAST REFERENCE SHEET");
+    doc.storyLogline = QStringLiteral("3x3 Turnaround & Expression Sheet locking character designs across all panels.");
+    doc.readingDirection = ReadingDirection::Ltr;
+    doc.pageFormat = QStringLiteral("B5 Tankobon (127×182mm)");
+    doc.lane = QStringLiteral("Crow Studio v13.0 Visual Bible");
+    doc.cast = src.cast.mid(0, std::min<qsizetype>(3, src.cast.size()));
+    doc.view.showCastLabels = false;
+    doc.view.showBleed = false;
+    doc.view.showSafe = false;
+    doc.view.showHeading = false;
+    doc.view.showRulers = false;
+    doc.view.showGuides = false;
+
+    PageNode pg;
+    pg.id = QStringLiteral("cast-sheet-p1");
+    pg.title = QStringLiteral("Cast Reference Sheet (3x3)");
+    pg.templateLabel = QStringLiteral("Visual Bible 3x3 Grid (9p)");
+    pg.layers = defaultMangaLayers();
+
+    const int rows = static_cast<int>(doc.cast.size());
+    const double marginX = 0.04;
+    const double marginTop = 0.05;
+    const double gap = 0.018;
+    const double cellW = (1.0 - 2.0 * marginX - 2.0 * gap) / 3.0;
+    const double cellH = (0.94 - marginTop - (rows - 1) * gap) / std::max(1, rows);
+
+    for (int r = 0; r < rows; ++r) {
+        const CharacterCard &card = doc.cast[r];
+        const QString firstName = card.name.section(QLatin1Char(' '), 0, 0).toUpper();
+        const bool isRenji = card.name.contains(QLatin1String("Renji"), Qt::CaseInsensitive);
+        const bool isReina = card.name.contains(QLatin1String("Reina"), Qt::CaseInsensitive);
+        const QString actionPose = isRenji ? QStringLiteral("Katana Draw")
+            : (isReina ? QStringLiteral("Pointing Accuse") : QStringLiteral("Dynamic Run"));
+        const QString exprPreset = isRenji ? QStringLiteral("angry")
+            : (isReina ? QStringLiteral("smirk") : QStringLiteral("determined"));
+
+        const QString captions[3] = {
+            firstName + QStringLiteral(" — FRONT"),
+            firstName + QStringLiteral(" — 3/4 ACTION"),
+            firstName + QStringLiteral(" — EXPRESSION")
+        };
+        const QString poses[3] = { QStringLiteral("Hero Confident"), actionPose, QStringLiteral("Thinking Chin") };
+        const QString exprs[3] = { QStringLiteral("neutral"), QStringLiteral("determined"), exprPreset };
+        const QString cams[3] = { QStringLiteral("Bust"), QStringLiteral("Three-Quarter"), QStringLiteral("Close-Up") };
+        const double dists[3] = { 1.75, 2.30, 1.24 };
+        const double yaws[3] = { 0.0, isReina ? -22.0 : 22.0, isReina ? -10.0 : 10.0 };
+
+        for (int c = 0; c < 3; ++c) {
+            PanelNode pn;
+            pn.id = QStringLiteral("cs-r%1-c%2").arg(r).arg(c);
+            pn.label = captions[c];
+            pn.beat = QStringLiteral("solo, %1, %2").arg(card.name, captions[c]);
+            pn.normalizedRect = QRectF(
+                marginX + c * (cellW + gap),
+                marginTop + r * (cellH + gap),
+                cellW,
+                cellH);
+            pn.scene3d.enabled = true;
+            pn.scene3d.renderState = PanelRenderState::Live;
+            pn.scene3d.characters = {
+                makeActor(card.id, card.name, card.vrmFilePath, poses[c], exprs[c], 0.88, 0.0, yaws[c])
+            };
+            if (isRenji && c == 1) {
+                attachKatanaToActor(pn.scene3d, card.id, QStringLiteral("cs-kat-%1-%2").arg(r).arg(c));
+            }
+            pn.scene3d.camera = {cams[c], yaws[c] * 0.5, 2.0, dists[c], 35.0, 0.0, 0.0, 0.0, 0.0};
+            applyMoodToPanel(pn.scene3d, QStringLiteral("Shonen Daylight"), 0, 0.12, true);
+
+            SpeechBalloonNode cap;
+            cap.id = QStringLiteral("cs-b-%1-%2").arg(r).arg(c);
+            cap.text = captions[c];
+            cap.styleName = QStringLiteral("Narration box");
+            cap.normalizedRect = QRectF(
+                pn.normalizedRect.left() + pn.normalizedRect.width() * 0.04,
+                pn.normalizedRect.top() + pn.normalizedRect.height() * 0.03,
+                pn.normalizedRect.width() * 0.92,
+                pn.normalizedRect.height() * 0.13);
+            cap.tailAnchor = cap.normalizedRect.center();
+            cap.autoFitText = true;
+            cap.textFontSizeOverride = 10;
+            pn.balloons.append(cap);
+            pg.panels.append(pn);
+        }
+    }
+    doc.pages.append(pg);
     return doc;
 }
 

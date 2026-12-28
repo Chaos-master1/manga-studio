@@ -15,3 +15,6 @@ int runRenderOneShot(
     const QString &stylePreset = QStringLiteral("Shonen Jump B&W"),
     int targetPages = 6,
     const QString &storyOrScriptPath = QStringLiteral("vermilion_watch"));
+int runGenerateCastSheet(
+    const QString &outDir,
+    const QString &stylePreset = QStringLiteral("Shonen Jump B&W"));

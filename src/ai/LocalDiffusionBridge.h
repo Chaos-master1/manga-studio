@@ -4,14 +4,26 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPair>
+#include <QRectF>
 #include <QSize>
 #include <QString>
 
+class Panel3DManager;
 struct PanelNode;
 struct ProjectDocument;
 
 namespace CrowAi
 {
+
+struct FaceDetailRegion
+{
+    QString characterId;
+    QString displayName;
+    QRectF normalizedCropBox; // [0..1] square-in-px portrait crop box
+    QString prompt;           // pure solo single-character portrait prompt
+    double strength = 0.52;
+    int seed = -1;
+};
 
 struct DiffusionProbeStatus
 {
@@ -53,6 +65,7 @@ struct DiffusionFinishRequest
     double depthEnd = 0.0;
     double cannyEnd = 0.0;
     double regionalSplitX = 0.50;
+    QList<FaceDetailRegion> faceRegions;
 };
 
 struct ControlNetShotTuning
@@ -70,6 +83,8 @@ struct DiffusionFinishResult
     QString backendUsed;
     QString errorMessage;
     double edgeIoU = 1.0;
+    int facesRefined = 0;
+    bool regionalModeUsed = false;
     QImage outputImage;
 };
 
@@ -95,6 +110,14 @@ public:
         const PanelNode &panel,
         const ProjectDocument &doc,
         const QString &stylePreset);
+    static QList<FaceDetailRegion> buildFaceDetailerTargetsForPanel(
+        const PanelNode &panel,
+        const ProjectDocument &doc,
+        const QString &stylePreset,
+        Panel3DManager &mgr,
+        int targetW,
+        int targetH,
+        int baseSeed = -1);
     static void preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs);
 
     /* Crow Studio v10.0: ComfyUI model auto-discovery & Multi-ControlNet workflow chaining */

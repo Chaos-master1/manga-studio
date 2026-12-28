@@ -348,3 +348,22 @@ Key highlights: `scripts/manga_render_sidecar.py` upgraded with anti-border nega
 ### 14.1 v12.1 Addendum — Root-Cause Visual & Regional Attention Fixes (`2026-12-28`)
 
 Fixed every systemic pipeline and visual issue surfaced by the v12.0 full-page audit (full details in [`CLAUDE.md`](CLAUDE.md) §81): transparent RGBA `inkLayer` alpha-over-white compositing (`decode_b64_image()` + `OnnxAiEngine::computeStructuralEdgeIoU()`, lifting live Edge IoU from `0.00` to `0.08–0.53`), zero-VRAM spatial regional cross-attention (`RegionalSDXLAttnProcessor` on UNet `attn2` + `buildRegionalPromptsForPanel()` isolating 2-person character attributes with zero swap/glasses bleed on `P1.4`/`P5.3`), phantom mannequin removal on prop-only scenery shots (`Panel3DManager.cpp:472`), `JapaneseTextShaper::layoutTextOnPath()` auto-fit + flat title badge SFX (`P6.3` `THE VERMILION WATCH - FIN`), elliptical balloon tail clamping, balanced Canny + `"solo"` tag (`P6.2` double-Reina fixed, `P2.4` clothed Renji, `P3.4` planted stance), and regression check `#401`. Verified: build `EXIT 0` (0 `/W4` warnings), sidecar `10/10` (`ALL CHECKS PASSED`), live RTX 4070 6-page render `257.3s` (`ONESHOT_RC=0`, **6/6 Visual Critic `PASS`: `P1=95`, `P2=92`, `P3=87`, `P4=90`, `P5=100`, `P6=100`**), `--selftest` **`404/404`** (`#307a` bit-identical), `--selftest-gui` **`63/63`**, and `verify_exports.py` **`ALL EXTERNAL CHECKS PASSED`**. *(Minor disclosed note: narrow square `P3.3` left-half Kaito renders distorted next to crisp Renji under SDXL.)*
+
+---
+
+## 15. Crow Studio v13.0 — 3D-Exact Face Detailer, Surgical AI Director, Cast Reference Sheet & Script Director (`2026-12-28`)
+
+| Check | Status / Measured Value |
+|---|---|
+| Release Build (`scripts\build-quick.ps1 -Action build -Jobs 2`) | **PASS (`EXIT 0`, 0 errors, 0 first-party `/W4 /permissive-` warnings)** |
+| Neural Sidecar Suite (`python scripts\test_manga_sidecar.py`) | **PASS (`ALL CHECKS PASSED`, 12/12 checks incl. `build_elliptical_feather_mask` & `face_regions -> facesRefined=1`)** |
+| Live RTX 4070 6-Page One-Shot (`--render-oneshot out\oneshot_v13 "Shonen Jump B&W" 6 vermilion_watch`) | **PASS (`EXIT 0`, `300.6s` total for 23 panels across 6 pages, `facesRefined=10`, `pdf=1 cbz=1 project=1`, `continuity=PASS (0 issues)`, `totalPrompts=39`)** |
+| Live RTX 4070 Cast Reference Sheet (`--generate-cast-sheet out\cast_sheet_v13 "Shonen Jump B&W"`) | **PASS (`EXIT 0`, `103.7s` for 9 cells, `facesRefined=2`, `out/cast_sheet_v13/cast_reference_sheet.png`)** |
+| Visual Critic Scores (`oneshot_manifest.json`) | **6/6 PASS (`P1=95`, `P2=92`, `P3=87`, `P4=90`, `P5=100`, `P6=100`), Edge IoU `0.08–0.53` (`P1.4=0.31`, `P3.3=0.37`, `P5.3=0.53`)** |
+| Headless Suite (`--selftest`, thread `38076`) | **PASS (`407/407`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `#402`–`#404`)** |
+| GUI Suite (`--selftest-gui`, thread `45996`) | **PASS (`64/64`, `EXIT 0`, `0` `[WARN]`/`[ERROR]`, incl. `G58`)** |
+| WARP Golden Hash (`#307a`) | **BIT-IDENTICAL (`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`)** |
+| External Print/PDF Audit (`scripts\verify_exports.py out\verify_v13`) | **PASS (`ALL EXTERNAL CHECKS PASSED`, `EXIT 0`)** |
+| High-Res Visual Audit (`out/oneshot_v13/page_01..06.png`, `oneshot_overview.png`, `out/cast_sheet_v13/cast_reference_sheet.png`) | **PASS — ZERO dark/gray Face Detailer smudges on `P1.4`, `P3.3`, `P5.3`, or `KAITO — FRONT` after scheduled `add_noise` latent injection, face-center `+0.10*s` offset, and SDXL bucket projection.** |
+
+*(Minor disclosed seed notes: on `cast_reference_sheet.png` cell `0` `KAITO — FRONT` (`seed=5300`), base SDXL chose lighter screen-toned hair; on `P3.3` left half, Kaito's hair is slightly lighter than in `P3.2`, though faces/glasses/poses are crisp and smudge-free — 1-click re-roll via `aiRerollPanelBtn` / `aiSeedSpin` handles any per-panel taste tweak.)*

@@ -5,6 +5,7 @@
 #include "SelfTestV10.h"
 #include "SelfTestV11.h"
 #include "SelfTestV12.h"
+#include "SelfTestV13.h"
 int runSelfTestPart3(int &verifiedAssertions);
 
 #include "MainWindow.h"
@@ -3213,6 +3214,9 @@ int runSelfTestGuiV61(int &guiVerified)
     }
     if (const int v12GuiRc = runSelfTestGuiV12(guiVerified); v12GuiRc != 0) {
         return v12GuiRc;
+    }
+    if (const int v13GuiRc = runSelfTestGuiV13(guiVerified); v13GuiRc != 0) {
+        return v13GuiRc;
     }
     return 0;
 }

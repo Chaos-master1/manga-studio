@@ -659,6 +659,97 @@ std::vector<Render3D::PosedCharacterInstance> Panel3DManager::toRenderInstances(
     return out;
 }
 
+QList<ProjectedHeadBox> Panel3DManager::projectCharacterHeadBoxes(
+    const PanelScene3D &scene,
+    int widthPx,
+    int heightPx,
+    Panel3DManager &mgr)
+{
+    QList<ProjectedHeadBox> boxes;
+    if (!scene.enabled || scene.characters.isEmpty()) {
+        return boxes;
+    }
+    const std::vector<Render3D::PosedCharacterInstance> instances = toRenderInstances(scene, mgr);
+    if (instances.empty()) {
+        return boxes;
+    }
+    const Render3D::Camera3DParams cam = toRenderCamera(scene.camera);
+    const float aspect = static_cast<float>(qMax(1, widthPx)) / static_cast<float>(qMax(1, heightPx));
+    const Render3D::CameraMatrices camMat = Render3D::PoseEngine::computeCameraMatrices(instances, cam, aspect);
+
+    auto projectUv = [&](const QVector3D &wp, double &outU, double &outV) -> bool {
+        const QVector4D clip = camMat.viewProj * QVector4D(wp, 1.0f);
+        if (clip.w() <= 1e-4f) return false;
+        const float ndcX = clip.x() / clip.w();
+        const float ndcY = clip.y() / clip.w();
+        outU = static_cast<double>(ndcX * 0.5f + 0.5f);
+        outV = static_cast<double>(0.5f - ndcY * 0.5f);
+        return true;
+    };
+
+    const int charCount = std::min(static_cast<int>(scene.characters.size()), static_cast<int>(instances.size()));
+    for (int ci = 0; ci < charCount; ++ci) {
+        const Panel3DCharacter &ch = scene.characters[ci];
+        if (ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        const Render3D::PosedCharacterInstance &inst = instances[static_cast<size_t>(ci)];
+        if (!inst.model || !inst.model->valid) {
+            continue;
+        }
+        const Render3D::EvaluatedCharacter ev = Render3D::PoseEngine::evaluateCharacter(inst, nullptr);
+        const float s = std::clamp(inst.scale, 0.25f, 4.0f);
+        const float r = 0.12f * s;
+        const QVector3D h = ev.headWorldPos + QVector3D(0.0f, 0.10f * s, 0.0f);
+        const QVector3D pts[7] = {
+            h,
+            h + QVector3D(-r, 0.0f, 0.0f),
+            h + QVector3D( r, 0.0f, 0.0f),
+            h + QVector3D(0.0f, -0.13f * s, 0.0f),
+            h + QVector3D(0.0f,  0.13f * s, 0.0f),
+            h + QVector3D(0.0f, 0.0f, -r),
+            h + QVector3D(0.0f, 0.0f,  r)
+        };
+        double uMin = 1e9, uMax = -1e9, vMin = 1e9, vMax = -1e9;
+        int validPts = 0;
+        for (const QVector3D &wp : pts) {
+            double u = 0.0, v = 0.0;
+            if (projectUv(wp, u, v)) {
+                uMin = std::min(uMin, u);
+                uMax = std::max(uMax, u);
+                vMin = std::min(vMin, v);
+                vMax = std::max(vMax, v);
+                ++validPts;
+            }
+        }
+        if (validPts < 4) continue;
+        const double cu = (uMin + uMax) * 0.5;
+        const double cv = (vMin + vMax) * 0.5;
+        const double bw = uMax - uMin;
+        const double bh = vMax - vMin;
+        const bool isVisible = (cu >= 0.03 && cu <= 0.97 && cv >= 0.03 && cv <= 0.97 && bw > 0.01 && bh > 0.01);
+        if (!isVisible) continue;
+
+        ProjectedHeadBox hb;
+        hb.characterId = ch.id;
+        hb.displayName = ch.displayName;
+        hb.characterIndex = ci;
+        hb.normalizedRect = QRectF(
+            std::clamp(uMin, 0.0, 1.0),
+            std::clamp(vMin, 0.0, 1.0),
+            std::clamp(uMax, 0.0, 1.0) - std::clamp(uMin, 0.0, 1.0),
+            std::clamp(vMax, 0.0, 1.0) - std::clamp(vMin, 0.0, 1.0));
+        hb.centerX = cu;
+        hb.centerY = cv;
+        hb.visible = true;
+        boxes.append(hb);
+    }
+    std::sort(boxes.begin(), boxes.end(), [](const ProjectedHeadBox &a, const ProjectedHeadBox &b) {
+        return a.centerX < b.centerX;
+    });
+    return boxes;
+}
+
 Render3D::LtRenderOutput Panel3DManager::renderPanelScene(
     const PanelScene3D &scene,
     int widthPx,

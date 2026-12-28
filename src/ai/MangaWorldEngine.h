@@ -82,6 +82,7 @@ public:
 
     static ProjectDocument generateAutonomousChapter(const ChapterGenerationSpec &spec);
     static ProjectDocument generateOneShotManga(const OneShotSpec &spec);
+    static ProjectDocument generateCastReferenceSheetDoc(const ProjectDocument &sourceDoc);
 
     static bool recordCreativeFeedbackEvent(
         WorldStateGraph &ws,

@@ -14,6 +14,17 @@
 #include <memory>
 #include <vector>
 
+struct ProjectedHeadBox
+{
+    QString characterId;
+    QString displayName;
+    int characterIndex = -1;
+    QRectF normalizedRect; // [0..1] panel-normalized tight head bounding box
+    double centerX = 0.5;
+    double centerY = 0.5;
+    bool visible = false;
+};
+
 class Panel3DManager
 {
 public:
@@ -42,6 +53,11 @@ public:
     static double recommendedPropScaleForModel(const Render3D::VrmModel &model, double targetMaxExtentMeters = 0.65);
     static std::vector<Render3D::PosedCharacterInstance> toRenderInstances(
         const PanelScene3D &scene,
+        Panel3DManager &mgr);
+    static QList<ProjectedHeadBox> projectCharacterHeadBoxes(
+        const PanelScene3D &scene,
+        int widthPx,
+        int heightPx,
         Panel3DManager &mgr);
     static Render3D::Camera3DParams toRenderCamera(const Panel3DCamera &cam);
     static Render3D::LtRenderParams toRenderLt(const PanelLtSettings &lt, int w, int h, bool bluePencilDraft);

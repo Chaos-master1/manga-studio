@@ -318,6 +318,10 @@ struct PanelScene3D
     QString bakedCompositeBlobPath;
     QString bakedSceneHash;
     QString aiProvenanceTag; // Empty for 100% clean-room; populated when AI output is accepted
+    int aiRenderSeed = -1; // Crow Studio v13.0: -1 = auto deterministic seed
+    QString aiPromptOverride;
+    bool aiEnableFaceDetailer = true;
+    bool aiEnableRegionalAttention = true;
     bool windEnabled = false;
     qreal windStrength = 0.45;
     qreal windAzimuthDeg = 45.0;

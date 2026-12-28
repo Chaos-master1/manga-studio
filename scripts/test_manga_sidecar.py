@@ -191,6 +191,38 @@ def main() -> None:
     assert jreg.get("regionalMode") is True, jreg
     print("CHECK 10 PASS: RegionalSDXLAttnProcessor mask (7 SDXL buckets) & /render-panel regionalMode")
 
+    # 11. Elliptical cosine feather mask for seamless 3D-Exact Face Detailer
+    em = sidecar.build_elliptical_feather_mask(128, 128, 0.68)
+    assert em.shape == (128, 128) and em.dtype == np.float32
+    assert float(em[64, 64]) > 0.99, f"Expected center ~1.0, got {em[64, 64]}"
+    assert float(em[0, 0]) < 0.01 and float(em[0, 127]) < 0.01 and float(em[127, 0]) < 0.01 and float(em[127, 127]) < 0.01
+    row_mid = em[64, 64:]
+    assert bool(np.all(np.diff(row_mid) <= 1e-5)), "Expected monotonic radial falloff"
+    print("CHECK 11 PASS: build_elliptical_feather_mask center/corners/monotonicity")
+
+    # 12. /render-panel with face_regions (3D-Exact Per-Character Face Detailer)
+    r_fd = client.post(
+        "/render-panel",
+        json={
+            "prompt": "2people, alley clash",
+            "regional_prompts": ["1boy, wire-frame glasses", "1boy, high ponytail"],
+            "face_regions": [
+                {"box": [0.15, 0.10, 0.45, 0.50], "prompt": "solo, 1boy, wire-frame glasses", "strength": 0.55, "seed": 701}
+            ],
+            "style_preset": "Shonen Jump B&W",
+            "depth_b64": depth_b64,
+            "ink_b64": rgba_b64,
+            "output_width": 640,
+            "output_height": 480,
+            "seed": 321,
+        },
+    )
+    assert r_fd.status_code == 200, r_fd.text
+    jfd = r_fd.json()
+    assert jfd.get("facesRefined") == 1, jfd
+    assert _b64_to_pil(jfd["image_b64"]).size == (640, 480)
+    print("CHECK 12 PASS: /render-panel face_regions -> facesRefined=1")
+
     print("test_manga_sidecar.py: ALL CHECKS PASSED")
 
 

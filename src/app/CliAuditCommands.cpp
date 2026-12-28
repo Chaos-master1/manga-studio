@@ -802,14 +802,27 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
 
     PageNode &pg = doc.pages[0];
     QList<QPair<QString, QString>> prepPairs;
-    for (const PanelNode &panel : pg.panels) {
+    for (int i = 0; i < pg.panels.size(); ++i) {
+        const PanelNode &panel = pg.panels[i];
         if (!panel.scene3d.enabled) continue;
-        prepPairs.append({
-            CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
-            stylePreset
-        });
-        for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
-            prepPairs.append({rp, stylePreset});
+        const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+        const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+        const QString pPrompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+            ? panel.scene3d.aiPromptOverride.trimmed()
+            : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        prepPairs.append({pPrompt, stylePreset});
+        if (panel.scene3d.aiEnableRegionalAttention) {
+            for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
+                prepPairs.append({rp, stylePreset});
+            }
+        }
+        if (panel.scene3d.aiEnableFaceDetailer) {
+            const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+            const int pSeed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (1100 + i);
+            for (const auto &fr : CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                     panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), pSeed)) {
+                prepPairs.append({fr.prompt, stylePreset});
+            }
         }
     }
     CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
@@ -835,8 +848,12 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
         req.instanceIdMap = cond.instanceIdMap;
         req.openPoseMap = cond.openPoseMap;
         req.stylePreset = stylePreset;
-        req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
-        req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+        req.prompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+            ? panel.scene3d.aiPromptOverride.trimmed()
+            : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        if (panel.scene3d.aiEnableRegionalAttention) {
+            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+        }
         req.protectCharacterMask = false;
         req.targetWidth = pw;
         req.targetHeight = ph;
@@ -844,7 +861,11 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
         req.cannyScale = tune.cannyScale;
         req.depthEnd = tune.depthEnd;
         req.cannyEnd = tune.cannyEnd;
-        req.seed = 1100 + i;
+        req.seed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (1100 + i);
+        if (panel.scene3d.aiEnableFaceDetailer) {
+            req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), req.seed);
+        }
 
         std::fprintf(stderr, "render-elite-page: panel %d [%s] (%dx%d -> bucket %dx%d) prompt='%s'\n",
             i, tune.shotClass.toUtf8().constData(), pw, ph, bucket.width(), bucket.height(), req.prompt.toUtf8().constData());
@@ -857,8 +878,9 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
                 i, res.errorMessage.toUtf8().constData());
             return 3;
         }
-        std::fprintf(stderr, "render-elite-page: panel %d done in %lldms via %s (IoU=%.2f)\n",
-            i, static_cast<long long>(et.elapsed()), res.backendUsed.toUtf8().constData(), res.edgeIoU);
+        std::fprintf(stderr, "render-elite-page: panel %d done in %lldms via %s (IoU=%.2f faces=%d reg=%d)\n",
+            i, static_cast<long long>(et.elapsed()), res.backendUsed.toUtf8().constData(),
+            res.edgeIoU, res.facesRefined, res.regionalModeUsed ? 1 : 0);
 
         const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, res.outputImage);
         if (blobName.isEmpty()) {
@@ -893,7 +915,7 @@ int runRenderElitePage(const QString &outDir, const QString &stylePreset)
     sp.drawText(QRect(gap, 12, pageW, headerH - 12), Qt::AlignCenter,
         QStringLiteral("BEFORE — Raw 3D LT Viewport (v10 Baseline)"));
     sp.drawText(QRect(gap * 2 + pageW, 12, pageW, headerH - 12), Qt::AlignCenter,
-        QStringLiteral("AFTER — Crow Studio v11.0 (%1)").arg(stylePreset));
+        QStringLiteral("AFTER — Crow Studio v13.0 (%1)").arg(stylePreset));
     sp.drawImage(gap, headerH + gap, beforePage);
     sp.drawImage(gap * 2 + pageW, headerH + gap, afterPage);
     Render3D::WicImageCodec::savePng(sideBySide, QDir(outDir).filePath(QStringLiteral("before_after.png")));
@@ -987,20 +1009,34 @@ int runRenderOneShot(
 
     /* Stage A: Collect ALL prompts across ALL pages in ONE batch CLIP encode call */
     QList<QPair<QString, QString>> allPrepPairs;
-    for (const PageNode &pg : doc.pages) {
-        for (const PanelNode &panel : pg.panels) {
+    for (int pi = 0; pi < doc.pages.size(); ++pi) {
+        const PageNode &pg = doc.pages[pi];
+        for (int ni = 0; ni < pg.panels.size(); ++ni) {
+            const PanelNode &panel = pg.panels[ni];
             if (!panel.scene3d.enabled) continue;
-            allPrepPairs.append({
-                CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset),
-                stylePreset
-            });
-            for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
-                allPrepPairs.append({rp, stylePreset});
+            const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+            const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+            const QString pPrompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+                ? panel.scene3d.aiPromptOverride.trimmed()
+                : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            allPrepPairs.append({pPrompt, stylePreset});
+            if (panel.scene3d.aiEnableRegionalAttention) {
+                for (const QString &rp : CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset)) {
+                    allPrepPairs.append({rp, stylePreset});
+                }
+            }
+            if (panel.scene3d.aiEnableFaceDetailer) {
+                const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+                const int pSeed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (2200 + pi * 100 + ni);
+                for (const auto &fr : CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                         panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), pSeed)) {
+                    allPrepPairs.append({fr.prompt, stylePreset});
+                }
             }
         }
     }
     const CrowAi::DiffusionProbeStatus probe = CrowAi::LocalDiffusionBridge::probeRuntime();
-    std::fprintf(stderr, "render-oneshot: probe='%s' totalPanels=%d\n",
+    std::fprintf(stderr, "render-oneshot: probe='%s' totalPrompts=%d\n",
         probe.summary.toUtf8().constData(), static_cast<int>(allPrepPairs.size()));
     CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(allPrepPairs);
 
@@ -1009,6 +1045,7 @@ int runRenderOneShot(
     QList<QImage> renderedPages;
     QStringList pageFileNames;
     int totalPanelsRendered = 0;
+    int totalFacesRefined = 0;
 
     for (int pi = 0; pi < doc.pages.size(); ++pi) {
         PageNode &pg = doc.pages[pi];
@@ -1034,8 +1071,12 @@ int runRenderOneShot(
             req.instanceIdMap = cond.instanceIdMap;
             req.openPoseMap = cond.openPoseMap;
             req.stylePreset = stylePreset;
-            req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
-            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+            req.prompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+                ? panel.scene3d.aiPromptOverride.trimmed()
+                : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            if (panel.scene3d.aiEnableRegionalAttention) {
+                req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+            }
             req.protectCharacterMask = false;
             req.targetWidth = pw;
             req.targetHeight = ph;
@@ -1043,7 +1084,11 @@ int runRenderOneShot(
             req.cannyScale = tune.cannyScale;
             req.depthEnd = tune.depthEnd;
             req.cannyEnd = tune.cannyEnd;
-            req.seed = 2200 + pi * 100 + ni;
+            req.seed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (2200 + pi * 100 + ni);
+            if (panel.scene3d.aiEnableFaceDetailer) {
+                req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                    panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), req.seed);
+            }
 
             std::fprintf(stderr, "render-oneshot: P%d.%d [%s] %dx%d->%dx%d prompt='%s'\n",
                 pi + 1, ni + 1, tune.shotClass.toUtf8().constData(), pw, ph,
@@ -1074,6 +1119,7 @@ int runRenderOneShot(
             StudioSession::insertOrReplaceAiFinishLayer(pg, aiLayer);
             panel.scene3d.aiProvenanceTag = aiLayer.aiProvenanceTag;
             ++totalPanelsRendered;
+            totalFacesRefined += res.facesRefined;
 
             panelsManifest.append(QJsonObject{
                 {QStringLiteral("panelIndex"), ni},
@@ -1084,12 +1130,15 @@ int runRenderOneShot(
                 {QStringLiteral("beat"), panel.beat},
                 {QStringLiteral("backend"), res.backendUsed},
                 {QStringLiteral("edgeIoU"), res.edgeIoU},
+                {QStringLiteral("facesRefined"), res.facesRefined},
+                {QStringLiteral("regionalMode"), res.regionalModeUsed},
                 {QStringLiteral("elapsedMs"), static_cast<qint64>(pt.elapsed())},
                 {QStringLiteral("balloonCount"), static_cast<int>(panel.balloons.size())},
                 {QStringLiteral("sfxCount"), static_cast<int>(panel.objects.size())}
             });
-            std::fprintf(stderr, "render-oneshot: P%d.%d done in %lldms (IoU=%.2f)\n",
-                pi + 1, ni + 1, static_cast<long long>(pt.elapsed()), res.edgeIoU);
+            std::fprintf(stderr, "render-oneshot: P%d.%d done in %lldms (IoU=%.2f faces=%d reg=%d)\n",
+                pi + 1, ni + 1, static_cast<long long>(pt.elapsed()),
+                res.edgeIoU, res.facesRefined, res.regionalModeUsed ? 1 : 0);
         }
 
         const QImage pgImg = renderPageImg(pg, pi + 1);
@@ -1133,8 +1182,9 @@ int runRenderOneShot(
         sp.setFont(QFont(QStringLiteral("Segoe UI"), 13));
         sp.setPen(QColor(QStringLiteral("#94a3b8")));
         sp.drawText(QRect(gap, 56, sheet.width() - gap * 2, 26), Qt::AlignCenter,
-            QStringLiteral("Crow Studio v12.0 · %1 Panels · Continuity: %2 · 100% Local RTX Neural Pipeline")
-                .arg(totalPanelsRendered).arg(preAudit.passed ? QStringLiteral("PASS (0 issues)") : QStringLiteral("WARN")));
+            QStringLiteral("Crow Studio v13.0 · %1 Panels · %2 Faces Refined · Continuity: %3 · 100% Local RTX Neural Pipeline")
+                .arg(totalPanelsRendered).arg(totalFacesRefined)
+                .arg(preAudit.passed ? QStringLiteral("PASS (0 issues)") : QStringLiteral("WARN")));
 
         for (int i = 0; i < renderedPages.size(); ++i) {
             const int c = i % cols;
@@ -1240,6 +1290,7 @@ int runRenderOneShot(
         {QStringLiteral("stylePreset"), stylePreset},
         {QStringLiteral("pageCount"), static_cast<int>(doc.pages.size())},
         {QStringLiteral("totalPanels"), totalPanelsRendered},
+        {QStringLiteral("totalFacesRefined"), totalFacesRefined},
         {QStringLiteral("continuityPassed"), preAudit.passed},
         {QStringLiteral("continuityIssues"), static_cast<int>(preAudit.issues.size())},
         {QStringLiteral("autoFixed"), autoFixed},
@@ -1257,8 +1308,159 @@ int runRenderOneShot(
         mf.close();
     }
 
-    std::fprintf(stderr, "render-oneshot COMPLETE in %.1fs -> %s (pdf=%d cbz=%d project=%d)\n",
+    std::fprintf(stderr, "render-oneshot COMPLETE in %.1fs -> %s (pdf=%d cbz=%d project=%d facesRefined=%d)\n",
         totalTimer.elapsed() / 1000.0, outDir.toUtf8().constData(),
-        pdfOk ? 1 : 0, cbzRes.success ? 1 : 0, projectSaved ? 1 : 0);
+        pdfOk ? 1 : 0, cbzRes.success ? 1 : 0, projectSaved ? 1 : 0, totalFacesRefined);
     return (pdfOk && cbzRes.success && projectSaved) ? 0 : 5;
+}
+
+int runGenerateCastSheet(
+    const QString &outDir,
+    const QString &stylePreset)
+{
+    QElapsedTimer totalTimer;
+    totalTimer.start();
+    QDir().mkpath(outDir);
+    const QString blobsDir = QDir(outDir).filePath(QStringLiteral("blobs"));
+    QDir().mkpath(blobsDir);
+
+    ProjectDocument doc = CrowAi::MangaWorldEngine::generateCastReferenceSheetDoc(ProjectDocument{});
+    if (doc.pages.isEmpty()) {
+        std::fprintf(stderr, "generate-cast-sheet: empty sheet document\n");
+        return 1;
+    }
+
+    Panel3DManager mgr;
+    mgr.setProjectBlobsRoot(blobsDir);
+    const int pageW = 1200;
+    const int pageH = 1697;
+    const QRectF pageRect(0.0, 0.0, pageW, pageH);
+
+    PageNode &pg = doc.pages[0];
+    QList<QPair<QString, QString>> prepPairs;
+    for (int ni = 0; ni < pg.panels.size(); ++ni) {
+        const PanelNode &panel = pg.panels[ni];
+        if (!panel.scene3d.enabled) continue;
+        prepPairs.append({CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset), stylePreset});
+        const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+        const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+        const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+        for (const auto &fr : CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                 panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), 5300 + ni)) {
+            prepPairs.append({fr.prompt, stylePreset});
+        }
+    }
+    const CrowAi::DiffusionProbeStatus probe = CrowAi::LocalDiffusionBridge::probeRuntime();
+    std::fprintf(stderr, "generate-cast-sheet: preset='%s' panels=%d probe='%s'\n",
+        stylePreset.toUtf8().constData(), static_cast<int>(pg.panels.size()), probe.summary.toUtf8().constData());
+    CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
+
+    QJsonArray cellsManifest;
+    int facesRefined = 0;
+    for (int ni = 0; ni < pg.panels.size(); ++ni) {
+        PanelNode &panel = pg.panels[ni];
+        if (!panel.scene3d.enabled) continue;
+        const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+        const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+        const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+        const Render3D::LtRenderOutput cond = mgr.renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+        if (!cond.success) {
+            std::fprintf(stderr, "generate-cast-sheet: cell %d conditioning failed: %s\n",
+                ni, cond.errorMessage.toUtf8().constData());
+            return 2;
+        }
+        const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
+        CrowAi::DiffusionFinishRequest req;
+        req.compositeImage = cond.compositePreview;
+        req.inkLayer = cond.inkLayer;
+        req.depthMap = cond.depthMap;
+        req.normalMap = cond.normalMap;
+        req.instanceIdMap = cond.instanceIdMap;
+        req.openPoseMap = cond.openPoseMap;
+        req.stylePreset = stylePreset;
+        req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        req.protectCharacterMask = false;
+        req.targetWidth = pw;
+        req.targetHeight = ph;
+        req.depthScale = tune.depthScale;
+        req.cannyScale = tune.cannyScale;
+        req.depthEnd = tune.depthEnd;
+        req.cannyEnd = tune.cannyEnd;
+        req.seed = 5300 + ni;
+        req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+            panel, doc, stylePreset, mgr, bucket.width(), bucket.height(), req.seed);
+
+        QElapsedTimer pt;
+        pt.start();
+        const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+        if (!res.success || res.outputImage.isNull()) {
+            std::fprintf(stderr, "generate-cast-sheet: cell %d failed: %s\n",
+                ni, res.errorMessage.toUtf8().constData());
+            return 3;
+        }
+        const QString blobName = Panel3DManager::writeContentAddressedPng(blobsDir, res.outputImage);
+        if (blobName.isEmpty()) {
+            std::fprintf(stderr, "generate-cast-sheet: cell %d blob write failed\n", ni);
+            return 4;
+        }
+        LayerNode aiLayer;
+        aiLayer.id = QStringLiteral("ai-finish-%1").arg(panel.id);
+        aiLayer.name = QStringLiteral("AI Finish - %1").arg(panel.label);
+        aiLayer.visible = true;
+        aiLayer.opacity = 1.0;
+        aiLayer.blendMode = LayerBlendMode::Normal;
+        aiLayer.rasterImagePath = blobName;
+        aiLayer.aiProvenanceTag = QStringLiteral("cast_sheet_v13_%1").arg(stylePreset);
+        aiLayer.rasterPanelId = panel.id;
+        StudioSession::insertOrReplaceAiFinishLayer(pg, aiLayer);
+        panel.scene3d.aiProvenanceTag = aiLayer.aiProvenanceTag;
+        facesRefined += res.facesRefined;
+        cellsManifest.append(QJsonObject{
+            {QStringLiteral("cell"), ni},
+            {QStringLiteral("label"), panel.label},
+            {QStringLiteral("seed"), req.seed},
+            {QStringLiteral("prompt"), req.prompt},
+            {QStringLiteral("edgeIoU"), res.edgeIoU},
+            {QStringLiteral("facesRefined"), res.facesRefined},
+            {QStringLiteral("elapsedMs"), static_cast<qint64>(pt.elapsed())}
+        });
+        std::fprintf(stderr, "generate-cast-sheet: cell %d '%s' done in %lldms (IoU=%.2f faces=%d)\n",
+            ni, panel.label.toUtf8().constData(), static_cast<long long>(pt.elapsed()),
+            res.edgeIoU, res.facesRefined);
+    }
+
+    QImage sheetImg(pageW, pageH, QImage::Format_RGBA8888);
+    sheetImg.fill(Qt::white);
+    {
+        QPainter sp(&sheetImg);
+        PageRenderOptions opts;
+        opts.panel3DManager = &mgr;
+        opts.blobsRootPath = blobsDir;
+        opts.forExport = true;
+        opts.showGuidesAndMeta = false;
+        opts.burnText = true;
+        opts.showPageNumbers = false;
+        opts.runningHeader = doc.title;
+        PageRenderer::renderPage(sp, pg, pageRect, opts);
+    }
+    const QString outPng = QDir(outDir).filePath(QStringLiteral("cast_reference_sheet.png"));
+    Render3D::WicImageCodec::savePng(sheetImg, outPng);
+
+    QFile mf(QDir(outDir).filePath(QStringLiteral("cast_sheet_manifest.json")));
+    if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        const QJsonObject manifest{
+            {QStringLiteral("title"), doc.title},
+            {QStringLiteral("stylePreset"), stylePreset},
+            {QStringLiteral("castCount"), static_cast<int>(doc.cast.size())},
+            {QStringLiteral("panelCount"), static_cast<int>(pg.panels.size())},
+            {QStringLiteral("totalFacesRefined"), facesRefined},
+            {QStringLiteral("elapsedMs"), static_cast<qint64>(totalTimer.elapsed())},
+            {QStringLiteral("cells"), cellsManifest}
+        };
+        mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
+        mf.close();
+    }
+    std::fprintf(stderr, "generate-cast-sheet COMPLETE in %.1fs -> %s (facesRefined=%d)\n",
+        totalTimer.elapsed() / 1000.0, outPng.toUtf8().constData(), facesRefined);
+    return 0;
 }

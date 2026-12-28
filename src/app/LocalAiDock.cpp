@@ -42,6 +42,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
@@ -406,6 +407,15 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     m_renderOneShotBtn->setObjectName(QStringLiteral("aiRenderOneShotBtn"));
     neuralLay->addWidget(m_renderOneShotBtn);
 
+    auto *surgicalRow = new QHBoxLayout();
+    m_rerollPanelBtn = new QPushButton(QStringLiteral("Re-Roll Active Panel (New Seed)"), neuralTab);
+    m_rerollPanelBtn->setObjectName(QStringLiteral("aiRerollPanelBtn"));
+    m_faceDetailBtn = new QPushButton(QStringLiteral("Refine Faces (3D Detailer)"), neuralTab);
+    m_faceDetailBtn->setObjectName(QStringLiteral("aiFaceDetailBtn"));
+    surgicalRow->addWidget(m_rerollPanelBtn);
+    surgicalRow->addWidget(m_faceDetailBtn);
+    neuralLay->addLayout(surgicalRow);
+
     m_launchSidecarBtn = new QPushButton(QStringLiteral("Start RTX Manga Renderer (:8788)"), neuralTab);
     m_launchSidecarBtn->setObjectName(QStringLiteral("aiLaunchSidecarBtn"));
     neuralLay->addWidget(m_launchSidecarBtn);
@@ -445,6 +455,22 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     sdForm->addRow(QStringLiteral("Prompt:"), m_sdPromptEdit);
     sdForm->addRow(QStringLiteral("Style:"), m_sdStyleCombo);
     sdForm->addRow(QStringLiteral("Strength:"), sdStrRow);
+    auto *v13Row = new QHBoxLayout();
+    m_aiSeedSpin = new QSpinBox(sdBox);
+    m_aiSeedSpin->setObjectName(QStringLiteral("aiSeedSpin"));
+    m_aiSeedSpin->setRange(-1, 999999);
+    m_aiSeedSpin->setSpecialValueText(QStringLiteral("Auto"));
+    m_aiSeedSpin->setValue(-1);
+    m_faceDetailerCheck = new QCheckBox(QStringLiteral("3D Face Detailer"), sdBox);
+    m_faceDetailerCheck->setObjectName(QStringLiteral("aiFaceDetailerCheck"));
+    m_faceDetailerCheck->setChecked(true);
+    m_regionalAttnCheck = new QCheckBox(QStringLiteral("Regional 2P Attn"), sdBox);
+    m_regionalAttnCheck->setObjectName(QStringLiteral("aiRegionalAttnCheck"));
+    m_regionalAttnCheck->setChecked(true);
+    v13Row->addWidget(m_aiSeedSpin);
+    v13Row->addWidget(m_faceDetailerCheck);
+    v13Row->addWidget(m_regionalAttnCheck);
+    sdForm->addRow(QStringLiteral("Seed / Locks:"), v13Row);
     neuralLay->addWidget(sdBox);
 
     m_splitCompare = new SplitCompareWidget(neuralTab);
@@ -587,6 +613,8 @@ LocalAiDock::LocalAiDock(QWidget *parent)
     connect(m_photoToBackdropBtn, &QPushButton::clicked, this, &LocalAiDock::handlePhotoToBackdrop);
     connect(m_renderElitePageBtn, &QPushButton::clicked, this, &LocalAiDock::handleRenderElitePage);
     connect(m_renderOneShotBtn, &QPushButton::clicked, this, &LocalAiDock::handleRenderOneShot);
+    connect(m_rerollPanelBtn, &QPushButton::clicked, this, &LocalAiDock::handleRerollActivePanel);
+    connect(m_faceDetailBtn, &QPushButton::clicked, this, &LocalAiDock::handleRefineFacesActivePanel);
     connect(m_launchSidecarBtn, &QPushButton::clicked, this, &LocalAiDock::handleLaunchSidecar);
     connect(m_acceptAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleAcceptAiResult);
     connect(m_discardAiBtn, &QPushButton::clicked, this, &LocalAiDock::handleDiscardAiResult);
@@ -637,6 +665,31 @@ void LocalAiDock::handleSessionSelectionChanged()
     m_pendingAfter = {};
     if (m_acceptAiBtn) m_acceptAiBtn->setEnabled(false);
     if (m_discardAiBtn) m_discardAiBtn->setEnabled(false);
+    if (m_session) {
+        const ProjectDocument &doc = m_session->document();
+        const int pi = m_session->activePageIndex();
+        const int ni = m_session->activePanelIndex();
+        if (pi >= 0 && pi < doc.pages.size() && ni >= 0 && ni < doc.pages[pi].panels.size()) {
+            const PanelScene3D &sc = doc.pages[pi].panels[ni].scene3d;
+            if (m_aiSeedSpin) {
+                QSignalBlocker blk(m_aiSeedSpin);
+                m_aiSeedSpin->setValue(sc.aiRenderSeed);
+            }
+            if (m_faceDetailerCheck) {
+                QSignalBlocker blk(m_faceDetailerCheck);
+                m_faceDetailerCheck->setChecked(sc.aiEnableFaceDetailer);
+            }
+            if (m_regionalAttnCheck) {
+                QSignalBlocker blk(m_regionalAttnCheck);
+                m_regionalAttnCheck->setChecked(sc.aiEnableRegionalAttention);
+            }
+            if (m_sdPromptEdit) {
+                m_sdPromptEdit->setPlaceholderText(sc.aiPromptOverride.isEmpty()
+                    ? QStringLiteral("Auto Visual Bible prompt (optional override)")
+                    : sc.aiPromptOverride);
+            }
+        }
+    }
     refreshWorldStateUi();
 }
 
@@ -1871,11 +1924,24 @@ void LocalAiDock::handleRenderElitePage()
         req.characterMask = cond.maskLayer;
         req.protectCharacterMask = keepRawChar;
         req.stylePreset = stylePreset;
-        req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
-        req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+        req.prompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+            ? panel.scene3d.aiPromptOverride.trimmed()
+            : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+        if (panel.scene3d.aiEnableRegionalAttention) {
+            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+        }
+        const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
         req.targetWidth = pw;
         req.targetHeight = ph;
-        req.seed = 1100 + i;
+        req.depthScale = tune.depthScale;
+        req.cannyScale = tune.cannyScale;
+        req.depthEnd = tune.depthEnd;
+        req.cannyEnd = tune.cannyEnd;
+        req.seed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (1100 + i);
+        if (panel.scene3d.aiEnableFaceDetailer && m_panel3DManager) {
+            req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                panel, doc, stylePreset, *m_panel3DManager, bucket.width(), bucket.height(), req.seed);
+        }
         jobs.append({i, req});
     }
     if (jobs.isEmpty()) {
@@ -1906,6 +1972,9 @@ void LocalAiDock::handleRenderElitePage()
             prepPairs.append({j.req.prompt, j.req.stylePreset});
             for (const QString &rp : j.req.regionalPrompts) {
                 prepPairs.append({rp, j.req.stylePreset});
+            }
+            for (const CrowAi::FaceDetailRegion &fr : j.req.faceRegions) {
+                prepPairs.append({fr.prompt, j.req.stylePreset});
             }
         }
         CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
@@ -2007,15 +2076,23 @@ void LocalAiDock::handleRenderOneShot()
             req.characterMask = cond.maskLayer;
             req.protectCharacterMask = keepRawChar;
             req.stylePreset = stylePreset;
-            req.prompt = CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
-            req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+            req.prompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+                ? panel.scene3d.aiPromptOverride.trimmed()
+                : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+            if (panel.scene3d.aiEnableRegionalAttention) {
+                req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+            }
             req.targetWidth = pw;
             req.targetHeight = ph;
             req.depthScale = tune.depthScale;
             req.cannyScale = tune.cannyScale;
             req.depthEnd = tune.depthEnd;
             req.cannyEnd = tune.cannyEnd;
-            req.seed = 2200 + pi * 100 + ni;
+            req.seed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (2200 + pi * 100 + ni);
+            if (panel.scene3d.aiEnableFaceDetailer && m_panel3DManager) {
+                req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+                    panel, doc, stylePreset, *m_panel3DManager, bucket.width(), bucket.height(), req.seed);
+            }
             jobs.append({pi, ni, req});
         }
     }
@@ -2048,6 +2125,9 @@ void LocalAiDock::handleRenderOneShot()
             prepPairs.append({j.req.prompt, j.req.stylePreset});
             for (const QString &rp : j.req.regionalPrompts) {
                 prepPairs.append({rp, j.req.stylePreset});
+            }
+            for (const CrowAi::FaceDetailRegion &fr : j.req.faceRegions) {
+                prepPairs.append({fr.prompt, j.req.stylePreset});
             }
         }
         CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prepPairs);
@@ -2113,6 +2193,213 @@ void LocalAiDock::handleRenderOneShot()
                 .arg(grouped.size())
                 .arg(backendLabel.isEmpty() ? QStringLiteral("Local Engine") : backendLabel)
                 .arg(sumIoU / qMax(1, doneCount), 0, 'f', 2));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void LocalAiDock::handleRerollActivePanel()
+{
+    if (!m_session || !m_panel3DManager) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("No active studio session or 3D manager."));
+        return;
+    }
+    const ProjectDocument doc = m_session->document();
+    const int pageIdx = m_session->activePageIndex();
+    const int panelIdx = m_session->activePanelIndex();
+    if (pageIdx < 0 || pageIdx >= doc.pages.size() || panelIdx < 0 || panelIdx >= doc.pages[pageIdx].panels.size()) {
+        m_edgeIoULabel->setText(QStringLiteral("Select a live 3D panel first."));
+        return;
+    }
+    const PanelNode &panel = doc.pages[pageIdx].panels[panelIdx];
+    if (!panel.scene3d.enabled) {
+        m_edgeIoULabel->setText(QStringLiteral("Active panel has no live 3D scene."));
+        return;
+    }
+    const int curSeed = m_aiSeedSpin ? m_aiSeedSpin->value() : panel.scene3d.aiRenderSeed;
+    const int nextSeed = (curSeed < 0) ? (3100 + pageIdx * 100 + panelIdx) : (curSeed + 1);
+    const bool useFace = !m_faceDetailerCheck || m_faceDetailerCheck->isChecked();
+    const bool useReg = !m_regionalAttnCheck || m_regionalAttnCheck->isChecked();
+    const QString stylePreset = m_sdStyleCombo ? m_sdStyleCombo->currentText() : QStringLiteral("Shonen Jump B&W");
+    const bool keepRawChar = m_protectCharCheck && m_protectCharCheck->isChecked();
+
+    PanelScene3D updatedSc = panel.scene3d;
+    updatedSc.aiRenderSeed = nextSeed;
+    updatedSc.aiEnableFaceDetailer = useFace;
+    updatedSc.aiEnableRegionalAttention = useReg;
+    m_session->updateActivePanel3DScene(updatedSc, true);
+    if (m_aiSeedSpin) {
+        QSignalBlocker blk(m_aiSeedSpin);
+        m_aiSeedSpin->setValue(nextSeed);
+    }
+
+    const int pageW = 1024;
+    const int pageH = 1448;
+    const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+    const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+    const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+    const Render3D::LtRenderOutput cond = m_panel3DManager->renderPanelConditioning(updatedSc, bucket.width(), bucket.height());
+    if (!cond.success) {
+        m_edgeIoULabel->setText(QStringLiteral("Conditioning render failed for active panel."));
+        return;
+    }
+    const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
+    CrowAi::DiffusionFinishRequest req;
+    req.compositeImage = cond.compositePreview;
+    req.inkLayer = cond.inkLayer;
+    req.depthMap = cond.depthMap;
+    req.normalMap = cond.normalMap;
+    req.instanceIdMap = cond.instanceIdMap;
+    req.openPoseMap = cond.openPoseMap;
+    req.characterMask = cond.maskLayer;
+    req.protectCharacterMask = keepRawChar;
+    req.stylePreset = stylePreset;
+    req.prompt = !updatedSc.aiPromptOverride.trimmed().isEmpty()
+        ? updatedSc.aiPromptOverride.trimmed()
+        : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+    if (useReg) {
+        req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+    }
+    req.targetWidth = pw;
+    req.targetHeight = ph;
+    req.depthScale = tune.depthScale;
+    req.cannyScale = tune.cannyScale;
+    req.depthEnd = tune.depthEnd;
+    req.cannyEnd = tune.cannyEnd;
+    req.seed = nextSeed;
+    if (useFace) {
+        req.faceRegions = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+            panel, doc, stylePreset, *m_panel3DManager, bucket.width(), bucket.height(), nextSeed);
+    }
+
+    const QImage beforeImg = cond.compositePreview;
+    if (m_rerollPanelBtn) m_rerollPanelBtn->setEnabled(false);
+    if (m_faceDetailBtn) m_faceDetailBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Re-rolling panel P%1.%2 (seed=%3)...").arg(pageIdx + 1).arg(panelIdx + 1).arg(nextSeed));
+
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, req, beforeImg, stylePreset, nextSeed]() {
+        QList<QPair<QString, QString>> prep{{req.prompt, req.stylePreset}};
+        for (const QString &rp : req.regionalPrompts) prep.append({rp, req.stylePreset});
+        for (const CrowAi::FaceDetailRegion &fr : req.faceRegions) prep.append({fr.prompt, req.stylePreset});
+        CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prep);
+        const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, res, beforeImg, stylePreset, nextSeed]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_rerollPanelBtn) dock->m_rerollPanelBtn->setEnabled(true);
+            if (dock->m_faceDetailBtn) dock->m_faceDetailBtn->setEnabled(true);
+            if (!res.success || res.outputImage.isNull() || !dock->m_session || !dock->m_panel3DManager) {
+                dock->m_edgeIoULabel->setText(res.errorMessage.isEmpty()
+                    ? QStringLiteral("Re-roll returned no image.")
+                    : res.errorMessage);
+                return;
+            }
+            QString err;
+            const QString tag = QStringLiteral("reroll_seed%1_%2").arg(nextSeed).arg(stylePreset);
+            if (!dock->m_session->applyActivePanelAiFinish(dock->m_panel3DManager, res.outputImage, tag, &err)) {
+                dock->m_edgeIoULabel->setText(err);
+                return;
+            }
+            dock->m_splitCompare->setImages(beforeImg, res.outputImage, QStringLiteral("SEED %1").arg(nextSeed));
+            dock->m_edgeIoULabel->setText(QStringLiteral("Re-Rolled seed=%1 via %2 · IoU=%3 · Faces=%4")
+                .arg(nextSeed).arg(res.backendUsed).arg(res.edgeIoU, 0, 'f', 2).arg(res.facesRefined));
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void LocalAiDock::handleRefineFacesActivePanel()
+{
+    if (!m_session || !m_panel3DManager) {
+        if (m_edgeIoULabel) m_edgeIoULabel->setText(QStringLiteral("No active studio session or 3D manager."));
+        return;
+    }
+    const ProjectDocument doc = m_session->document();
+    const int pageIdx = m_session->activePageIndex();
+    const int panelIdx = m_session->activePanelIndex();
+    if (pageIdx < 0 || pageIdx >= doc.pages.size() || panelIdx < 0 || panelIdx >= doc.pages[pageIdx].panels.size()) {
+        m_edgeIoULabel->setText(QStringLiteral("Select a live 3D panel first."));
+        return;
+    }
+    const PanelNode &panel = doc.pages[pageIdx].panels[panelIdx];
+    const QString stylePreset = m_sdStyleCombo ? m_sdStyleCombo->currentText() : QStringLiteral("Shonen Jump B&W");
+    const int pageW = 1024;
+    const int pageH = 1448;
+    const int pw = qMax(256, qRound(panel.normalizedRect.width() * pageW));
+    const int ph = qMax(256, qRound(panel.normalizedRect.height() * pageH));
+    const int seed = (panel.scene3d.aiRenderSeed >= 0) ? panel.scene3d.aiRenderSeed : (2200 + pageIdx * 100 + panelIdx);
+    const QSize bucket = CrowAi::LocalDiffusionBridge::snapSdxlBucket(pw, ph);
+    const QList<CrowAi::FaceDetailRegion> targets = CrowAi::LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+        panel, doc, stylePreset, *m_panel3DManager, bucket.width(), bucket.height(), seed);
+    if (targets.isEmpty()) {
+        m_edgeIoULabel->setText(QStringLiteral("No small/medium 3D heads to refine on active panel."));
+        return;
+    }
+    const Render3D::LtRenderOutput cond = m_panel3DManager->renderPanelConditioning(panel.scene3d, bucket.width(), bucket.height());
+    if (!cond.success) {
+        m_edgeIoULabel->setText(QStringLiteral("Conditioning render failed for face refinement."));
+        return;
+    }
+    const CrowAi::ControlNetShotTuning tune = CrowAi::LocalDiffusionBridge::recommendControlNetTuning(panel);
+    CrowAi::DiffusionFinishRequest req;
+    req.compositeImage = cond.compositePreview;
+    req.inkLayer = cond.inkLayer;
+    req.depthMap = cond.depthMap;
+    req.normalMap = cond.normalMap;
+    req.instanceIdMap = cond.instanceIdMap;
+    req.openPoseMap = cond.openPoseMap;
+    req.stylePreset = stylePreset;
+    req.prompt = !panel.scene3d.aiPromptOverride.trimmed().isEmpty()
+        ? panel.scene3d.aiPromptOverride.trimmed()
+        : CrowAi::LocalDiffusionBridge::buildMangaPromptForPanel(panel, doc, stylePreset);
+    req.regionalPrompts = CrowAi::LocalDiffusionBridge::buildRegionalPromptsForPanel(panel, doc, stylePreset);
+    req.faceRegions = targets;
+    req.protectCharacterMask = false;
+    req.targetWidth = pw;
+    req.targetHeight = ph;
+    req.depthScale = tune.depthScale;
+    req.cannyScale = tune.cannyScale;
+    req.depthEnd = tune.depthEnd;
+    req.cannyEnd = tune.cannyEnd;
+    req.seed = seed;
+
+    const QImage beforeImg = cond.compositePreview;
+    if (m_rerollPanelBtn) m_rerollPanelBtn->setEnabled(false);
+    if (m_faceDetailBtn) m_faceDetailBtn->setEnabled(false);
+    m_edgeIoULabel->setText(QStringLiteral("Refining %1 3D head(s) on P%2.%3...").arg(targets.size()).arg(pageIdx + 1).arg(panelIdx + 1));
+
+    const std::shared_ptr<AsyncState> st = m_async;
+    std::thread([st, req, beforeImg, stylePreset]() {
+        QList<QPair<QString, QString>> prep{{req.prompt, req.stylePreset}};
+        for (const QString &rp : req.regionalPrompts) prep.append({rp, req.stylePreset});
+        for (const CrowAi::FaceDetailRegion &fr : req.faceRegions) prep.append({fr.prompt, req.stylePreset});
+        CrowAi::LocalDiffusionBridge::preparePromptsForSidecar(prep);
+        const CrowAi::DiffusionFinishResult res = CrowAi::LocalDiffusionBridge::runFinish(req);
+
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (!st->alive || !st->owner) return;
+        QMetaObject::invokeMethod(st->owner, [st, res, beforeImg, stylePreset]() {
+            if (!st->alive || !st->owner) return;
+            LocalAiDock *dock = st->owner;
+            if (dock->m_rerollPanelBtn) dock->m_rerollPanelBtn->setEnabled(true);
+            if (dock->m_faceDetailBtn) dock->m_faceDetailBtn->setEnabled(true);
+            if (!res.success || res.outputImage.isNull() || !dock->m_session || !dock->m_panel3DManager) {
+                dock->m_edgeIoULabel->setText(res.errorMessage.isEmpty()
+                    ? QStringLiteral("Face refinement returned no image.")
+                    : res.errorMessage);
+                return;
+            }
+            QString err;
+            const QString tag = QStringLiteral("facedetail_%1").arg(stylePreset);
+            if (!dock->m_session->applyActivePanelAiFinish(dock->m_panel3DManager, res.outputImage, tag, &err)) {
+                dock->m_edgeIoULabel->setText(err);
+                return;
+            }
+            dock->m_splitCompare->setImages(beforeImg, res.outputImage, QStringLiteral("FACES x%1").arg(res.facesRefined));
+            dock->m_edgeIoULabel->setText(QStringLiteral("Faces Refined: %1 via %2 · IoU=%3")
+                .arg(res.facesRefined).arg(res.backendUsed).arg(res.edgeIoU, 0, 'f', 2));
         }, Qt::QueuedConnection);
     }).detach();
 }

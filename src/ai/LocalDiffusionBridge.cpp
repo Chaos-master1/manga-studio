@@ -2,6 +2,7 @@
 #include "LocalHttpClient.h"
 #include "OnnxAiEngine.h"
 #include "../app/DocumentModel.h"
+#include "../app/Panel3DManager.h"
 #include "../render3d/WicImageCodec.h"
 
 #include <QBuffer>
@@ -381,6 +382,105 @@ QStringList LocalDiffusionBridge::buildRegionalPromptsForPanel(
     return {leftPrompt, rightPrompt};
 }
 
+QList<FaceDetailRegion> LocalDiffusionBridge::buildFaceDetailerTargetsForPanel(
+    const PanelNode &panel,
+    const ProjectDocument &doc,
+    const QString &stylePreset,
+    Panel3DManager &mgr,
+    int targetW,
+    int targetH,
+    int baseSeed)
+{
+    QList<FaceDetailRegion> regions;
+    if (targetW < 64 || targetH < 64 || !panel.scene3d.enabled) {
+        return regions;
+    }
+    const QList<ProjectedHeadBox> heads =
+        Panel3DManager::projectCharacterHeadBoxes(panel.scene3d, targetW, targetH, mgr);
+    if (heads.isEmpty()) {
+        return regions;
+    }
+    int realCharCount = 0;
+    for (const Panel3DCharacter &ch : panel.scene3d.characters) {
+        if (!ch.vrmFilePath.startsWith(QLatin1String("builtin://prop/"), Qt::CaseInsensitive)) {
+            ++realCharCount;
+        }
+    }
+
+    auto findCastCard = [&](const Panel3DCharacter &ch) -> const CharacterCard * {
+        for (const CharacterCard &card : doc.cast) {
+            if (!ch.lookCharacterId.isEmpty() && card.id == ch.lookCharacterId) return &card;
+            if (!ch.id.isEmpty() && card.id == ch.id) return &card;
+            if (!ch.displayName.isEmpty() && card.name.compare(ch.displayName, Qt::CaseInsensitive) == 0) return &card;
+        }
+        return nullptr;
+    };
+
+    const QString sLow = stylePreset.toLower();
+    const QString styleTag = (sLow.contains(QLatin1String("webtoon")) || sLow.contains(QLatin1String("color")))
+        ? QStringLiteral("vibrant rim light")
+        : ((sLow.contains(QLatin1String("seinen")) || sLow.contains(QLatin1String("gritty")))
+               ? QStringLiteral("heavy crosshatching")
+               : QStringLiteral("g-pen ink"));
+
+    const double minSide = static_cast<double>(std::min(targetW, targetH));
+    for (const ProjectedHeadBox &hb : heads) {
+        if (!hb.visible || hb.characterIndex < 0 || hb.characterIndex >= panel.scene3d.characters.size()) {
+            continue;
+        }
+        /* Only refine small/medium faces (leave already-crisp close-ups and solo busts untouched). */
+        const double maxFaceHeight = (realCharCount >= 2) ? 0.26 : 0.20;
+        if (hb.normalizedRect.height() < 0.04 || hb.normalizedRect.height() > maxFaceHeight) {
+            continue;
+        }
+        const double headPxW = hb.normalizedRect.width() * targetW;
+        const double headPxH = hb.normalizedRect.height() * targetH;
+        const double sidePx = std::clamp(std::max(headPxW, headPxH) * 2.0, 0.20 * minSide, 0.40 * minSide);
+        const double cx = hb.centerX * targetW;
+        const double cy = hb.centerY * targetH;
+        const double x0 = std::clamp(cx - sidePx * 0.5, 0.0, static_cast<double>(targetW) - sidePx);
+        const double y0 = std::clamp(cy - sidePx * 0.5, 0.0, static_cast<double>(targetH) - sidePx);
+        const double x1 = std::min(static_cast<double>(targetW), x0 + sidePx);
+        const double y1 = std::min(static_cast<double>(targetH), y0 + sidePx);
+
+        const Panel3DCharacter &ch = panel.scene3d.characters[hb.characterIndex];
+        QStringList pTags;
+        pTags << QStringLiteral("solo, close-up portrait, detailed anime face, expressive eyes");
+        if (const CharacterCard *card = findCastCard(ch); card && !card->styleAnchors.isEmpty()) {
+            pTags << card->styleAnchors.join(QStringLiteral(", "));
+        } else {
+            const QString nlow = ch.displayName.toLower();
+            pTags << (nlow.contains(QLatin1String("reina")) || nlow.contains(QLatin1String("girl"))
+                          ? QStringLiteral("1girl, white hair, short hair, bob cut")
+                          : QStringLiteral("1boy, black hair"));
+        }
+        const QString expr = ch.expressionPreset.trimmed().toLower();
+        if (!expr.isEmpty() && expr != QLatin1String("neutral")) {
+            if (expr.contains(QLatin1String("angry"))) pTags << QStringLiteral("angry, furrowed brows");
+            else if (expr.contains(QLatin1String("grit"))) pTags << QStringLiteral("clenched teeth, fierce glare");
+            else if (expr.contains(QLatin1String("smirk"))) pTags << QStringLiteral("smirk, confident eyes");
+            else if (expr.contains(QLatin1String("shock")) || expr.contains(QLatin1String("disbelief"))) pTags << QStringLiteral("shocked, wide eyes");
+            else if (expr.contains(QLatin1String("sorrow")) || expr.contains(QLatin1String("sad"))) pTags << QStringLiteral("somber, sorrowful eyes");
+            else if (expr.contains(QLatin1String("happy")) || expr.contains(QLatin1String("smile"))) pTags << QStringLiteral("soft smile");
+            else pTags << QStringLiteral("determined gaze");
+        }
+        if (panel.scene3d.lt.weatherMode == 1) pTags << QStringLiteral("pouring rain");
+        else if (panel.scene3d.lt.weatherMode == 2) pTags << QStringLiteral("falling sakura petals");
+        else if (panel.scene3d.lt.weatherMode == 4) pTags << QStringLiteral("venetian blind shadows");
+        pTags << styleTag;
+
+        FaceDetailRegion reg;
+        reg.characterId = ch.id;
+        reg.displayName = ch.displayName;
+        reg.normalizedCropBox = QRectF(x0 / targetW, y0 / targetH, (x1 - x0) / targetW, (y1 - y0) / targetH);
+        reg.prompt = pTags.join(QStringLiteral(", "));
+        reg.strength = (realCharCount >= 2 || hb.normalizedRect.height() < 0.13) ? 0.42 : 0.34;
+        reg.seed = (baseSeed >= 0) ? (baseSeed + 700 + hb.characterIndex * 17) : -1;
+        regions.append(reg);
+    }
+    return regions;
+}
+
 void LocalDiffusionBridge::preparePromptsForSidecar(const QList<QPair<QString, QString>> &promptStylePairs)
 {
     if (promptStylePairs.isEmpty()) return;
@@ -463,6 +563,22 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
                 QJsonArray{req.regionalPrompts[0], req.regionalPrompts[1]});
             payload.insert(QStringLiteral("regional_split_x"), req.regionalSplitX);
         }
+        if (!req.faceRegions.isEmpty()) {
+            QJsonArray frArr;
+            for (const FaceDetailRegion &fr : req.faceRegions) {
+                const QRectF b = fr.normalizedCropBox;
+                if (b.width() <= 0.03 || b.height() <= 0.03 || fr.prompt.trimmed().isEmpty()) continue;
+                frArr.append(QJsonObject{
+                    {QStringLiteral("box"), QJsonArray{b.left(), b.top(), b.right(), b.bottom()}},
+                    {QStringLiteral("prompt"), fr.prompt},
+                    {QStringLiteral("strength"), fr.strength},
+                    {QStringLiteral("seed"), fr.seed}
+                });
+            }
+            if (!frArr.isEmpty()) {
+                payload.insert(QStringLiteral("face_regions"), frArr);
+            }
+        }
         const QString compB64 = encodeImagePngBase64(baseImg);
         if (!compB64.isEmpty()) payload.insert(QStringLiteral("composite_b64"), compB64);
         if (!req.depthMap.isNull()) {
@@ -501,6 +617,8 @@ DiffusionFinishResult LocalDiffusionBridge::runFinish(const DiffusionFinishReque
         out.edgeIoU = OnnxAiEngine::computeStructuralEdgeIoU(
             req.inkLayer.isNull() ? baseImg : req.inkLayer,
             out.outputImage);
+        out.facesRefined = mj.value(QStringLiteral("facesRefined")).toInt(0);
+        out.regionalModeUsed = mj.value(QStringLiteral("regionalMode")).toBool(false);
         out.backendUsed = mj.value(QStringLiteral("backend")).toString(QStringLiteral("Animagine XL 4.0 + Dual ControlNet"));
         out.success = true;
         return out;

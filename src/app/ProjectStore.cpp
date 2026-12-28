@@ -192,6 +192,10 @@ QJsonObject serializePanelScene3D(const PanelScene3D &scene)
     o["bakedCompositeBlobPath"] = scene.bakedCompositeBlobPath;
     o["bakedSceneHash"] = scene.bakedSceneHash;
     o["aiProvenanceTag"] = scene.aiProvenanceTag;
+    o["aiRenderSeed"] = scene.aiRenderSeed;
+    o["aiPromptOverride"] = scene.aiPromptOverride;
+    o["aiEnableFaceDetailer"] = scene.aiEnableFaceDetailer;
+    o["aiEnableRegionalAttention"] = scene.aiEnableRegionalAttention;
     o["windEnabled"] = scene.windEnabled;
     o["windStrength"] = scene.windStrength;
     o["windAzimuthDeg"] = scene.windAzimuthDeg;
@@ -350,6 +354,10 @@ PanelScene3D deserializePanelScene3D(const QJsonObject &json)
     scene.bakedCompositeBlobPath = json["bakedCompositeBlobPath"].toString();
     scene.bakedSceneHash = json["bakedSceneHash"].toString();
     scene.aiProvenanceTag = json["aiProvenanceTag"].toString();
+    scene.aiRenderSeed = json["aiRenderSeed"].toInt(-1);
+    scene.aiPromptOverride = json["aiPromptOverride"].toString();
+    scene.aiEnableFaceDetailer = json["aiEnableFaceDetailer"].toBool(true);
+    scene.aiEnableRegionalAttention = json["aiEnableRegionalAttention"].toBool(true);
     scene.windEnabled = json["windEnabled"].toBool(false);
     scene.windStrength = json["windStrength"].toDouble(0.45);
     scene.windAzimuthDeg = json["windAzimuthDeg"].toDouble(45.0);

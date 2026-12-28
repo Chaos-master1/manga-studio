@@ -169,6 +169,11 @@ int main(int argc, char *argv[])
         const QString storyArg = (argc >= 6) ? QString::fromLocal8Bit(argv[5]) : QStringLiteral("vermilion_watch");
         return runRenderOneShot(QString::fromLocal8Bit(argv[2]), preset, pages, storyArg);
     }
+    if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--generate-cast-sheet")) {
+        QApplication app(argc, argv);
+        const QString preset = (argc >= 4) ? QString::fromLocal8Bit(argv[3]) : QStringLiteral("Shonen Jump B&W");
+        return runGenerateCastSheet(QString::fromLocal8Bit(argv[2]), preset);
+    }
     if (argc >= 3 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--capture-showcase")) {
         QApplication app(argc, argv);
         QStringList preferredStyles{ QStringLiteral("Fusion"), QStringLiteral("windows") };

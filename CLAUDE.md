@@ -1443,3 +1443,33 @@ Comprehensive audit-driven quality pass resolving every systemic pipeline, compo
     - `#401 [v12.1 PathFit+AlphaIoU+RegionalPrompts+NoPhantom]`: `glyphs=25 w=275.3 alphaIoU=1.00 reg=OK p44Inst=1`
   - `--selftest-gui` (thread `33844`): **`63/63 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**: `G47` `indexed=141`, `G57` `osBtn=OK preset=OK`.
   - `--export-verify-samples out\verify_v12_1` + `python scripts\verify_exports.py out\verify_v12_1`: **`ALL EXTERNAL CHECKS PASSED` (`EXPORT_RC=0`)**.
+
+---
+
+## 82. Crow Studio v13.0 — 3D-Exact Face Detailer, Surgical AI Director, Cast Reference Sheet & Script Director (`2026-12-28`, Complete)
+
+- **Pillar 1 — Zero-VRAM 3D-Exact Per-Character Face Detailer (`Panel3DManager`, `LocalDiffusionBridge`, `scripts/manga_render_sidecar.py`):**
+  - Added `ProjectedHeadBox` + `Panel3DManager::projectCharacterHeadBoxes()` projecting 7 points around face center (`ev.headWorldPos + (0, +0.10*s, 0)`) via `PoseEngine::computeCameraMatrices()`, skipping `builtin://prop/`, sorted left-to-right.
+  - Added `FaceDetailRegion`, `faceRegions` on `DiffusionFinishRequest`, `facesRefined`/`regionalModeUsed` on `DiffusionFinishResult`, and `LocalDiffusionBridge::buildFaceDetailerTargetsForPanel()` targeting small/medium heads (`0.04 <= h <= (2+ chars ? 0.26 : 0.20)`), tightening crop boxes to face+hair (`2.0×`, `0.20–0.40 * minSide`), calibrating gentle img2img strength (`0.42` for 2P/small, `0.34` medium), and always generating pure `solo` portrait prompts. All CLI and GUI callers pass `bucket.width(), bucket.height()` from `snapSdxlBucket(pw, ph)` so 3D projection matches conditioning/sidecar aspect 1:1.
+  - Sidecar (`version="13.0"`) shares UNet/DepthCN/VAE tensors via `self._face_pipe = StableDiffusionXLControlNetImg2ImgPipeline(...)` with zero extra VRAM, injects scheduled Gaussian noise (`scheduler.add_noise(init_lat, f_noise, f_latent_ts)`, 20 steps, `controlnet_conditioning_scale=0.35`, `control_guidance_end=0.60`), disables `_regional_state["active"]` for pure solo cross-attention, returns VAE to CPU fp16 in `finally:`, and blends via cosine-feathered `build_elliptical_feather_mask(cw, ch, 0.58)` before applying monochrome finish once.
+- **Pillar 2 — Surgical Per-Panel AI Director & Re-Roll Workspace (`DocumentModel.h`, `ProjectStore.cpp`, `LocalAiDock`):**
+  - Added & persisted `aiRenderSeed = -1`, `aiPromptOverride`, `aiEnableFaceDetailer = true`, and `aiEnableRegionalAttention = true` on `PanelScene3D`.
+  - Wired `aiRerollPanelBtn`, `aiFaceDetailBtn`, `aiFaceDetailerCheck`, `aiRegionalAttnCheck`, and `aiSeedSpin` in `LocalAiDock` with active-panel selection sync and Stage A prompt batching.
+- **Pillar 3 — Visual Bible `3×3` Cast Reference Sheet Generator (`MangaWorldEngine`, `CliCommands.h`, `CliAuditCommands.cpp`, `main.cpp`):**
+  - Added `MangaWorldEngine::generateCastReferenceSheetDoc()` creating a 1-page `3×3` turnaround & expression sheet (`FRONT`, `3/4 ACTION`, `EXPRESSION` across Kaito, Reina, Renji with solo prompts and 0 continuity issues) and CLI `--generate-cast-sheet <outDir> [stylePreset]`.
+- **Pillar 4 — True Structured Manga Script-to-One-Shot Director (`MangaWorldEngine.cpp`):**
+  - Added structured script parsing (`[SCENE: ...]`, `INT.`/`EXT.`, `SPEAKER (emotion):`, `NARRATOR:`, `SFX:`, `[SILENT: ...]`, 2-character staging, action/prop keywords) with canonical `WorldState` weather/location sync (`pageFirstSetKey`), remaining 100% backward-compatible with plain prose scripts. Tightened `P3.3` staging (`posX = ±0.48`, `distance = 3.05`).
+- **Root-Cause Audit & Fix Loop:**
+  - High-resolution audit of the initial v13.0 render caught two bugs creating dark/gray smudges on `P1.4`, `P3.3`, `P5.3`, and `KAITO — FRONT`: (1) passing un-noised `latents=init_lat` skipped `Img2ImgPipeline.prepare_latents()` -> fixed by explicit `scheduler.add_noise`; (2) `ev.headWorldPos` neck pivot & `(pw, ph)` projection mismatch -> fixed by `+0.10*s` Y offset & SDXL bucket projection. Re-rendering eliminated 100% of smudges and raised `P1.4` (`0.29 -> 0.31`), `P3.3` (`0.33 -> 0.37`), and `P5.3` (`0.49 -> 0.53`).
+- **Verified Final v13.0 Release Gate (`2026-12-28`, `studio-2026-12-28.log`):**
+  - `scripts\build-quick.ps1 -Action build -Jobs 2`: **`EXIT 0`** (0 errors, 0 first-party `/W4 /permissive-` warnings).
+  - `python scripts\test_manga_sidecar.py`: **`ALL CHECKS PASSED`** (12/12 checks incl. Check 11 elliptical feather mask & Check 12 `face_regions -> facesRefined=1`).
+  - Live RTX 4070 6-page one-shot (`--render-oneshot out\oneshot_v13 "Shonen Jump B&W" 6 vermilion_watch`): **`EXIT 0`, `300.6s`**, `totalPrompts=39`, `facesRefined=10`, `pdf=1 cbz=1 project=1`, `continuity=PASS (0 issues)`, **6/6 Visual Critic `PASS` (`P1=95`, `P2=92`, `P3=87`, `P4=90`, `P5=100`, `P6=100`)**, Edge IoU `0.08–0.53` (`P1.4=0.31`, `P3.3=0.37`, `P5.3=0.53`).
+  - Live RTX 4070 cast reference sheet (`--generate-cast-sheet out\cast_sheet_v13 "Shonen Jump B&W"`): **`EXIT 0`, `103.7s`**, `9` panels, `facesRefined=2`, `out/cast_sheet_v13/cast_reference_sheet.png`.
+  - `--selftest` (thread `38076`): **`407/407 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**:
+    - `#307a`: **`VRM0.0 ink=2e82c256fc74a151 comp=7042f6fadc2aaf8a`** (bit-identical; `LtMangaRenderer.cpp` & `PoseEngine.cpp` untouched)
+    - `#402 [v13.0 3DFaceDetailer]`: `p44=0 p12=1 p14=2 p33=2 tP33=2(solo) closeSkipped=OK`
+    - `#403 [v13.0 ScriptDirector+AiRoundTrip]`: `styles=5 silent=4 sfx=2 sets=3 cont=PASS aiRT=OK`
+    - `#404 [v13.0 CastReferenceSheet]`: `1p/9 panels, solo anchors=OK, cont=PASS`
+  - `--selftest-gui` (thread `45996`): **`64/64 assertions verified` (`EXIT 0`, `0` `[WARN]`/`[ERROR]`)**: `G58 [v13.0 LocalAiDock SurgicalControls]`: `reroll/face/fd/reg/seed=OK`.
+  - `--export-verify-samples out\verify_v13` + `python scripts\verify_exports.py out\verify_v13`: **`ALL EXTERNAL CHECKS PASSED` (`EXPORT_RC=0`)**.

@@ -219,6 +219,23 @@ def prepare_canny_condition(src_img: Image.Image, target_size: Tuple[int, int]) 
     return Image.fromarray(rgb, mode="RGB")
 
 
+def build_elliptical_feather_mask(width: int, height: int, inner_ratio: float = 0.68) -> np.ndarray:
+    """Return float32 (height, width) mask in [0..1] with smooth cosine falloff to 0 at ellipse edge."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    ys = (np.arange(h, dtype=np.float32) + 0.5) / float(h) * 2.0 - 1.0
+    xs = (np.arange(w, dtype=np.float32) + 0.5) / float(w) * 2.0 - 1.0
+    xv, yv = np.meshgrid(xs, ys)
+    rad = np.sqrt(xv * xv + yv * yv)
+    r_in = float(np.clip(inner_ratio, 0.05, 0.90))
+    r_out = 0.98
+    t = np.clip((rad - r_in) / max(1e-4, r_out - r_in), 0.0, 1.0)
+    mask = 0.5 * (1.0 + np.cos(t * np.pi))
+    mask = np.where(rad <= r_in, 1.0, mask)
+    mask = np.where(rad >= r_out, 0.0, mask)
+    return mask.astype(np.float32)
+
+
 def build_horizontal_region_mask(
     seq_len: int,
     bucket_w: int,
@@ -533,6 +550,7 @@ class MangaPipelineEngine:
         self.mock_mode = os.environ.get("CROW_MANGA_SIDECAR_MOCK", "0") == "1"
         self._lock = threading.Lock()
         self._pipe = None
+        self._face_pipe = None
         self._offload_mode = "two_stage_zero_mmap"
         self._loaded = False
         self._embed_cache: Dict[Tuple[str, str], Tuple[object, object, object, object]] = {}
@@ -601,6 +619,7 @@ class MangaPipelineEngine:
             # Release Stage B denoise pipeline before loading CLIPs if Windows commit headroom is tight.
             if self._pipe is not None and _free_commit_gb() < 2.8:
                 self._pipe = None
+                self._face_pipe = None
                 self._loaded = False
                 gc.collect()
                 if use_cuda:
@@ -712,6 +731,7 @@ class MangaPipelineEngine:
                 AutoencoderKL,
                 ControlNetModel,
                 EulerAncestralDiscreteScheduler,
+                StableDiffusionXLControlNetImg2ImgPipeline,
                 StableDiffusionXLControlNetPipeline,
                 UNet2DConditionModel,
             )
@@ -758,6 +778,17 @@ class MangaPipelineEngine:
                 controlnet=[depth_cn, canny_cn],
                 scheduler=scheduler,
             )
+            # Share exact same GPU tensors with Face Detailer Img2Img pipeline (0 MB extra VRAM).
+            face_pipe = StableDiffusionXLControlNetImg2ImgPipeline(
+                vae=vae,
+                text_encoder=None,
+                text_encoder_2=None,
+                tokenizer=None,
+                tokenizer_2=None,
+                unet=unet,
+                controlnet=depth_cn,
+                scheduler=scheduler,
+            )
             # Install zero-VRAM spatial regional cross-attention ONLY on UNet attn2 (cross-attention).
             # Leave attn1 self-attention and both ControlNets on default AttnProcessor2_0 for unified lighting/ink.
             attn_procs = dict(pipe.unet.attn_processors)
@@ -773,11 +804,12 @@ class MangaPipelineEngine:
                 if hasattr(pipe.vae, "tile_sample_min_size"):
                     pipe.vae.tile_sample_min_size = 512
 
-            self._offload_mode = "two_stage_zero_mmap+sdpa+regional_attn2+vae_tile"
+            self._offload_mode = "two_stage_zero_mmap+sdpa+regional_attn2+face_detailer+vae_tile"
             gc.collect()
             if use_cuda:
                 torch.cuda.empty_cache()
             self._pipe = pipe
+            self._face_pipe = face_pipe
             self._loaded = True
 
     def ensure_loaded(self) -> None:
@@ -802,6 +834,7 @@ class MangaPipelineEngine:
         canny_end: Optional[float] = None,
         regional_prompts: Optional[List[str]] = None,
         regional_split_x: float = 0.50,
+        face_regions: Optional[List[Dict[str, object]]] = None,
     ) -> Dict[str, object]:
         t0 = time.perf_counter()
         preset_name, preset = resolve_preset(style_preset)
@@ -840,6 +873,22 @@ class MangaPipelineEngine:
         full_right = f"{pos_tags}, {clean_reg[1]}" if use_regional else ""
         use_split_x = float(np.clip(regional_split_x, 0.2, 0.8))
 
+        valid_faces: List[Dict[str, object]] = []
+        for fr in (face_regions or []):
+            box = fr.get("box")
+            fp = str(fr.get("prompt") or "").strip()
+            if isinstance(box, (list, tuple)) and len(box) == 4 and fp:
+                x0, y0, x1, y1 = [float(np.clip(v, 0.0, 1.0)) for v in box]
+                if (x1 - x0) > 0.03 and (y1 - y0) > 0.03:
+                    valid_faces.append({
+                        "box": [x0, y0, x1, y1],
+                        "prompt": fp,
+                        "full_prompt": f"{pos_tags}, {fp}",
+                        "strength": float(np.clip(float(fr.get("strength", 0.52)), 0.15, 0.85)),
+                        "seed": int(fr.get("seed", -1)),
+                    })
+        faces_refined = 0
+
         if self.mock_mode:
             base = ref_img.resize((bw, bh), Image.Resampling.BILINEAR).convert("RGB")
             edge_arr = np.array(canny_cond.convert("L"))
@@ -861,6 +910,20 @@ class MangaPipelineEngine:
                 result = Image.fromarray(rgb, mode="RGB").filter(ImageFilter.SMOOTH)
                 draw = ImageDraw.Draw(result)
                 draw.rectangle([2, 2, bw - 3, bh - 3], outline=(20, 18, 32), width=3)
+            if valid_faces:
+                res_arr = np.array(result, dtype=np.float32)
+                for vf in valid_faces:
+                    x0, y0, x1, y1 = vf["box"]  # type: ignore[misc]
+                    px0, py0 = int(round(x0 * bw)), int(round(y0 * bh))
+                    px1, py1 = int(round(x1 * bw)), int(round(y1 * bh))
+                    cw, ch = px1 - px0, py1 - py0
+                    if cw >= 16 and ch >= 16:
+                        crop = result.crop((px0, py0, px1, py1)).filter(ImageFilter.SHARPEN)
+                        alpha = build_elliptical_feather_mask(cw, ch, 0.68)[:, :, None]
+                        crop_arr = np.array(crop, dtype=np.float32)
+                        res_arr[py0:py1, px0:px1] = crop_arr * alpha + res_arr[py0:py1, px0:px1] * (1.0 - alpha)
+                        faces_refined += 1
+                result = Image.fromarray(np.clip(res_arr, 0, 255).astype(np.uint8), mode="RGB")
             backend_name = "Mock Neural Manga Sidecar"
         else:
             # Stage A: encode & cache prompt embeds before Stage B UNet loads (keeps peak commit < 6 GB).
@@ -868,6 +931,8 @@ class MangaPipelineEngine:
             if use_regional:
                 encode_list.append((full_left, neg_prompt))
                 encode_list.append((full_right, neg_prompt))
+            for vf in valid_faces:
+                encode_list.append((str(vf["full_prompt"]), neg_prompt))
             self.encode_prompts_batch(encode_list)
             self.ensure_denoise_loaded()
             import gc
@@ -882,6 +947,40 @@ class MangaPipelineEngine:
                     if torch.cuda.is_available() and (step_idx + 1) % 6 == 0:
                         torch.cuda.empty_cache()
                     return cb_kwargs
+
+                def _decode_latents_safe(latents_t):
+                    scaled_l = latents_t / self._pipe.vae.config.scaling_factor
+                    dec_ok = False
+                    img_arr = None
+                    if torch.cuda.is_available():
+                        try:
+                            free_b, _ = torch.cuda.mem_get_info()
+                            if free_b > int(1.5 * 1024**3):
+                                self._pipe.vae.to(device=gen_device, dtype=torch.float16)
+                                dec = self._pipe.vae.decode(scaled_l, return_dict=False)[0]
+                                img_t = ((dec[0].detach().float() * 0.5 + 0.5).clamp(0.0, 1.0))
+                                img_arr = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
+                                del dec, img_t
+                                dec_ok = True
+                        except RuntimeError:
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                            dec_ok = False
+                        finally:
+                            self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                    if not dec_ok:
+                        self._pipe.vae.to(device="cpu", dtype=torch.float32)
+                        dec_t = self._pipe.vae.decode(
+                            scaled_l.to(device="cpu", dtype=torch.float32), return_dict=False
+                        )[0]
+                        img_t = ((dec_t[0].detach() * 0.5 + 0.5).clamp(0.0, 1.0))
+                        img_arr = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).numpy()
+                        del dec_t, img_t
+                        self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                    del scaled_l
+                    return img_arr
 
                 with torch.inference_mode():
                     if use_regional:
@@ -934,40 +1033,115 @@ class MangaPipelineEngine:
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
 
-                    scaled_latents = latents / self._pipe.vae.config.scaling_factor
-                    decoded = None
-                    if torch.cuda.is_available():
-                        try:
-                            free_b, _ = torch.cuda.mem_get_info()
-                            if free_b > int(1.5 * 1024**3):
-                                self._pipe.vae.to(device=gen_device, dtype=torch.float16)
-                                decoded = self._pipe.vae.decode(scaled_latents, return_dict=False)[0]
-                                img_t = ((decoded[0].detach().float() * 0.5 + 0.5).clamp(0.0, 1.0))
-                                img_u8 = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).cpu().numpy()
-                                del decoded, img_t
-                                decoded = True
-                        except RuntimeError:
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                            decoded = None
-                        finally:
-                            self._pipe.vae.to(device="cpu", dtype=torch.float16)
-                            if torch.cuda.is_available():
-                                torch.cuda.empty_cache()
-                    if decoded is None:
-                        self._pipe.vae.to(device="cpu", dtype=torch.float32)
-                        dec_t = self._pipe.vae.decode(
-                            scaled_latents.to(device="cpu", dtype=torch.float32), return_dict=False
-                        )[0]
-                        img_t = ((dec_t[0].detach() * 0.5 + 0.5).clamp(0.0, 1.0))
-                        img_u8 = (img_t * 255.0).round().to(torch.uint8).permute(1, 2, 0).numpy()
-                        del dec_t, img_t
-                        self._pipe.vae.to(device="cpu", dtype=torch.float16)
-                    del latents, scaled_latents
+                    img_u8 = _decode_latents_safe(latents)
+                    del latents
+                    result = Image.fromarray(img_u8, mode="RGB")
+
+                    # Zero-VRAM 3D-Exact Per-Character Face Detailer (solo cross-attention, cosine elliptical feather).
+                    if valid_faces and self._face_pipe is not None:
+                        res_arr = np.array(result, dtype=np.float32)
+                        for fi, vf in enumerate(valid_faces):
+                            x0, y0, x1, y1 = vf["box"]  # type: ignore[misc]
+                            px0 = max(0, min(bw - 1, int(round(x0 * bw))))
+                            py0 = max(0, min(bh - 1, int(round(y0 * bh))))
+                            px1 = max(px0 + 1, min(bw, int(round(x1 * bw))))
+                            py1 = max(py0 + 1, min(bh, int(round(y1 * bh))))
+                            cw, ch = px1 - px0, py1 - py0
+                            if cw < 32 or ch < 32:
+                                continue
+                            crop_img = result.crop((px0, py0, px1, py1)).resize((768, 768), Image.Resampling.LANCZOS)
+                            crop_depth = depth_cond.crop((px0, py0, px1, py1)).resize((768, 768), Image.Resampling.LANCZOS)
+                            fpe_cpu, fnpe_cpu, fppe_cpu, fnppe_cpu = self._embed_cache[(str(vf["full_prompt"]), neg_prompt)]
+                            f_seed = int(vf["seed"])
+                            if f_seed < 0:
+                                f_seed = use_seed + 700 + fi * 17
+                            f_strength = float(vf["strength"])
+                            try:
+                                f_out = None
+                                for f_attempt in range(2):
+                                    try:
+                                        if torch.cuda.is_available():
+                                            free_b, _ = torch.cuda.mem_get_info()
+                                            if free_b > int(1.8 * 1024**3):
+                                                self._pipe.vae.to(device=gen_device, dtype=torch.float16)
+                                            else:
+                                                self._pipe.vae.to(device="cpu", dtype=torch.float32)
+                                        else:
+                                            self._pipe.vae.to(device="cpu", dtype=torch.float32)
+                                        # Encode crop image cleanly via VAE dtype match
+                                        vae_dt = next(self._pipe.vae.parameters()).dtype
+                                        vae_dv = next(self._pipe.vae.parameters()).device
+                                        crop_np = np.array(crop_img, dtype=np.float32) / 127.5 - 1.0
+                                        crop_t = torch.from_numpy(crop_np).permute(2, 0, 1).unsqueeze(0).to(device=vae_dv, dtype=vae_dt)
+                                        init_lat = self._pipe.vae.encode(crop_t).latent_dist.sample(
+                                            torch.Generator(device=str(vae_dv)).manual_seed(f_seed)
+                                        ) * self._pipe.vae.config.scaling_factor
+                                        init_lat = init_lat.to(device=gen_device, dtype=torch.float16)
+                                        del crop_t
+                                        self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                                        if torch.cuda.is_available():
+                                            torch.cuda.empty_cache()
+
+                                        f_steps = 20
+                                        self._face_pipe.scheduler.set_timesteps(f_steps, device=gen_device)
+                                        f_timesteps, _ = self._face_pipe.get_timesteps(f_steps, f_strength, gen_device)
+                                        f_latent_ts = f_timesteps[:1]
+                                        fgen = torch.Generator(device=gen_device).manual_seed(f_seed)
+                                        f_noise = torch.randn(init_lat.shape, generator=fgen, device=gen_device, dtype=torch.float16)
+                                        noisy_lat = self._face_pipe.scheduler.add_noise(init_lat, f_noise, f_latent_ts)
+                                        del init_lat, f_noise
+                                        self._regional_state["active"] = False
+                                        f_out = self._face_pipe(
+                                            image=crop_img,
+                                            latents=noisy_lat,
+                                            control_image=crop_depth,
+                                            prompt_embeds=fpe_cpu.to(device=gen_device, dtype=torch.float16),
+                                            negative_prompt_embeds=fnpe_cpu.to(device=gen_device, dtype=torch.float16),
+                                            pooled_prompt_embeds=fppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                            negative_pooled_prompt_embeds=fnppe_cpu.to(device=gen_device, dtype=torch.float16),
+                                            strength=f_strength,
+                                            num_inference_steps=f_steps,
+                                            guidance_scale=use_cfg,
+                                            controlnet_conditioning_scale=0.35,
+                                            control_guidance_end=0.60,
+                                            generator=fgen,
+                                            output_type="latent",
+                                            callback_on_step_end=_step_cb,
+                                        )
+                                        del noisy_lat
+                                        break
+                                    except RuntimeError:
+                                        f_out = None
+                                        self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                                        gc.collect()
+                                        if torch.cuda.is_available():
+                                            torch.cuda.empty_cache()
+                                        if f_attempt == 1:
+                                            raise
+                                if f_out is not None:
+                                    f_lat = f_out.images
+                                    del f_out
+                                    if torch.cuda.is_available():
+                                        torch.cuda.empty_cache()
+                                    f_u8 = _decode_latents_safe(f_lat)
+                                    del f_lat
+                                    f_pil = Image.fromarray(f_u8, mode="RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+                                    alpha = build_elliptical_feather_mask(cw, ch, 0.58)[:, :, None]
+                                    f_arr = np.array(f_pil, dtype=np.float32)
+                                    res_arr[py0:py1, px0:px1] = f_arr * alpha + res_arr[py0:py1, px0:px1] * (1.0 - alpha)
+                                    faces_refined += 1
+                            except Exception:
+                                traceback.print_exc()
+                            finally:
+                                self._pipe.vae.to(device="cpu", dtype=torch.float16)
+                                if torch.cuda.is_available():
+                                    torch.cuda.empty_cache()
+                        if faces_refined > 0:
+                            result = Image.fromarray(np.clip(res_arr, 0, 255).astype(np.uint8), mode="RGB")
+
                 gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                result = Image.fromarray(img_u8, mode="RGB")
                 if monochrome:
                     result = apply_monochrome_manga_finish(result)
             backend_name = "Animagine XL 4.0 + Dual ControlNet"
@@ -984,6 +1158,7 @@ class MangaPipelineEngine:
             "outputSize": [out_w, out_h],
             "controlGuidanceEnd": [use_depth_end, use_canny_end],
             "regionalMode": bool(use_regional),
+            "facesRefined": int(faces_refined),
             "offloadMode": self._offload_mode,
             "elapsedMs": elapsed_ms,
         }
@@ -997,6 +1172,13 @@ class PreparePromptItem(BaseModel):
 
 class PreparePromptsRequest(BaseModel):
     items: List[PreparePromptItem] = Field(default_factory=list)
+
+
+class FaceDetailRegionModel(BaseModel):
+    box: List[float]
+    prompt: str = ""
+    strength: float = Field(default=0.52, ge=0.15, le=0.85)
+    seed: int = -1
 
 
 class RenderPanelRequest(BaseModel):
@@ -1013,6 +1195,7 @@ class RenderPanelRequest(BaseModel):
     canny_end: Optional[float] = Field(default=None, ge=0.1, le=1.0)
     regional_prompts: Optional[List[str]] = None
     regional_split_x: float = Field(default=0.50, ge=0.2, le=0.8)
+    face_regions: Optional[List[FaceDetailRegionModel]] = None
     steps: Optional[int] = Field(default=None, ge=1, le=60)
     guidance_scale: Optional[float] = Field(default=None, ge=1.0, le=15.0)
     seed: int = -1
@@ -1022,7 +1205,7 @@ class RenderPanelRequest(BaseModel):
 
 def create_app(engine: Optional[MangaPipelineEngine] = None) -> FastAPI:
     eng = engine or MangaPipelineEngine()
-    app = FastAPI(title="Crow Studio Neural Manga Renderer", version="12.1")
+    app = FastAPI(title="Crow Studio Neural Manga Renderer", version="13.0")
 
     @app.get("/health")
     def health() -> Dict[str, object]:
@@ -1084,6 +1267,7 @@ def create_app(engine: Optional[MangaPipelineEngine] = None) -> FastAPI:
                 canny_end=req.canny_end,
                 regional_prompts=req.regional_prompts,
                 regional_split_x=req.regional_split_x,
+                face_regions=[fr.model_dump() for fr in req.face_regions] if req.face_regions else None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
